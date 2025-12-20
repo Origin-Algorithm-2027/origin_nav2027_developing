@@ -10,11 +10,12 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(rm_interfaces REQUIRED)
+find_package(sensor_msgs REQUIRED)
 
 add_executable(base_link_aft_kf src/kf_node.cpp)
 
 ament_target_dependencies(base_link_aft_kf
-  rclcpp rclcpp_components geometry_msgs tf2_ros tf2 rm_interfaces
+  rclcpp rclcpp_components geometry_msgs tf2_ros tf2 rm_interfaces sensor_msgs
 )
 target_include_directories(base_link_aft_kf PRIVATE ${EIGEN3_INCLUDE_DIR})
 include_directories(
