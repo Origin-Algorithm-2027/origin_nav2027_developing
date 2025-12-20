@@ -27,6 +27,7 @@
 namespace nav2_behaviors
 {
   using EscapeAction = nav2_msgs::action::BackUp;
+  using EscapeActionResult = EscapeAction::Result;
   class Escape : public TimedBehavior<nav2_msgs::action::BackUp>
   {
   public:
@@ -40,8 +41,10 @@ namespace nav2_behaviors
     {
     }
     ~Escape() = default;
-    Status onRun(const std::shared_ptr<const EscapeAction::Goal> command) override;
-    Status onCycleUpdate() override;
+    ResultStatus onRun(const std::shared_ptr<const EscapeAction::Goal> command) override;
+    ResultStatus onCycleUpdate() override;
+    using CostmapInfoType = nav2_core::CostmapInfoType;
+    CostmapInfoType getResourceInfo() override {return CostmapInfoType::LOCAL;}
 
   protected:
     /**

@@ -181,12 +181,12 @@ def generate_launch_description():
 
     load_nodes = GroupAction(
         actions=[
-            Node(
-                package='nav2_amcl',
-                executable='amcl',
-                name='amcl',
-                parameters=[configured_params],
-                remappings=remappings),
+            # Node(
+            #     package='nav2_amcl',
+            #     executable='amcl',
+            #     name='amcl',
+            #     parameters=[configured_params],
+            #     remappings=remappings),
             Node(
                 package='nav2_controller',
                 executable='controller_server',
