@@ -192,15 +192,15 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    auto pub_scan = node->create_publisher<sensor_msgs::msg::PointCloud2>("scan", 10);
+    auto pub_scan = node->create_publisher<sensor_msgs::msg::PointCloud2>("/livox/scan", 10);
     auto cloud_pub_func = std::function<bool(std::string & topic_name, zjloc::CloudPtr & cloud, double time)>(
         [&](std::string &topic_name, zjloc::CloudPtr &cloud, double time)
         {
             sensor_msgs::msg::PointCloud2::SharedPtr cloud_ptr_output(new sensor_msgs::msg::PointCloud2());
             pcl::toROSMsg(*cloud, *cloud_ptr_output);
 
-            cloud_ptr_output->header.stamp = node->now(); // 在ROS2中使用node->now()获取当前时间
-            cloud_ptr_output->header.frame_id = "map";
+            cloud_ptr_output->header.stamp = get_ros_time(time); // 在ROS2中使用node->now()获取当前时间
+            cloud_ptr_output->header.frame_id = "aft_mapped";
             if (topic_name == "laser")
                 pub_scan->publish(*cloud_ptr_output);
             else
