@@ -181,6 +181,7 @@ bool LdsLidar::InitLivoxLidar()
       lidar_param.param.y = config.extrinsic_param.y;
       lidar_param.param.z = config.extrinsic_param.z;
     }
+    lidar_param.main_lidar_imu = config.main_lidar_imu;
     pub_handler().AddLidarsExtParam(lidar_param);
   }
 

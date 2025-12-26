@@ -11,11 +11,13 @@ common:
   imu_topic: /livox/imu_192_168_1_160 #/imu_raw   /gps/gtimu
   lid_topic: /livox/lidar_192_168_1_160 #/points_raw  /rslidar_points /velodyne_points
   gnorm: 1 # 9.805    # 部分数据，加速度模长为1->9.805gnorm
-
 mapping:
   extrinsic_est_en: true
   extrinsic_T: [0, 0, 0]
   extrinsic_R: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  # extrinsic_R: [1, 0, 0, 0, 0.707, 0.707, 0, -0.707, 0.707]
+  # 注意imu重力方向，建议在插网口后都echo一下，确保输入到这里的imu的z轴为1.0
+
 
 map_options:
   map_type: MULTI_RESOLUTION_VOXEL_HASHMAP

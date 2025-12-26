@@ -200,7 +200,7 @@ int main(int argc, char **argv)
             pcl::toROSMsg(*cloud, *cloud_ptr_output);
 
             cloud_ptr_output->header.stamp = get_ros_time(time); // 在ROS2中使用node->now()获取当前时间
-            cloud_ptr_output->header.frame_id = "aft_mapped";
+            cloud_ptr_output->header.frame_id = "odom";
             if (topic_name == "laser")
                 pub_scan->publish(*cloud_ptr_output);
             else

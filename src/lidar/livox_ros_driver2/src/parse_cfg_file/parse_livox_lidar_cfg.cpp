@@ -96,6 +96,11 @@ bool LivoxLidarConfigParser::ParseUserConfigs(
     } else {
       user_config.dual_emit_en = static_cast<uint8_t>(config["dual_emit_en"].GetInt());
     }
+    if (!config.HasMember("main_lidar_imu")) {
+      user_config.main_lidar_imu = 0;
+    } else {
+      user_config.main_lidar_imu = static_cast<uint8_t>(config["main_lidar_imu"].GetInt());
+    }
     if (!config.HasMember("extrinsic_parameter")) {
       memset(&user_config.extrinsic_param, 0, sizeof(user_config.extrinsic_param));
     } else {

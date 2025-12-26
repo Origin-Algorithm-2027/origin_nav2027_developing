@@ -245,6 +245,7 @@ typedef struct
   LidarProtoType lidar_type;
   uint32_t handle;
   ExtParameter param;
+  uint8_t main_lidar_imu;
 } LidarExtParameter;
 
 /** Configuration in json config file for livox lidar */
@@ -283,6 +284,7 @@ typedef struct
   std::string frame_name;
   volatile uint32_t set_bits;
   volatile uint32_t get_bits;
+  uint8_t main_lidar_imu;
 } UserLivoxLidarConfig;
 
 /** Lidar data source info abstract */

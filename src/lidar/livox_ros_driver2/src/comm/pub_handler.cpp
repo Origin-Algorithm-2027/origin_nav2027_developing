@@ -395,18 +395,20 @@ void LidarPubHandler::SetLidarsExtParam(LidarExtParameter lidar_param)
   extrinsic_.rotation[2][0] = -sin_pitch;
   extrinsic_.rotation[2][1] = sin_roll * cos_pitch;
   extrinsic_.rotation[2][2] = cos_roll * cos_pitch;
+  if (lidar_param.main_lidar_imu == 1) {
+    std::cout<< "using"<<lidar_param.handle<< " "<<lidar_param.main_lidar_imu <<" as main"<<std::endl;
+    extrinsic_global.rotation[0][0] = cos_pitch * cos_yaw;
+    extrinsic_global.rotation[0][1] = sin_roll * sin_pitch * cos_yaw - cos_roll * sin_yaw;
+    extrinsic_global.rotation[0][2] = cos_roll * sin_pitch * cos_yaw + sin_roll * sin_yaw;
 
-  extrinsic_global.rotation[0][0] = cos_pitch * cos_yaw;
-  extrinsic_global.rotation[0][1] = sin_roll * sin_pitch * cos_yaw - cos_roll * sin_yaw;
-  extrinsic_global.rotation[0][2] = cos_roll * sin_pitch * cos_yaw + sin_roll * sin_yaw;
+    extrinsic_global.rotation[1][0] = cos_pitch * sin_yaw;
+    extrinsic_global.rotation[1][1] = sin_roll * sin_pitch * sin_yaw + cos_roll * cos_yaw;
+    extrinsic_global.rotation[1][2] = cos_roll * sin_pitch * sin_yaw - sin_roll * cos_yaw;
 
-  extrinsic_global.rotation[1][0] = cos_pitch * sin_yaw;
-  extrinsic_global.rotation[1][1] = sin_roll * sin_pitch * sin_yaw + cos_roll * cos_yaw;
-  extrinsic_global.rotation[1][2] = cos_roll * sin_pitch * sin_yaw - sin_roll * cos_yaw;
-
-  extrinsic_global.rotation[2][0] = -sin_pitch;
-  extrinsic_global.rotation[2][1] = sin_roll * cos_pitch;
-  extrinsic_global.rotation[2][2] = cos_roll * cos_pitch;
+    extrinsic_global.rotation[2][0] = -sin_pitch;
+    extrinsic_global.rotation[2][1] = sin_roll * cos_pitch;
+    extrinsic_global.rotation[2][2] = cos_roll * cos_pitch;
+  }
   is_set_extrinsic_params_ = true;
 }
 
