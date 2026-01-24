@@ -72,12 +72,12 @@ Visualization Manager:
         All Enabled: false
         aft_mapped:
           Value: true
-        aft_mapped_kf:
-          Value: true
         base_link:
           Value: true
         base_link_fake:
-          Value: false
+          Value: true
+        base_link_kf:
+          Value: true
         gimbal_link:
           Value: false
         livox_frame:
@@ -95,8 +95,6 @@ Visualization Manager:
         map:
           odom:
             aft_mapped:
-              {}
-            aft_mapped_kf:
               base_link:
                 {}
               livox_frame:
@@ -104,6 +102,8 @@ Visualization Manager:
             base_link_fake:
               gimbal_link:
                 {}
+            base_link_kf:
+              {}
       Update Interval: 0
       Value: true
     - Alpha: 1
@@ -141,7 +141,7 @@ Visualization Manager:
       Color: 246; 97; 81
       Color Transformer: FlatColor
       Decay Time: 0
-      Enabled: false
+      Enabled: true
       Invert Rainbow: false
       Max Color: 255; 255; 255
       Max Intensity: 0
@@ -162,7 +162,7 @@ Visualization Manager:
         Value: /scan
       Use Fixed Frame: true
       Use rainbow: true
-      Value: false
+      Value: true
     - Class: rviz_common/Group
       Displays:
         - Alpha: 0.30000001192092896
@@ -482,8 +482,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.887534499168396
-        Min Value: -0.7064096927642822
+        Max Value: 1.4997812509536743
+        Min Value: -0.6503809690475464
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -491,7 +491,7 @@ Visualization Manager:
       Color: 237; 51; 59
       Color Transformer: AxisColor
       Decay Time: 0
-      Enabled: true
+      Enabled: false
       Invert Rainbow: false
       Max Color: 255; 255; 255
       Max Intensity: 4096
@@ -511,7 +511,7 @@ Visualization Manager:
         Value: /segmentation/obstacle
       Use Fixed Frame: true
       Use rainbow: true
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/Axes
       Enabled: false
       Length: 1
@@ -603,6 +603,45 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /cmd_vel
       Value: true
+    - Angle Tolerance: 0.10000000149011612
+      Class: rviz_default_plugins/Odometry
+      Covariance:
+        Orientation:
+          Alpha: 0.5
+          Color: 255; 255; 127
+          Color Style: Unique
+          Frame: Local
+          Offset: 1
+          Scale: 1
+          Value: true
+        Position:
+          Alpha: 0.30000001192092896
+          Color: 204; 51; 204
+          Scale: 1
+          Value: true
+        Value: true
+      Enabled: true
+      Keep: 100
+      Name: Odometry
+      Position Tolerance: 0.10000000149011612
+      Shape:
+        Alpha: 1
+        Axes Length: 1
+        Axes Radius: 0.10000000149011612
+        Color: 255; 25; 0
+        Head Length: 0.30000001192092896
+        Head Radius: 0.10000000149011612
+        Shaft Length: 1
+        Shaft Radius: 0.05000000074505806
+        Value: Arrow
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /odom
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -641,16 +680,16 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 13.24964714050293
+      Distance: 7.195577144622803
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: -7.3294148445129395
-        Y: -9.359548568725586
-        Z: 0.0023593902587890625
+        X: -7.1239013671875
+        Y: -9.129974365234375
+        Z: 0.004360198974609375
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
@@ -659,7 +698,7 @@ Visualization Manager:
       Pitch: 1.5697963237762451
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 0.9888675808906555
+      Yaw: 2.0748865604400635
     Saved: ~
 Window Geometry:
   Displays:

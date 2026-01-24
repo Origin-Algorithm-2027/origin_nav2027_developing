@@ -3,6 +3,13 @@
 #include <deque>
 #include <mutex>
 
+// 通过 TF 直接获取 odom->base_link（替代订阅 /odom 的 odomCallback）
+#include <tf2/exceptions.h>
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+
+#include <builtin_interfaces/msg/time.hpp>
+
 // 说明：你的问题是“高转速时卡尔曼不收敛、方向振荡”，并且 odom 是滞后的。
 // 该节点原来在收到 odom 时直接 update()，等价于用“过去的观测”去纠正“当前的状态”，
 // 在高角速度时会形成典型的相位滞后振荡。
@@ -26,6 +33,18 @@ std::mutex g_kf_mutex;
 
 constexpr double kHistorySec = 2.0;     // 缓存 2s IMU 足够覆盖一般的 odom 处理延迟
 constexpr double kMaxImuDtSec = 0.2;    // IMU 时间间隔异常则认为时间轴断裂
+
+// TF: 直接查询 odom->base_link（替代订阅 /odom）
+std::shared_ptr<tf2_ros::Buffer> tf2_buffer;
+std::shared_ptr<tf2_ros::TransformListener> tf2_listener;
+
+// 避免“同一帧 TF”被重复 update()（否则会反复用相同观测收缩协方差）
+builtin_interfaces::msg::Time g_last_tf_stamp{};
+bool g_has_tf_meas{false};
+
+// 你要 lookup 的两个 frame（保持你给的变量名）
+std::string odom_frame_id{"odom"};
+std::string base_link_frame_id{"base_link"};
 }  // namespace
 
 RPYKFNode::RPYKFNode()
@@ -35,9 +54,20 @@ RPYKFNode::RPYKFNode()
       "/livox/imu_192_168_1_160", 200,
       std::bind(&RPYKFNode::imuCallback, this, std::placeholders::_1));
 
-  odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10,
-      std::bind(&RPYKFNode::odomCallback, this, std::placeholders::_1));
+  // ===== 不再订阅 /odom（按你的要求改为 TF lookupTransform） =====
+  // odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+  //     "/odom", 10,
+  //     std::bind(&RPYKFNode::odomCallback, this, std::placeholders::_1));
+
+  // TF Buffer + Listener
+  tf2_buffer = std::make_shared<tf2_ros::Buffer>(this->get_clock());
+  tf2_listener = std::make_shared<tf2_ros::TransformListener>(*tf2_buffer);
+
+  // 允许用参数覆盖 frame 名（可选，不用也行）
+  try { this->declare_parameter<std::string>("odom_frame_id", odom_frame_id); } catch (...) {}
+  try { this->declare_parameter<std::string>("base_link_frame_id", base_link_frame_id); } catch (...) {}
+  this->get_parameter("odom_frame_id", odom_frame_id);
+  this->get_parameter("base_link_frame_id", base_link_frame_id);
 
   tf_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
 
@@ -86,12 +116,102 @@ void RPYKFNode::imuCallback(const sensor_msgs::msg::Imu::SharedPtr msg)
     g_imu_hist.pop_front();
   }
 
+  // 4) ===== 用 TF 读取 odom->base_link（替代 odomCallback） =====
+  //    按你要求的写法：try { lookupTransform(...) } catch(...) {}
+  geometry_msgs::msg::TransformStamped odom_to_base_link;
+  try
+  {
+    odom_to_base_link = tf2_buffer->lookupTransform(odom_frame_id, base_link_frame_id, rclcpp::Time(0));
+  }
+  catch (...)
+  {
+    // TF 暂不可用：仅做 IMU 预测并发布（如果已经拿到过位姿则继续发布）
+    publishTF(current_time);
+    return;
+  }
+
+  // ===== XYZ 直接来自 TF（等价于 odom 的 position） =====
+  position_xyz_.x() = odom_to_base_link.transform.translation.x;
+  position_xyz_.y() = odom_to_base_link.transform.translation.y;
+  position_xyz_.z() = odom_to_base_link.transform.translation.z;
+  has_odom_ = true;
+
+  // ===== 姿态观测来自 TF（等价于 odom 的 orientation） =====
+  const bool is_new_meas =
+      (!g_has_tf_meas) ||
+      (odom_to_base_link.header.stamp.sec != g_last_tf_stamp.sec) ||
+      (odom_to_base_link.header.stamp.nanosec != g_last_tf_stamp.nanosec);
+
+  if (is_new_meas)
+  {
+    g_has_tf_meas = true;
+    g_last_tf_stamp = odom_to_base_link.header.stamp;
+
+    tf2::Quaternion q_meas(
+      odom_to_base_link.transform.rotation.x,
+      odom_to_base_link.transform.rotation.y,
+      odom_to_base_link.transform.rotation.z,
+      odom_to_base_link.transform.rotation.w);
+
+    double r, p, y;
+    tf2::Matrix3x3(q_meas).getRPY(r, p, y);
+
+    const Eigen::Vector3d rpy_meas(r, p, y);
+    const rclcpp::Time t_meas(odom_to_base_link.header.stamp);
+
+    // --- 以下保持你原来的“延迟补偿 update”思路：回滚->update->重放 IMU ---
+    if (g_imu_hist.empty())
+    {
+      kf_.update(rpy_meas);
+    }
+    else if (t_meas >= g_imu_hist.back().stamp)
+    {
+      // 观测时间在最新 IMU 之后（时间源不一致时可能出现）：直接在当前更新
+      kf_.update(rpy_meas);
+      g_imu_hist.back().kf = kf_;
+    }
+    else
+    {
+      // 找到历史中 stamp <= t_meas 的最后一个条目（回滚到该时刻）
+      int idx = -1;
+      for (int i = static_cast<int>(g_imu_hist.size()) - 1; i >= 0; --i)
+      {
+        if (g_imu_hist[static_cast<size_t>(i)].stamp <= t_meas)
+        {
+          idx = i;
+          break;
+        }
+      }
+
+      // 太旧：观测时间早于缓存窗口，丢弃（否则会强行拉回很久以前的姿态）
+      if (idx >= 0)
+      {
+        // 1) 回滚
+        kf_ = g_imu_hist[static_cast<size_t>(idx)].kf;
+
+        // 2) 在“正确的时间点”做更新
+        kf_.update(rpy_meas);
+        g_imu_hist[static_cast<size_t>(idx)].kf = kf_;
+
+        // 3) 重新前推到当前
+        for (size_t j = static_cast<size_t>(idx) + 1; j < g_imu_hist.size(); ++j)
+        {
+          kf_.predict(g_imu_hist[j].gyro, g_imu_hist[j].dt);
+          g_imu_hist[j].kf = kf_;
+        }
+      }
+    }
+  }
+
   publishTF(current_time);
 }
 
 void RPYKFNode::odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg)
 {
   std::lock_guard<std::mutex> lock(g_kf_mutex);
+
+  // 兼容保留：当前版本已改为 TF lookupTransform，不再订阅 /odom，
+  // 因此该回调默认不会被触发。
 
   // 1. 提取位置
   position_xyz_.x() = msg->pose.pose.position.x;
@@ -170,8 +290,8 @@ void RPYKFNode::publishTF(const rclcpp::Time& stamp)
 
   geometry_msgs::msg::TransformStamped tf;
   tf.header.stamp = stamp;
-  tf.header.frame_id = "odom";
-  tf.child_frame_id = "aft_mapped_kf";
+  tf.header.frame_id = odom_frame_id;
+  tf.child_frame_id = "base_link_kf";
 
   // ===== XYZ 来自里程计 =====
   tf.transform.translation.x = position_xyz_.x();

@@ -8,7 +8,7 @@ def generate_launch_description():
         executable='static_transform_publisher',
         name='base_link_to_livox',
         arguments=[
-            '-0.03', '-0.15', '-0.33',  # translation
+            '-0.04', '-0.155', '-0.33',  # translation
             '0.0', '0.0', '0.0', '1.0',  # rotation
             'aft_mapped', 'base_link'    # ?? 连到kf mppi会规划错误
         ]

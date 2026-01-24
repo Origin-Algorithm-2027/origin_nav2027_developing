@@ -177,7 +177,7 @@ def generate_launch_description():
         namespace='',
         output="screen",
         parameters=[{
-            'target_frame': 'base_link',
+            'target_frame': 'base_link_kf',
             'transform_tolerance': 0.1,
             'min_height': 0.2,
             'max_height': 1.0,
@@ -273,7 +273,7 @@ def generate_launch_description():
             dp_a, 
             region,
             # TimerAction(period=4.0, actions=[icp]),
-            # TimerAction(period=4.0, actions=[nav2]),
+            TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
             # TimerAction(period=8.0, actions=[calculatepose]),
