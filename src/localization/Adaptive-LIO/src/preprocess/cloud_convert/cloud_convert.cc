@@ -7,25 +7,13 @@
 namespace zjloc
 {
 
-    void CloudConvert::Process(
-#ifdef LIVOX_ROS2_DRIVER
-    const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg,
-#elif defined(LIVOX_ROS1_DRIVER)
-    const livox_ros_driver::CustomMsg::ConstPtr &msg,
-#else
-    const void *msg,
-#endif
-    std::vector<point3D> &pcl_out)
+    void CloudConvert::Process(const livox_ros_driver::CustomMsg::ConstPtr &msg, std::vector<point3D> &pcl_out)
     {
-#if defined(LIVOX_ROS2_DRIVER) || defined(LIVOX_ROS1_DRIVER)
-    AviaHandler(msg);
-#else
-    (void)msg; // no-op when no livox driver available
-#endif
-    pcl_out = cloud_out_;
+        AviaHandler(msg);
+        pcl_out = cloud_out_;
     }
 
-    void CloudConvert::Process(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg,
+    void CloudConvert::Process(const sensor_msgs::PointCloud2::ConstPtr &msg,
                                std::vector<point3D> &pcl_out)
     {
         switch (param_.lidar_type)
@@ -53,16 +41,16 @@ namespace zjloc
         pcl_out = cloud_out_;
     }
 
-    void CloudConvert::AviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg)
+    void CloudConvert::AviaHandler(const livox_ros_driver::CustomMsg::ConstPtr &msg)
     {
         cloud_out_.clear();
         cloud_full_.clear();
         int plsize = msg->point_num;
         cloud_out_.reserve(plsize);
 
-        static double tm_scale = 1e6;
+        static double tm_scale = 1e9;
 
-        double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.toSec();
         timespan_ = msg->points.back().offset_time / tm_scale;
 
         // std::cout << "span:" << timespan_ << ",0: " << msg->points[0].offset_time / tm_scale
@@ -104,7 +92,8 @@ namespace zjloc
             }
         }
     }
-    void CloudConvert::Oust64Handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg)
+
+    void CloudConvert::Oust64Handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
     {
         cloud_out_.clear();
         cloud_full_.clear();
@@ -115,7 +104,7 @@ namespace zjloc
 
         static double tm_scale = 1e9;
 
-    double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.toSec();
         timespan_ = pl_orig.points.back().t / tm_scale;
         // std::cout << "span:" << timespan_ << ",0: " << pl_orig.points[0].t / tm_scale
         //           << " , 100: " << pl_orig.points[100].t / tm_scale
@@ -151,7 +140,7 @@ namespace zjloc
         }
     }
 
-    void CloudConvert::RobosenseHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg)
+    void CloudConvert::RobosenseHandler(const sensor_msgs::PointCloud2::ConstPtr &msg)
     {
         cloud_out_.clear();
         cloud_full_.clear();
@@ -160,7 +149,7 @@ namespace zjloc
         int plsize = pl_orig.size();
         cloud_out_.reserve(plsize);
 
-    double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.toSec();
         //  FIXME:  时间戳大于0.1
         auto time_list_robosense = [&](robosense_ros::Point &point_1, robosense_ros::Point &point_2)
         {
@@ -214,7 +203,7 @@ namespace zjloc
         }
     }
 
-    void CloudConvert::VelodyneHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg)
+    void CloudConvert::VelodyneHandler(const sensor_msgs::PointCloud2::ConstPtr &msg)
     {
         cloud_out_.clear();
         cloud_full_.clear();
@@ -224,7 +213,7 @@ namespace zjloc
         int plsize = pl_orig.points.size();
         cloud_out_.reserve(plsize);
 
-    double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.toSec();
 
         static double tm_scale = 1; //   1e6 - nclt kaist or 1
 
@@ -274,7 +263,7 @@ namespace zjloc
         }
     }
 
-    void CloudConvert::PandarHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg)
+    void CloudConvert::PandarHandler(const sensor_msgs::PointCloud2::ConstPtr &msg)
     {
         cloud_out_.clear();
         cloud_full_.clear();
@@ -284,7 +273,7 @@ namespace zjloc
         int plsize = pl_orig.points.size();
         cloud_out_.reserve(plsize);
 
-    double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.toSec();
 
         static double tm_scale = 1; //   1e6
 

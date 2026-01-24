@@ -5,14 +5,11 @@
  */
 #pragma once
 
-
-#include <livox_ros_driver2/msg/custom_msg.hpp>
-
-#include <pcl_conversions/pcl_conversions/pcl_conversions.h>
+#include <livox_ros_driver/CustomMsg.h>
+#include <pcl_conversions/pcl_conversions.h>
 
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
-#include <sensor_msgs/msg/point_cloud2.hpp>
 
 #include "tools/point_types.h"
 #include "common/cloudMap.hpp"
@@ -63,15 +60,15 @@ namespace zjloc
          * @param msg
          * @param pcl_out
          */
-    // livox (AVIA) processing
-    void Process(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg, std::vector<point3D> &pcl_out);
+        // void Process(const livox_ros_driver::CustomMsg::ConstPtr &msg, FullCloudPtr &pcl_out);
+        void Process(const livox_ros_driver::CustomMsg::ConstPtr &msg, std::vector<point3D> &pcl_out);
 
         /**
          * 处理sensor_msgs::PointCloud2点云
          * @param msg
          * @param pcl_out
          */
-    void Process(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg, std::vector<point3D> &pcl_out);
+        void Process(const sensor_msgs::PointCloud2::ConstPtr &msg, std::vector<point3D> &pcl_out);
         // void Process(const sensor_msgs::PointCloud2::ConstPtr &msg, FullCloudPtr &pcl_out);
 
         /// 从YAML中读取参数
@@ -85,17 +82,11 @@ namespace zjloc
         LidarType lidar_type_ = LidarType::AVIA; // 雷达类型
 
     private:
-#ifdef LIVOX_ROS2_DRIVER
-    void AviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg);
-#elif defined(LIVOX_ROS1_DRIVER)
-    void AviaHandler(const livox_ros_driver::CustomMsg::ConstPtr &msg);
-#else
-    void AviaHandler(const void *msg);
-#endif
-    void Oust64Handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
-    void VelodyneHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
-    void RobosenseHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
-    void PandarHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
+        void AviaHandler(const livox_ros_driver::CustomMsg::ConstPtr &msg);
+        void Oust64Handler(const sensor_msgs::PointCloud2::ConstPtr &msg);
+        void VelodyneHandler(const sensor_msgs::PointCloud2::ConstPtr &msg);
+        void RobosenseHandler(const sensor_msgs::PointCloud2::ConstPtr &msg);
+        void PandarHandler(const sensor_msgs::PointCloud2::ConstPtr &msg);
 
         std::vector<point3D> cloud_full_, cloud_out_; //  输出点云
         CVTParam param_;

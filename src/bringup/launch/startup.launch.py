@@ -59,7 +59,15 @@ def generate_launch_description():
     pointlio = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('point_lio_with_grid_map')+"/launch/point_lio.launch.py"
-        )
+        ),
+        #  launch_arguments={
+        #                 'preprocess.blind':'2.0',
+        #                   'point_filter_num': '4',  
+        #                 #   'space_down_sample': 'True',
+        #                   'filter_size_surf': '0.3',  
+        #                   'filter_size_map': '0.3',
+        #                   'pcd_save.pcd_save_en': 'True', 
+        #                   }.items()
     )
 
 
@@ -138,9 +146,9 @@ def generate_launch_description():
             ComposableNode(
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601_left_11_7.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'ground.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
                 name='map_server',),
             ComposableNode(
@@ -226,31 +234,48 @@ def generate_launch_description():
         launch_arguments={'our_color': self_color}.items()
     )
 
+    region = Node(
+        package="region_behavior",
+        executable="region_behavior_node",
+        namespace='',
+        output="screen",
+    )
+
+
+    base_kf = Node(
+        package="base_link_aft_kf",
+        executable="base_link_aft_kf",
+        namespace='',
+        output="screen",
+    )
+    
     return LaunchDescription(
         [
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
             modify,
+            livox_ros_driver2,
             # icp,
             # gicp,
-            # rm_serial,
+            rm_serial,
             # pointlio,
             ada_lio,
             # fastlio ,
-            livox_ros_driver2,
+            base_kf,
             container,
             referee_fake,
             tf,
             start_nav2_rviz,
             seg,
             load_map_server,
-            # p_to_l,
+            p_to_l,
             fake_baselink,
             dp_a, 
+            region,
             # TimerAction(period=4.0, actions=[icp]),
-            TimerAction(period=4.0, actions=[nav2]),
+            # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
-            TimerAction(period=8.0, actions=[dec_simple]),
+            # TimerAction(period=8.0, actions=[dec_simple]),
             # TimerAction(period=8.0, actions=[calculatepose]),
 
 

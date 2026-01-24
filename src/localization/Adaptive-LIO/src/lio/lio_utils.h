@@ -27,13 +27,18 @@ namespace zjloc
           double a2D = 1.0; // Planarity coefficient
      };
 
-     struct MeasureGroup
+     struct MeasureGroup // 一个雷达帧
      {
           double lidar_begin_time_ = 0; // 雷达包的起始时间
           double lidar_end_time_ = 0;   // 雷达的终止时间
           std::vector<point3D> lidar_;  // 雷达点云
           std::deque<IMUPtr> imu_;      // 上一时时刻到现在的IMU读数
           std::deque<IMUPtr> imu_cont;  // 用来处理B样条
+
+          std::vector<point3D> aux_lidar_; // 子雷达点云
+          double aux_lidar_time_;   // 子雷达点云时间戳
+
+          
      };
 
      class state

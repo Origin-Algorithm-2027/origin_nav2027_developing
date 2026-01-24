@@ -61,7 +61,7 @@ def generate_launch_description():
                 plugin="pointcloud_to_laserscan::PointCloudToLaserScanNode",
                 name='pointcloud_to_laserscan_node',
                 parameters=[{
-                    'target_frame': 'base_link',
+                    'target_frame': 'base_litruenk',
                     'transform_tolerance': 0.1,
                     'min_height': 0.2,
                     'max_height': 1.0,
@@ -85,11 +85,11 @@ def generate_launch_description():
         )
     )
 
-    lidar_transform = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('lidar_transform')+"/launch/lidar_transform.launch.py"
-        )
-    )
+    # lidar_transform = IncludeLaunchDescription(
+    #     PythonLaunchDescriptionSource(
+    #         get_package_share_directory('lidar_transform')+"/launch/lidar_transform.launch.py"
+    #     )
+    # )
 
     start_rviz_cmd = Node(
         package='rviz2',

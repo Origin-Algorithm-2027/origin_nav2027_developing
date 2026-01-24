@@ -4,20 +4,19 @@ preprocess:
   point_filter_num: 1
   lidar_type: 1 # 1-AVIA 2-velodyne 3-ouster  4-robosense 5-pandar
   blind: 0.1
-  sweep_cut_num: 1
+  sweep_cut_num: 1 # 不要动
   degenerate_window_num: 10
 
 common:
   imu_topic: /livox/imu_192_168_1_160 #/imu_raw   /gps/gtimu
   lid_topic: /livox/lidar_192_168_1_160 #/points_raw  /rslidar_points /velodyne_points
+  aux_lidar_topic: /livox/lidar_192_168_1_163
   gnorm: 1 # 9.805    # 部分数据，加速度模长为1->9.805gnorm
+
 mapping:
   extrinsic_est_en: true
   extrinsic_T: [0, 0, 0]
   extrinsic_R: [1, 0, 0, 0, 1, 0, 0, 0, 1]
-  # extrinsic_R: [1, 0, 0, 0, 0.707, 0.707, 0, -0.707, 0.707]
-  # 注意imu重力方向，建议在插网口后都echo一下，确保输入到这里的imu的z轴为1.0
-
 
 map_options:
   map_type: MULTI_RESOLUTION_VOXEL_HASHMAP
@@ -75,3 +74,8 @@ odometry:
 
   satu_acc: 19.5 # the saturation value of IMU's acceleration. not related to the units
   satu_gyro: 16 # the saturation value of IMU's angular velocity. not related to the units
+
+cloud_pub:
+  max_z_filter: 1.5 # the roof must be filtered
+  min_z_filter: -1.0 
+  space_down_sample: 0.01 # should not larger than 0.05

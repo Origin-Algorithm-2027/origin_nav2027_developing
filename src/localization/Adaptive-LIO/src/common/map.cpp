@@ -53,7 +53,7 @@ void MultipleResolutionVoxelMap::RemoveElementsFarFromLocation(const Eigen::Vect
           {
                if (pair.second.points.empty())
                     voxels_to_remove.insert(pair.first);
-               if ((pair.second.points.front() - location).norm() > distance)
+               if ((pair.second.points.front() - location) .norm() > distance)
                     voxels_to_remove.insert(pair.first);
           }
 

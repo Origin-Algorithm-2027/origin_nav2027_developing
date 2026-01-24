@@ -1,9 +1,9 @@
 #include "common/config.hpp"
 #include "lidarodom.h"
-
 #include <glog/logging.h>
+#include <pcl/filters/voxel_grid.h>
 #include <pcl/common/io.h>
-// #include <pcl/registration/ndt.h>
+#include <pcl/filters/passthrough.h>
 #include <ceres/ceres.h>
 #include <ceres/local_parameterization.h>
 #include <ceres/rotation.h>
@@ -92,6 +92,13 @@ namespace zjloc
                OPTION_CLAUSE(odometry_node, options_, thres_translation_norm, double);
                OPTION_CLAUSE(odometry_node, options_, satu_acc, double);
                OPTION_CLAUSE(odometry_node, options_, satu_gyro, double);
+          }
+          if (node["cloud_pub"])
+          {
+               auto pub_node = node["cloud_pub"];
+               OPTION_CLAUSE(pub_node, cloud_pub_options, max_z_filter, float);
+               OPTION_CLAUSE(pub_node, cloud_pub_options, min_z_filter, float);
+               OPTION_CLAUSE(pub_node, cloud_pub_options, space_down_sample, float);
           }
      }
 
@@ -199,21 +206,32 @@ namespace zjloc
           return true;
      }
 
-     void lidarodom_m::pushData(std::vector<point3D> msg, std::pair<double, double> data)
+     void lidarodom_m::pushData(std::vector<point3D> msg, std::pair<double, double> data, bool is_aux)
      {
-          if (data.first < last_timestamp_lidar_)
+          if (is_aux)
+          // 副雷达
           {
-               LOG(ERROR) << "lidar loop back, clear buffer";
-               lidar_buffer_.clear();
-               time_buffer_.clear();
+               std::lock_guard<std::mutex> lk(mtx_aux_buf);
+               aux_lidar_buffer_.push_back(msg);
+               aux_lidar_time_buffer_.push_back(data);
+               cond.notify_one();
           }
+          else
+          {
+               if (data.first < last_timestamp_lidar_)
+               {
+                    LOG(ERROR) << "lidar loop back, clear buffer";
+                    lidar_buffer_.clear();
+                    time_buffer_.clear();
+               }
 
-          mtx_buf.lock();
-          lidar_buffer_.push_back(msg);
-          time_buffer_.push_back(data);
-          last_timestamp_lidar_ = data.first;
-          mtx_buf.unlock();
-          cond.notify_one();
+               mtx_buf.lock();
+               lidar_buffer_.push_back(msg);
+               time_buffer_.push_back(data);
+               last_timestamp_lidar_ = data.first;
+               mtx_buf.unlock();
+               cond.notify_one();
+          }
      }
      void lidarodom_m::pushData(IMUPtr imu)
      {
@@ -295,17 +313,27 @@ namespace zjloc
           std::vector<point3D> const_surf;
           const_surf.insert(const_surf.end(), meas.lidar_.begin(), meas.lidar_.end());
           // const_surf.assign(meas.lidar_.begin(), meas.lidar_.end());
+          std::vector<point3D> const_surf_aux;
+          const_surf_aux.insert(const_surf_aux.end(), meas.aux_lidar_.begin(), meas.aux_lidar_.end());
 
           cloudFrame *p_frame;
+          cloudFrame *p_frame_aux;
+
           zjloc::common::Timer::Evaluate([&]()
                                          { p_frame = buildFrame(const_surf, current_state,
                                                                 meas.lidar_begin_time_,
                                                                 meas.lidar_end_time_); },
                                          "build frame");
 
+          zjloc::common::Timer::Evaluate([&]()
+                                         { p_frame_aux = buildFrame(const_surf_aux, current_state,
+                                                                    meas.lidar_begin_time_,
+                                                                    meas.lidar_end_time_); },
+                                         "build frame");
+
           //   lio
           zjloc::common::Timer::Evaluate([&]()
-                                         { poseEstimation(p_frame); },
+                                         { poseEstimation(p_frame, p_frame_aux); },
                                          "poseEstimate");
 
           //   观测
@@ -356,11 +384,12 @@ namespace zjloc
 
           index_frame++;
           p_frame->release();
+          p_frame_aux->release();
           std::vector<point3D>().swap(meas.lidar_);
           std::vector<point3D>().swap(const_surf);
      }
 
-     void lidarodom_m::poseEstimation(cloudFrame *p_frame)
+     void lidarodom_m::poseEstimation(cloudFrame *p_frame, cloudFrame *p_frame_aux)
      {
           //   TODO: check current_state data
           if (index_frame > 1)
@@ -374,7 +403,7 @@ namespace zjloc
           if (add_points)
           { //   update map here
                zjloc::common::Timer::Evaluate([&]()
-                                              { map_incremental(p_frame); },
+                                              { map_incremental(p_frame, p_frame_aux); },
                                               "map update");
           }
 
@@ -1081,10 +1110,9 @@ namespace zjloc
                     map[voxel(kx, ky, kz)] = std::move(block);
                }
           }
-          addPointToPcl(points_world, point, intensity, p_frame);
      }
 
-     void lidarodom_m::addPointToPcl(pcl::PointCloud<pcl::PointXYZI>::Ptr pcl_points, const Eigen::Vector3d &point, const double &intensity, cloudFrame *p_frame)
+     void lidarodom_m::addPointToPcl(pcl::PointCloud<pcl::PointXYZI>::Ptr pcl_points, const Eigen::Vector3d &point, const double &intensity)
      {
           pcl::PointXYZI cloudTemp;
 
@@ -1096,20 +1124,22 @@ namespace zjloc
           pcl_points->points.push_back(cloudTemp);
      }
 
-     void lidarodom_m::map_incremental(cloudFrame *p_frame, int min_num_points)
+     void lidarodom_m::map_incremental(cloudFrame *p_frame, cloudFrame *p_frame_aux, int min_num_points)
      {
           //   only surf
+          Eigen::Matrix3d R;
+          Eigen::Vector3d t;
+
+          Eigen::Quaterniond end_quat = p_frame->p_state->rotation;
+          Eigen::Quaterniond begin_quat = p_frame->p_state->rotation_begin;
+          Eigen::Vector3d end_t = p_frame->p_state->translation;
+          Eigen::Vector3d begin_t = p_frame->p_state->translation_begin;
+          points_world->points.reserve(
+              p_frame->point_surf.size() +
+              p_frame_aux->point_surf.size());
           for (auto &point : p_frame->point_surf)
           {
                {
-                    Eigen::Matrix3d R;
-                    Eigen::Vector3d t;
-
-                    Eigen::Quaterniond end_quat = p_frame->p_state->rotation;
-                    Eigen::Quaterniond begin_quat = p_frame->p_state->rotation_begin;
-                    Eigen::Vector3d end_t = p_frame->p_state->translation;
-                    Eigen::Vector3d begin_t = p_frame->p_state->translation_begin;
-
                     if (options_.point_to_plane_with_distortion ||
                         options_.icpmodel == IcpModel::CT_POINT_TO_PLANE)
                     {
@@ -1132,11 +1162,54 @@ namespace zjloc
                              options_.min_distance_points, min_num_points, p_frame);
 
                mmap->InsertPoint(point);
+               auto &p = points_world->points.emplace_back();
+               p.x = point.point.x();
+               p.y = point.point.y();
+               p.z = point.point.z();
+               p.intensity = point.intensity;
           }
-
+          for (auto &point : p_frame_aux->point_surf)
           {
+               {
+                    if (options_.point_to_plane_with_distortion ||
+                        options_.icpmodel == IcpModel::CT_POINT_TO_PLANE)
+                    {
+                         double alpha_time = point.alpha_time;
+
+                         Eigen::Quaterniond q = begin_quat.slerp(alpha_time, end_quat);
+                         q.normalize();
+                         R = q.toRotationMatrix();
+                         t = (1.0 - alpha_time) * begin_t + alpha_time * end_t;
+                    }
+                    else
+                    {
+                         R = end_quat.normalized().toRotationMatrix();
+                         t = end_t;
+                    }
+                    point.point = R * (TIL_ * point.raw_point) + t;
+               }
+               auto &p = points_world->points.emplace_back();
+               p.x = point.point.x();
+               p.y = point.point.y();
+               p.z = point.point.z();
+               p.intensity = point.intensity;
+          }
+          {
+
+               pcl::PassThrough<pcl::PointXYZI> pass;
+               pass.setInputCloud(points_world);
+               pass.setFilterFieldName("z");
+               pass.setFilterLimits(cloud_pub_options.min_z_filter, cloud_pub_options.max_z_filter);
+               pass.filter(*points_world);
+
+               pcl::VoxelGrid<pcl::PointXYZI> vg;
+               vg.setInputCloud(points_world);
+               vg.setLeafSize(cloud_pub_options.space_down_sample, cloud_pub_options.space_down_sample,cloud_pub_options.space_down_sample);
+
+               pcl::PointCloud<pcl::PointXYZI>::Ptr down(new pcl::PointCloud<pcl::PointXYZI>);
+               vg.filter(*down);
                std::string laser_topic = "laser";
-               pub_cloud_to_ros(laser_topic, points_world, p_frame->time_frame_end);
+               pub_cloud_to_ros(laser_topic, down, p_frame->time_frame_end);
           }
           points_world->clear();
      }
@@ -1281,7 +1354,7 @@ namespace zjloc
                if (lidar_buffer_.empty())
                     return measurements;
 
-               if (imu_buffer_.back()->timestamp_ - time_curr < delay_time_)
+               if (imu_buffer_.back()->timestamp_ - time_curr < delay_time_) // imu现在的时间与第一次init时间相比在时间段内
                     return measurements;
 
                MeasureGroup meas;
@@ -1306,9 +1379,73 @@ namespace zjloc
                     meas.imu_.push_back(imu_buffer_.front());
                     imu_buffer_.pop_front();
                }
+               double t_begin = meas.lidar_begin_time_;
+               double t_end = imu_buffer_.front()->timestamp_;
+               while (!aux_lidar_buffer_.empty())
+               {
+                    auto &aux_time = aux_lidar_time_buffer_.front();
+                    auto &aux = aux_lidar_buffer_.front();
+
+                    double start_time = aux_time.first;
+                    double end_time = aux_time.first + aux_time.second;
+
+                    // 1. aux 整帧在窗口之前 → 丢弃整帧
+                    if (end_time < t_begin)
+                    {
+                         aux_lidar_buffer_.pop_front();
+                         aux_lidar_time_buffer_.pop_front();
+                         aux_point_cursor_ = 0;
+                         continue;
+                    }
+
+                    // 2. aux 整帧在窗口之后 → 等下次
+                    if (start_time > t_end)
+                    {
+                         break;
+                    }
+
+                    // 3. 有时间交集 → 用“点级时间游标”裁剪
+                    std::vector<point3D> cropped;
+                    cropped.reserve(13000); // 经验值，避免频繁扩容
+
+                    // 3.1 跳过已经过期的点
+                    while (aux_point_cursor_ < aux.size() &&
+                           aux[aux_point_cursor_].timestamp < t_begin)
+                    {
+                         aux_point_cursor_++;
+                    }
+
+                    // 3.2 收集时间窗内的点
+                    while (aux_point_cursor_ < aux.size() &&
+                           aux[aux_point_cursor_].timestamp <= t_end)
+                    {
+                         cropped.push_back(aux[aux_point_cursor_]);
+                         aux_point_cursor_++;
+                    }
+
+                    // 4. 如果本窗口内有 aux lidar 点
+                    if (!cropped.empty())
+                    {
+                         meas.aux_lidar_ = std::move(cropped);
+                         meas.aux_lidar_time_ = t_begin;
+                    }
+
+                    // 5. 如果这一帧 aux lidar 的点已经用完 → pop
+                    if (aux_point_cursor_ >= aux.size())
+                    {
+                         aux_lidar_buffer_.pop_front();
+                         aux_lidar_time_buffer_.pop_front();
+                         aux_point_cursor_ = 0;
+                    }
+
+                    break; // 一个 MeasureGroup 只处理一次 aux lidar
+               }
 
                if (!imu_buffer_.empty())
                     meas.imu_.push_back(imu_buffer_.front()); //   added for Interp
+
+               std::cout << meas.aux_lidar_.size() << std::endl;
+               std::cout << meas.lidar_.size() << std::endl;
 
                measurements.push_back(meas);
           }

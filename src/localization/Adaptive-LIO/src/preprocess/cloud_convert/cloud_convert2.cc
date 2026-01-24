@@ -8,22 +8,22 @@ namespace zjloc
 {
 
     void CloudConvert2::Process(
-#ifdef LIVOX_ROS2_DRIVER
-    const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg,
-#else
-    const void *msg,
-#endif
-    std::vector<std::vector<point3D>> &pcl_out,
-    std::vector<double> &v_t)
+        const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg,
+        std::vector<std::vector<point3D>> &pcl_out,
+        std::vector<double> &v_t,
+        bool is_aux_lidar )
     {
-    reset();
-#if defined(LIVOX_ROS2_DRIVER)
-    AviaHandler(msg);
-#else
-    (void)msg;
-#endif
-    pcl_out = v_cloud;
-    v_t = v_timestamp;
+        reset();
+        if (is_aux_lidar)
+        {
+            AuxAviaHandler(msg);
+        }
+        else
+        {
+            AviaHandler(msg);
+        }
+        pcl_out = v_cloud;
+        v_t = v_timestamp;
     }
 
     void CloudConvert2::Process(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg,
@@ -58,7 +58,6 @@ namespace zjloc
         v_t = v_timestamp;
     }
 
-
     void CloudConvert2::AviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg)
     {
         int plsize = msg->point_num;
@@ -69,7 +68,7 @@ namespace zjloc
         timespan_ = msg->points.back().offset_time / tm_scale;
 
         delta_time = timespan_ / sweep_cut_num;
-
+        // 每一个小片段结束时的相对时间
         v_timestamp.resize(sweep_cut_num);
         for (int i = 0; i < sweep_cut_num; i++)
             v_timestamp[i] = /*msg->header.stamp.toSec() +*/ (i + 1) * delta_time; //  delta time
@@ -82,8 +81,10 @@ namespace zjloc
                 continue;
 
             if (msg->points[i].offset_time / tm_scale > timespan_)
-                {std::cout << "------" << __FUNCTION__ << ", " << __LINE__ << ", error timespan:" << timespan_ << " < " << msg->points[i].offset_time << std::endl;
-                continue;}
+            {
+                std::cout << "------" << __FUNCTION__ << ", " << __LINE__ << ", error timespan:" << timespan_ << " < " << msg->points[i].offset_time << std::endl;
+                continue;
+            }
             if (i % point_filter_num_ != 0)
                 continue;
 
@@ -99,20 +100,65 @@ namespace zjloc
                 point_temp.point = point_temp.raw_point;
                 point_temp.relative_time = msg->points[i].offset_time / tm_scale; // curvature unit: ms
                 point_temp.intensity = msg->points[i].reflectivity;
-
+                // 绝对时间戳
                 point_temp.timestamp = headertime + point_temp.relative_time;
 
                 int id = (msg->points[i].offset_time / tm_scale) / delta_time; //  get id
                 if (id < 0 || id >= sweep_cut_num)
                 {
                     id = id - 1;
-                }
-
+                }                // 当前点在它所属的那个小时间段内的归一化时间比例
                 point_temp.alpha_time = point_temp.relative_time / delta_time - id;
+                // 记录每个小时间分段的时间跨度
                 point_temp.timespan = delta_time;
                 point_temp.ring = msg->points[i].line;
 
                 v_cloud[id].push_back(point_temp);
+            }
+        }
+    }
+
+    void CloudConvert2::AuxAviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg)
+    {
+        int plsize = msg->point_num;
+
+        static double tm_scale = 1e9;
+
+        double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        timespan_ = msg->points.back().offset_time / tm_scale;
+
+        v_timestamp.resize(1);
+        v_timestamp[0] = timespan_;
+
+        for (int i = 0; i < plsize; i++)
+        {
+            const auto &pt = msg->points[i];
+
+            if (i % point_filter_num_ != 0)
+                continue;
+            if (!(std::isfinite(pt.x) && std::isfinite(pt.y) && std::isfinite(pt.z)))
+                continue;
+
+            double range = pt.x * pt.x + pt.y * pt.y + pt.z * pt.z;
+            if (range > 250 * 250 || range < blind * blind)
+                continue;
+
+            if (/*(msg->points[i].line < N_SCANS) &&*/ ((msg->points[i].tag & 0x30) == 0x10 || (msg->points[i].tag & 0x30) == 0x00))
+            {
+                point3D point_temp;
+                point_temp.raw_point = Eigen::Vector3d(pt.x, pt.y, pt.z);
+                point_temp.point = point_temp.raw_point;
+                point_temp.intensity = pt.reflectivity;
+                point_temp.ring = pt.line;
+
+                point_temp.relative_time = pt.offset_time / tm_scale;
+                point_temp.timestamp = headertime + point_temp.relative_time;
+
+                point_temp.timespan = timespan_;
+
+                point_temp.alpha_time = point_temp.relative_time / timespan_;
+
+                v_cloud[0].push_back(point_temp);
             }
         }
     }
@@ -125,7 +171,7 @@ namespace zjloc
 
         static double tm_scale = 1e9;
 
-    double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
         timespan_ = pl_orig.points.back().t / tm_scale;
         delta_time = timespan_ / sweep_cut_num;
 
@@ -182,7 +228,7 @@ namespace zjloc
         pcl::fromROSMsg(*msg, pl_orig);
         int plsize = pl_orig.size();
 
-    double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
         //  FIXME:  时间戳大于0.1
         auto time_list_robosense = [&](robosense_ros::Point &point_1, robosense_ros::Point &point_2)
         {
@@ -253,7 +299,7 @@ namespace zjloc
         pcl::fromROSMsg(*msg, pl_orig);
         int plsize = pl_orig.points.size();
 
-    double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
 
         static double tm_scale = 1; //   1e6 - nclt  or 1
 
@@ -323,7 +369,7 @@ namespace zjloc
         pcl::fromROSMsg(*msg, pl_orig);
         int plsize = pl_orig.points.size();
 
-    double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
+        double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
 
         static double tm_scale = 1; //   1e6
 

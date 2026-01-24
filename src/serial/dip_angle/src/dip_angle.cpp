@@ -13,7 +13,7 @@ public:
         : Node("dip_angle")
     {
         odom_sub = this->create_subscription<nav_msgs::msg::Odometry>(
-            "Odometry",10,std::bind(&DipAngle::odom_callback,this,std::placeholders::_1)
+            "odom",10,std::bind(&DipAngle::odom_callback,this,std::placeholders::_1)
         );
 
         dip_angle_pub = this->create_publisher<std_msgs::msg::Float32>(

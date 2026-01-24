@@ -3,11 +3,11 @@
     use_sim_time: false 
     rough_leaf_size: 0.5
     refine_leaf_size: 0.1
-    pcd_path: "src/localization/Point-LIO-grid_map_ros2/PCD/601.pcd"
+    pcd_path: "src/localization/PCD/ground.pcd"
     map_frame_id: "map"
     odom_frame_id: "odom"
     laser_frame_id: "aft_mapped"
-    pointcloud_topic: "/livox/lidar/pointcloud"
+    pointcloud_topic: "/segmentation/obstacle"
     thresh: 0.04
     xy_offset: 15.0
     yaw_offset: 30.0

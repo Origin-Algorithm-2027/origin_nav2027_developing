@@ -21,7 +21,7 @@ public:
         : Node("fake_baselink", options)
     {
         this->declare_parameter("odom_frame_id","odom");
-        this->declare_parameter("base_link_frame_id","base_link");
+        this->declare_parameter("base_link_frame_id","aft_mapped_kf");
         this->declare_parameter("base_link_fake_frame_id","base_link_fake");
         this->declare_parameter("cmd_vel_topic_name","cmd_vel");
         this->declare_parameter("cmd_vel_after_topic_name","cmd_vel_chassis");

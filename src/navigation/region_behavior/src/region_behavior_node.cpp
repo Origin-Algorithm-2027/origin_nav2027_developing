@@ -2,12 +2,14 @@
 #include "nav_msgs/msg/odometry.hpp"
 #include "geometry_msgs/msg/point.hpp"
 #include "std_msgs/msg/int32.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "ament_index_cpp/get_package_share_directory.hpp"
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include "rm_interfaces/msg/gimbal_region_cmd.hpp"
 #include <nlohmann/json.hpp>
+#include "nav2_msgs/msg/speed_limit.hpp"
 #include <visualization_msgs/msg/marker.hpp>
 #include <Eigen/Eigen>
 #include <fstream>
@@ -43,7 +45,10 @@ public:
 
         region_int_pub_ = this->create_publisher<std_msgs::msg::Int32>("/region_int", 10);
         gimbal_cmd_pub_ = this->create_publisher<rm_interfaces::msg::GimbalRegionCmd>("/serial/gimbal_region_cmd", 10);
-
+        uphill_pub_ = this->create_publisher<std_msgs::msg::Bool>(
+            "/serial/uphill", 10);
+        speed_limit_pub_ = this->create_publisher<nav2_msgs::msg::SpeedLimit>(
+            "/speed_limit", 10);
         arrow_pub = this->create_publisher<visualization_msgs::msg::Marker>(
             "/direction_arrow", 1);
         timer_ = this->create_wall_timer(
@@ -78,11 +83,17 @@ private:
     std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr arrow_pub;
     rclcpp::Publisher<rm_interfaces::msg::GimbalRegionCmd>::SharedPtr gimbal_cmd_pub_;
+    rclcpp::Publisher<nav2_msgs::msg::SpeedLimit>::SharedPtr speed_limit_pub_;
+
+    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr uphill_pub_;
     rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr region_int_pub_;
     rclcpp::TimerBase::SharedPtr timer_;
     rm_interfaces::msg::GimbalRegionCmd region_cmd_;
+    std_msgs::msg::Bool uphill_cmd_;
     geometry_msgs::msg::Point curr_pos_;
     bool in_region_ = false;
+    int waiting_times = 0;
+    int exp_waiting_times = 50;
     float in_region_angle = 0.0;
 
     bool load_regions(const std::string &json_path)
@@ -183,25 +194,35 @@ private:
         region_cmd_.chassis_mode = 2;
         region_cmd_.pass_special_region = 0;
         region_cmd_.pass_region_angle = 0.0;
-
+        uphill_cmd_.data = false;
+        nav2_msgs::msg::SpeedLimit speed_msg;
         /* 确保每次进区域都只发一个方向 */
-        if (region_int == -1)
+        switch (region_int)
         {
+        case -1: // 没进
             in_region_ = false;
+            waiting_times = 0;
             dir = Eigen::Vector2d::Zero();
+            break;
+        case 1: // 颠簸路段
+            // 如果没有让哨兵停止小陀螺，则停止
+            if (waiting_times <= exp_waiting_times)
+            {
+                region_cmd_.chassis_mode = 1;
+                region_cmd_.pass_special_region = 1;
+                region_cmd_.pass_region_angle = 500.0; // 状态位，表示需要停止小陀螺
+                speed_msg.percentage = false;
+                speed_msg.speed_limit = 0.5;
+                speed_limit_pub_->publish(speed_msg);
+                waiting_times++;
+                break;
+            }
+            // 从没进到进
+            if (!in_region_)
+            {
+                RCLCPP_INFO(this->get_logger(), "in_region_check");
+                in_region_ = true;
 
-            gimbal_cmd_pub_->publish(region_cmd_);
-            return;
-        }
-        // 从没进到进
-        if (!in_region_)
-        {
-            in_region_ = true;
-            switch (region_int)
-            {
-            // 颠簸路段
-            case 1:
-            {
                 Eigen::Vector2d A = region_.long_edge.start;
                 Eigen::Vector2d B = region_.long_edge.end;
                 // A 更接近 B
@@ -209,48 +230,56 @@ private:
                 {
                     // curr 更靠近 A → 发布 A → B 的方向
                     dir = (B - A).normalized();
+                    RCLCPP_INFO(this->get_logger(), "a to b");
+
                     publish_rectangle_debug_marker(region_, dir, curr_pos_);
                 }
                 else
                 {
                     // curr 更靠近 B → 发布 B → A 的方向
                     dir = (A - B).normalized();
+                    RCLCPP_INFO(this->get_logger(), "b to a");
                     publish_rectangle_debug_marker(region_, dir, curr_pos_);
                 }
-                
-                break;
+
+                tf2::Quaternion q(
+                    tf.transform.rotation.x,
+                    tf.transform.rotation.y,
+                    tf.transform.rotation.z,
+                    tf.transform.rotation.w);
+                double _, robot_yaw;
+                tf2::Matrix3x3(q).getRPY(_, _, robot_yaw);
+                double dir_yaw = std::atan2(dir.y(), dir.x());
+
+                double angle = dir_yaw - robot_yaw;
+
+                angle = std::fmod(angle + M_PI, 2 * M_PI);
+                if (angle < 0)
+                {
+                    angle += 2.0 * M_PI;
+                }
+                angle -= M_PI;
+                in_region_angle = angle * 180.0 / M_PI;
             }
-            default:
-                break;
-            }
-            tf2::Quaternion q(
-                tf.transform.rotation.x,
-                tf.transform.rotation.y,
-                tf.transform.rotation.z,
-                tf.transform.rotation.w);
-            double _, robot_yaw;
-            tf2::Matrix3x3(q).getRPY(_, _, robot_yaw);
-            double dir_yaw = std::atan2(dir.y(), dir.x());
-    
-            double angle = dir_yaw - robot_yaw;
-    
-            angle = std::fmod(angle + M_PI, 2 * M_PI);
-            if (angle<0)
-            {
-               angle += 2.0*M_PI;
-            }
-            angle -= M_PI;
-            
-            
-            in_region_angle = angle * 180.0 / M_PI;
-            
+
+            region_cmd_.chassis_mode = 1;
+            region_cmd_.pass_special_region = 1;
+            region_cmd_.pass_region_angle = in_region_angle;
+            speed_msg.percentage = false;
+            speed_msg.speed_limit = 2.0;
+            speed_limit_pub_->publish(speed_msg);
+            break;
+        // 上坡发超电   
+        case 2: 
+            uphill_cmd_.data= true;
+            break;
+        default:
+            break;
         }
-
-        region_cmd_.chassis_mode = 1;
-        region_cmd_.pass_special_region = 1;
-        region_cmd_.pass_region_angle = in_region_angle;
+        /* start: 每tick均要发送 */
+        uphill_pub_->publish(uphill_cmd_);
         gimbal_cmd_pub_->publish(region_cmd_);
-
+        /* end:   每tick均要发送 */
     }
 
     void publish_rectangle_debug_marker(

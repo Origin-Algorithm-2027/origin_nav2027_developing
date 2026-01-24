@@ -91,13 +91,13 @@ def build_all_message(data):
 class SNode(Node):
     def __init__(self):
         super().__init__("send_c_node")
-        self.subscription = self.create_subscription(GimbalCmd, 'serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
+        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
         self.publish_gimbal = self.create_subscription(Bool,"back",self.back_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # BACK
         self.publisher_timer = self.create_timer(0.0067,self.send_all)
 
         #导航
         self.sub_nav = self.create_subscription(Twist, '/cmd_vel_chassis', self.nav_callback,rclpy.qos.qos_profile_sensor_data)
-        self.sub_dip_angle = self.create_subscription(Float32,"/dip_angle",self.dip_angle_callback,10)
+        self.sub_dip_angle = self.create_subscription(Bool,"/serial/uphill",self.uphill_callback,10)
         self.sub_nav = self.create_subscription(GimbalRegionCmd, '/serial/gimbal_region_cmd', self.chassis_mode_callback,10)
         
         self.sub_pitch = self.create_subscription(Bool,'/serial/nav_pitch',self.pitch_callback,10)
@@ -108,14 +108,14 @@ class SNode(Node):
 
         #----------------------辅助变量-------------------------------#
         self.yaw_C_board = 0.0              # 从C板传来的距离零点的距离 
-        self.exp_gimbal_angle = 0.0         # 当前时刻期望的加上云台零点的角度
         self.in_region = False              # 判断是否为刚进入特殊路段
+        self.yaw_angle_follow_head = 0.0    # 当为跟头模式时云台预期角度（由region_behaviour得到)
 
 
 
         #-----------------------模式相关数据---------------------------#
-        self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
-        self.pass_bumpy_mode = 0             # 是否正在gimbal_region_callback过颠簸路段
+        self.chassis_mode  = 1              # 底盘模式(1跟头 2陀螺)
+        self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         #-----------------------自瞄相关数据---------------------------#
         self.yaw_aim = 0.0                  # 自瞄yaw角
@@ -125,7 +125,7 @@ class SNode(Node):
         #-----------------------导航相关数据---------------------------#
         self.vx = 0.0                       # 导航速度x
         self.vy = 0.0                       # 导航速度x
-        self.yaw_angle_follow_head = 0.0    # 当为跟头模式时云台预期角度
+        self.exp_gimbal_angle = 0.0         # 当前时刻期望的加上云台零点的云台方向（实际应该朝向方向）
         self.super_cap_mode = 0             # 是否正在上坡
         self.reach_hero = False             # 是否到达抓英雄点位
 
@@ -146,18 +146,16 @@ class SNode(Node):
         if self.chassis_mode == 2 and self.pass_bumpy_mode == 0 : # 离开颠簸路段
             self.in_region = False
             self.exp_gimbal_angle = 0.0
+        elif self.chassis_mode == 1 and self.pass_bumpy_mode == 1 and self.yaw_angle_follow_head == 500.0: # 需要停止小陀螺
+            self.in_region = False
+            self.exp_gimbal_angle = self.yaw_C_board
         elif self.chassis_mode == 1 and self.pass_bumpy_mode == 1 and not self.in_region:
             self.in_region = True
             self.exp_gimbal_angle = msg.pass_region_angle + self.yaw_C_board
-            print(self.exp_gimbal_angle)
         
 
-    def dip_angle_callback(self, msg:Float32):
-        degree = msg.data
-        if degree < 8.0:
-            self.super_cap_mode = 0
-        else:
-            self.super_cap_mode = 2
+    def uphill_callback(self, msg:Bool):
+        self.super_cap_mode = 1 if msg.data == True else 0
             
     def nav_callback(self, msg:Twist):
          self.vx=msg.linear.x

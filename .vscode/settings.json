@@ -86,7 +86,7 @@
         "expected": "cpp",
         "nonlinearoptimization": "cpp"
     },
-    "cmake.sourceDirectory": "/home/sb/origin_nav2025_test/src/bringup",
+    "cmake.sourceDirectory": "/home/sb/origin_nav2026_developing/src/localization/small_gicp_localization",
     "python.analysis.extraPaths": [
         "./install/referee_msg/local/lib/python3.10/dist-packages",
         "./install/rm_interfaces/local/lib/python3.10/dist-packages"

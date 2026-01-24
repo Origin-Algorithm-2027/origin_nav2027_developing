@@ -10,6 +10,7 @@ preprocess:
 common:
   imu_topic: /livox/imu #/imu_raw   /gps/gtimu
   lid_topic: /livox/lidar #/points_raw  /rslidar_points /velodyne_points
+  aux_lidar_topic: /livox/aux_lidar  # /aux_points_raw
   gnorm: 9.805 # 9.805    # 部分数据，加速度模长为1->9.805gnorm
 
 mapping:
@@ -73,3 +74,8 @@ odometry:
 
   satu_acc: 19.5 # the saturation value of IMU's acceleration. not related to the units
   satu_gyro: 16 # the saturation value of IMU's angular velocity. not related to the units
+
+cloud_output:
+  max_z_filter: 1.5 
+  min_z_filter: -1.0
+  space_down_sample: 0.05

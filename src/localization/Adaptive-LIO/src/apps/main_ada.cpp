@@ -51,13 +51,15 @@ return rclcpp::Time(sec, nanosec);
 
 void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
 {
+    // cloud_vec	一整帧 Livox 点云，被切成的多个子点云
+    // cloud_out	第 i 个子点云（时间片）
     std::cout << "livox_pcl_cbk called." << std::endl;
     std::vector<std::vector<point3D>> cloud_vec;
     std::vector<double> t_out;
     auto shared_msg = std::make_shared<const livox_ros_driver2::msg::CustomMsg>(*msg);
 
     zjloc::common::Timer::Evaluate([&]()
-                                   { convert->Process(shared_msg, cloud_vec, t_out); },
+                                   { convert->Process(shared_msg, cloud_vec, t_out, false); },
                                    "laser convert");
 
     for (int i = 0; i < cloud_vec.size(); i++)
@@ -71,10 +73,38 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
             subSampleFrame(cloud_out, sample_size);
             std::shuffle(cloud_out.begin(), cloud_out.end(), g); },
                                        "laser ds");
+        lio->pushData(cloud_out, std::make_pair(msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9 + t_out[i] - t_out[0], t_out[0]), false);
+        // pair<本段数据的绝对起始时间,数据持续时长>
 
-        lio->pushData(cloud_out, std::make_pair(msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9 + t_out[i] - t_out[0], t_out[0]));
     }
 }
+
+void aux_livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
+{
+    std::cout << "aux_livox_pcl_cbk called." << std::endl;
+    std::vector<std::vector<point3D>> cloud_vec; // 附属雷达只存于第0个时间片
+    std::vector<double> t_out; // 只有第0个时间片，代表总体的时间长度
+    auto shared_msg = std::make_shared<const livox_ros_driver2::msg::CustomMsg>(*msg);
+
+    zjloc::common::Timer::Evaluate([&]()
+                                   { convert->Process(shared_msg, cloud_vec, t_out, true); },
+                                   "laser convert");
+
+
+    auto &cloud_out = cloud_vec[0];
+    double sample_size = lio->getIndex() < 20 ? 0.01 : 0.01;
+    // double sample_size = 0.01;
+    std::mt19937_64 g;
+    zjloc::common::Timer::Evaluate([&]()
+                                    { std::shuffle(cloud_out.begin(), cloud_out.end(), g);
+        subSampleFrame(cloud_out, sample_size);
+        std::shuffle(cloud_out.begin(), cloud_out.end(), g); },
+                                    "laser ds");
+
+    lio->pushData(cloud_out, std::make_pair(msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9 , t_out[0]),true);
+
+}
+
 
 void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
 {
@@ -100,7 +130,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
                                        "laser ds");
 
         // 在ROS2中使用的是nanoseconds().count()来获取时间戳
-        lio->pushData(cloud_out, std::make_pair(msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9 + t_out[i] - t_out[0], t_out[0]));
+        lio->pushData(cloud_out, std::make_pair(msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9 + t_out[i] - t_out[0], t_out[0]),false);
     }
 }
 
@@ -199,7 +229,7 @@ int main(int argc, char **argv)
             sensor_msgs::msg::PointCloud2::SharedPtr cloud_ptr_output(new sensor_msgs::msg::PointCloud2());
             pcl::toROSMsg(*cloud, *cloud_ptr_output);
 
-            cloud_ptr_output->header.stamp = get_ros_time(time); // 在ROS2中使用node->now()获取当前时间
+            cloud_ptr_output->header.stamp = get_ros_time(time); 
             cloud_ptr_output->header.frame_id = "odom";
             if (topic_name == "laser")
                 pub_scan->publish(*cloud_ptr_output);
@@ -305,6 +335,7 @@ int main(int argc, char **argv)
 
     auto yaml = YAML::LoadFile(config_file);
     std::string laser_topic = yaml["common"]["lid_topic"].as<std::string>();
+    std::string aux_laser_topic = yaml["common"]["aux_lidar_topic"].as<std::string>();
     std::string imu_topic = yaml["common"]["imu_topic"].as<std::string>();
     gnorm = yaml["common"]["gnorm"].as<double>();
 
@@ -313,6 +344,8 @@ int main(int argc, char **argv)
         (convert->lidar_type_ == zjloc::CloudConvert2::LidarType::AVIA)
             ? std::static_pointer_cast<void>(node->create_subscription<livox_ros_driver2::msg::CustomMsg>(laser_topic, 100, livox_pcl_cbk))
             : std::static_pointer_cast<void>(node->create_subscription<sensor_msgs::msg::PointCloud2>(laser_topic, 100, standard_pcl_cbk));
+    
+    auto subAuxLaserCloud = node->create_subscription<livox_ros_driver2::msg::CustomMsg>(aux_laser_topic, 100, aux_livox_pcl_cbk);
 
     auto sub_imu_ori = node->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 500, imuHandler);
 

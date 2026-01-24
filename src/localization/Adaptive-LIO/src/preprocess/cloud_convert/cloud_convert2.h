@@ -58,7 +58,9 @@ namespace zjloc
          */
     void Process(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg,
         std::vector<std::vector<point3D>> &pcl_out,
-        std::vector<double> &v_t);
+        std::vector<double> &v_t,
+        bool is_aux_lidar
+        );
 
         /**
          * 处理sensor_msgs::PointCloud2点云
@@ -80,11 +82,8 @@ namespace zjloc
     private:
         void reset();
         void adaCut();
-#ifdef LIVOX_ROS2_DRIVER
     void AviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg);
-#else
-    void AviaHandler(const void *msg);
-#endif
+    void AuxAviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg);
     void Oust64Handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
     void VelodyneHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
     void RobosenseHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);

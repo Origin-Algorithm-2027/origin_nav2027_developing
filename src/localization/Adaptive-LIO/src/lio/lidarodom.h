@@ -69,6 +69,14 @@ namespace zjloc
           double satu_gyro;
      };
 
+     struct cloud_pub_m
+     {
+          float max_z_filter;
+          float min_z_filter;
+          float space_down_sample;
+     };
+     
+
      class lidarodom_m
      {
      public:
@@ -77,7 +85,7 @@ namespace zjloc
 
           bool init(const std::string &config_yaml);
 
-          void pushData(std::vector<point3D>, std::pair<double, double> data);
+          void pushData(std::vector<point3D>, std::pair<double, double> data,bool is_aux);
           void pushData(IMUPtr imu);
 
           void run();
@@ -113,13 +121,13 @@ namespace zjloc
           cloudFrame *buildFrame(std::vector<point3D> &const_surf, state *cur_state,
                                  double timestamp_begin, double timestamp_end);
 
-          void poseEstimation(cloudFrame *p_frame);
+          void poseEstimation(cloudFrame *p_frame,cloudFrame *p_frame_aux);
 
           void optimize(cloudFrame *p_frame);
 
           void lasermap_fov_segment();
 
-          void map_incremental(cloudFrame *p_frame, int min_num_points = 0);
+          void map_incremental(cloudFrame *p_frame, cloudFrame *p_frame_aux,int min_num_points = 0);
 
           void addPointToMap(voxelHashMap &map, const Eigen::Vector3d &point,
                              const double &intensity, double voxel_size,
@@ -133,8 +141,7 @@ namespace zjloc
                                  std::vector<point3D> &keypoints, const cloudFrame *p_frame);
 
           void addPointToPcl(pcl::PointCloud<pcl::PointXYZI>::Ptr pcl_points,
-                             const Eigen::Vector3d &point, const double &intensity,
-                             cloudFrame *p_frame);
+                             const Eigen::Vector3d &point, const double &intensity);
 
           double checkLocalizability(std::vector<Eigen::Vector3d> planeNormals);
 
@@ -155,6 +162,7 @@ namespace zjloc
      private:
           /// @brief 数据
           std::string config_yaml_;
+          size_t aux_point_cursor_ = 0; // 辅助点云的索引
           StaticIMUInit imu_init_;    // IMU静止初始化
           SO3 RIG_;                   //   imu 转换到world
           SE3 TIL_;                   //   lidar 转换到 imu
@@ -162,6 +170,7 @@ namespace zjloc
           bool imu_need_init_ = true; // 是否需要估计IMU初始零偏
           int index_frame = 1;
           lioOptions_m options_;
+          cloud_pub_m cloud_pub_options;
 
           CloudConvertInterface *convert = nullptr;
 
@@ -187,13 +196,18 @@ namespace zjloc
 
           /// @brief 数据管理及同步
           std::deque<std::vector<point3D>> lidar_buffer_;
+          std::deque<std::vector<point3D>> aux_lidar_buffer_;
+
           std::deque<IMUPtr> imu_buffer_;    // imu数据缓冲
           double last_timestamp_imu_ = -1.0; // 最近imu时间
           double last_timestamp_lidar_ = 0;  // 最近lidar时间
           std::deque<std::pair<double, double>> time_buffer_;
+          std::deque<std::pair<double, double>> aux_lidar_time_buffer_;
+
 
           /// @brief mutex
           std::mutex mtx_buf;
+          std::mutex mtx_aux_buf;
           std::mutex mtx_state;
           std::condition_variable cond;
 

@@ -74,6 +74,10 @@ SegmentationNode::SegmentationNode(const rclcpp::NodeOptions &node_options)
   segmenter_ = std::make_shared<GroundSegmentation>(params_);
   std::string ground_topic, obstacle_topic, input_topic;
   ground_topic = this->declare_parameter("ground_output_topic", "ground_cloud");
+  
+auto qos = rclcpp::QoS(rclcpp::KeepLast(10))
+               .reliability(RMW_QOS_POLICY_RELIABILITY_RELIABLE)
+               .durability(RMW_QOS_POLICY_DURABILITY_VOLATILE);
   obstacle_topic =
       this->declare_parameter("obstacle_output_topic", "obstacle_cloud");
   input_topic = this->declare_parameter("input_topic", "input_cloud");
@@ -81,9 +85,9 @@ SegmentationNode::SegmentationNode(const rclcpp::NodeOptions &node_options)
       input_topic, rclcpp::SensorDataQoS(),
       std::bind(&SegmentationNode::scanCallback, this, std::placeholders::_1));
   ground_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(
-      ground_topic, rclcpp::SensorDataQoS());
+      ground_topic, qos);
   obstacle_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(
-      obstacle_topic, rclcpp::SensorDataQoS());
+      obstacle_topic, qos);
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
   RCLCPP_INFO(this->get_logger(), "Segmentation node initialized");
