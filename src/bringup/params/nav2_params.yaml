@@ -185,7 +185,7 @@ recoveries_server:
 controller_server:
   ros__parameters:
     use_sim_time: False
-    controller_frequency: 20.0
+    controller_frequency: 10.0
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.5
     min_theta_velocity_threshold: 0.5
@@ -245,73 +245,127 @@ controller_server:
     #     max_velocity_scaling_factor_rate: 0.9
 
 
-    FollowPath:
-      plugin: "nav2_mppi_controller::MPPIController"
-      time_steps: 56
-      model_dt: 0.06 # 预测时间：0.05*56=2.8s
+    FollowPath:       
+      plugin: "teb_local_planner::TebLocalPlannerROS"
       
-      batch_size: 2000
-      vx_std: 0.5 #0.2
-      vy_std: 0.5 #0.2
-      wz_std: 0.1 #0.4
-      vx_max: 3.0 #0.5 预测距离：2.8*1.5=8.4m local_costmap的大小至少为8.4*8.4
-      vx_min: -3.0 #-0.35
-      vy_max: 3.0 #0.5
-      wz_max: 0.1 #1.9
-      ax_max: 20.0
-      ay_max: 20.0
-      ax_min: -20.0
-      ay_min: -20.0
-      iteration_count: 1
-      prune_distance: 8.5 #1.7 需大于等于8.4m
-      transform_tolerance: 0.1
-      temperature: 0.3
-      gamma: 0.015
-      motion_model: "Omni"
-      visualize: true
-      TrajectoryVisualizer:
-        trajectory_step: 5
-        time_step: 3
-      TrajectoryValidator:
-        plugin: "mppi::DefaultOptimalTrajectoryValidator"
-        collision_lookahead_time: 2.0
-        consider_footprint: false
-      critics: ["ObstaclesCritic", "GoalCritic", "PathAlignCritic", "PathFollowCritic", "TwirlingCritic"]
-      GoalCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 5.0
-        threshold_to_consider: 2.8 #1.0 prediction horizon
-      ObstaclesCritic:
-        enabled: true
-        cost_power: 1
-        repulsion_weight: 0.1 #default: 1.5 和costmap配合避障，越大避障越强
-        critical_weight: 20.0
-        consider_footprint: false
-        collision_cost: 50.0
-        collision_margin_distance: 0.11 #多少米以内算危险区域
-        near_goal_distance: 0.5
-        inflation_radius: 0.55 # (only in Humble)
-        cost_scaling_factor: 5.0 #10.0 # (only in Humble)
-        inflation_layer_name: "inflation_layer" # local_costmap的layer name
-      PathAlignCritic:
-        enabled: true
-        cost_power: 2   #1  改大转弯变好？
-        cost_weight: 8.0 #14.0 
-        max_path_occupancy_ratio: 0.05
-        trajectory_point_step: 2
-        threshold_to_consider: 0.40
-        offset_from_furthest: 25 #20 4.2m / 0.05(resolution) * 0.3 = 25.2
-      PathFollowCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 5.0
-        offset_from_furthest: 25 #5
-        threshold_to_consider: 2.8 #0.6 prediction horizon
-      TwirlingCritic:
-        enabled: true
-        twirling_cost_power: 1
-        twirling_cost_weight: 10.0
+      # 全向轮核心配置
+      holonomic_robot: true
+      max_vel_x: 4.0
+      max_vel_y: 4.0
+      max_vel_x_backwards: 4.0
+      max_vel_y_backwards: 4.0
+      max_vel_theta: 6.0
+      acc_lim_x: 3.0
+      acc_lim_y: 3.0
+      acc_lim_theta: 4.0
+      
+      # 轨迹优化
+      teb_autosize: 1.0
+      dt_ref: 0.5
+      dt_hysteresis: 0.1
+      global_plan_overwrite_orientation: true
+      max_global_plan_lookahead_dist: 5.0   # 关键：看远
+      global_plan_viapoint_sep: 0.2
+      
+      # 障碍物处理（U形弯核心）
+      min_obstacle_dist: 0.3        # 硬约束
+      inflation_dist: 0.35           # 软约束，可进入
+      include_costmap_obstacles: true
+      costmap_obstacles_behind_robot_dist: 1.0
+      obstacle_poses_affected: 30
+      
+      # 优化权重（过弯关键）
+      weight_optimaltime: 10.0
+      weight_shortest_path: 0.0     # 不强制最短
+      weight_obstacle: 20.0         # 避障
+      weight_inflation: 0.5        # 极低，允许贴膨胀层
+      weight_viapoint: 15.0          # 松散跟随路径点
+      
+      # 全向轮特殊
+      weight_kinematics_nh: 0.0              # 无非线性约束，允许全向运动
+      weight_kinematics_forward_drive: 0.0   # 允许后退
+      weight_kinematics_turning_radius: 0.0  # 无转弯限制
+      
+      # 优化迭代
+      no_inner_iterations: 8
+      no_outer_iterations: 6
+      optimization_activate: true
+      
+      # 采样
+      feasibility_check_no_poses: 0
+      publish_feedback: false
+      
+      # 目标容忍
+      xy_goal_tolerance: 0.2
+      yaw_goal_tolerance: 0.3
+      free_goal_vel: true
+
+      # plugin: "nav2_mppi_controller::MPPIController"
+      # time_steps: 56
+      # model_dt: 0.05 # 预测时间：0.05*56=2.8s
+      # batch_size: 2000
+      # vx_std: 0.7 #0.2
+      # vy_std: 0.7 #0.2eta: 10.0
+      # wz_std: 0.1 #0.4
+      # vx_max: 2.0 #0.5 预测距离：2.8*1.5=4.2m local_costmap的大小至少为8.4*8.4
+      # vx_min: -2.0 #-0.35
+      # vy_max: 2.0 #0.5
+      # wz_max: 0.1 #1.9
+      # ax_max: 20.0
+      # ay_max: 20.0
+      # ax_min: -20.0
+      # ay_min: -20.0
+      # iteration_count: 1
+      # prune_distance: 5.6 #1.7 需大于等于4.2m
+      # transform_tolerance: 0.1
+      # temperature: 0.7
+      # gamma: 0.05
+      # motion_model: "Omni"
+      # visualize: true
+      # reset_period: 1.0 # (only in Humble)
+      # TrajectoryVisualizer:
+      #   trajectory_step: 5
+      #   time_step: 3
+      # TrajectoryValidator:
+      #   plugin: "mppi::DefaultOptimalTrajectoryValidator"
+      #   collision_lookahead_time: 2.0
+      #   consider_footprint: false
+      # critics: ["ObstaclesCritic", "GoalCritic", "PathAlignCritic", "PathFollowCritic", "TwirlingCritic"]
+      # GoalCritic:
+      #   enabled: true
+      #   cost_power: 1Pid --- IGNORE ---
+      #   cost_weight: 8.0
+      #   threshold_to_consider: 5.6 #1.0 prediction horizon
+      # ObstaclesCritic:
+      #   enabled: true
+      #   cost_power: 1
+      #   repulsion_weight: 0.01 #default: 1.5 和costmap配合避障，越大避障越强
+      #   critical_weight: 20.0
+      #   consider_footprint: true
+      #   collision_cost: 100.0
+      #   collision_margin_distance: 0.4 #多少米以内算危险区域
+      #   near_goal_distance: 0.7
+      #   # inflation_radius: 0.55 # (only in Humble)
+      #   # cost_scaling_factor: 5.0 #10.0 # (only in Humble)
+      #   inflation_layer_name: "inflation_layer" # local_costmap的layer name
+      # PathAlignCritic:
+      #   enabled: true
+      #   cost_power: 1
+      #   cost_weight: 8.0 #14.0 
+      #   max_path_occupancy_ratio: 0.05
+      #   trajectory_point_step: 4
+      #   threshold_to_consider: 0.40
+      #   offset_from_furthest: 37 #20 4.2m / 0.05(resolution) * 0.3 = 25.2
+      # PathFollowCritic:
+      #   enabled: true
+      #   cost_power: 1
+      #   cost_weight: 12.0
+      #   offset_from_furthest: 37 #5
+      #   threshold_to_consider: 5.6
+      # TwirlingCritic:
+      #   enabled: false
+      #   twirling_cost_power: 1
+      #   twirling_cost_weight: 10.0
 
 local_costmap:
   local_costmap:
@@ -356,9 +410,9 @@ local_costmap:
           clearing: True
           marking: True
           data_type: "LaserScan"
-          raytrace_max_range: 10.0
+          raytrace_max_range: 6.0
           raytrace_min_range: 0.1
-          obstacle_max_range: 10.0
+          obstacle_max_range: 6.0
           obstacle_min_range: 0.1
       # voxel_layer:
       #   plugin: "nav2_costmap_2d::VoxelLayer"
@@ -416,9 +470,9 @@ global_costmap:
           clearing: True
           marking: True
           data_type: "LaserScan"
-          raytrace_max_range: 10.0
+          raytrace_max_range: 6.0
           raytrace_min_range: 0.1
-          obstacle_max_range: 10.0
+          obstacle_max_range: 6.0
           obstacle_min_range: 0.1
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"

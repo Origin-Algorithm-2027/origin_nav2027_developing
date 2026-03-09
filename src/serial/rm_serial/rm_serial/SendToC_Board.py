@@ -91,8 +91,7 @@ def build_all_message(data):
 class SNode(Node):
     def __init__(self):
         super().__init__("send_c_node")
-        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
-        self.publish_gimbal = self.create_subscription(Bool,"back",self.back_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # BACK
+        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
         self.publisher_timer = self.create_timer(0.0067,self.send_all)
 
         #导航
@@ -104,7 +103,7 @@ class SNode(Node):
         self.sub_reach_goal = self.create_subscription(Bool,"/reach_hero",self.goal_callback,10)
 
 
-        self.publish_gimbal = self.create_subscription(Gimbal,"gimbal_status",self.yaw_C_board_callback,10)
+        self.publish_gimbal = self.create_subscription(Gimbal,"/serial/gimbal_status",self.yaw_C_board_callback,10)
 
         #----------------------辅助变量-------------------------------#
         self.yaw_C_board = 0.0              # 从C板传来的距离零点的距离 
@@ -112,16 +111,15 @@ class SNode(Node):
         self.yaw_angle_follow_head = 0.0    # 当为跟头模式时云台预期角度（由region_behaviour得到)
 
 
-
         #-----------------------模式相关数据---------------------------#
-        self.chassis_mode  = 1              # 底盘模式(1跟头 2陀螺)
+        self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         #-----------------------自瞄相关数据---------------------------#
-        self.yaw_aim = 0.0                  # 自瞄yaw角
+        self.small_yaw_aim = 0.0            # 自瞄大yaw角
+        self.big_yaw_aim = 0.0              # 自瞄小yaw角
         self.pitch_aim = 0.0                # 自瞄pitch角
         self.msg_fire = 0                   # 自瞄是否开火
-        self.turn_back = False              # 进入大回环
         #-----------------------导航相关数据---------------------------#
         self.vx = 0.0                       # 导航速度x
         self.vy = 0.0                       # 导航速度x
@@ -162,11 +160,11 @@ class SNode(Node):
          self.vy=msg.linear.y
 
     def gimbal_callback(self,msg):
-        self.msg_fire=msg.fire_advice
-        self.yaw_aim=msg.yaw
-        self.pitch_aim=msg.pitch
-    def back_callback(self,msg):
-        self.turn_back=msg.data
+        self.msg_fire= msg.fire_advice
+        self.big_yaw_aim = msg.big_yaw
+        self.small_yaw_aim = msg.small_yaw
+        self.pitch_aim = msg.pitch
+
     def goal_callback(self,msg):
         self.reach_hero=msg.data
 
@@ -191,19 +189,25 @@ class SNode(Node):
             (self.pass_bumpy_mode,'B'),
             (self.pitch, 'B'),
 
-            (self.yaw_aim, 'f'),
+
+
+            (self.small_yaw_aim, 'f'),
+            (self.big_yaw_aim, 'f'),
+
+
             (self.pitch_aim, 'f'),
             (self.msg_fire, '?'),
-            (self.turn_back, '?'),
+
+
 
             (self.vx, 'f'),
             (self.vy, 'f'),
-            (self.exp_gimbal_angle,'f'),
+            (self.exp_gimbal_angle-180,'f'),
             (self.super_cap_mode, 'B'),
             (self.reach_hero, 'B'),
         ]
         message = build_all_message(field_values)
-        # print(message)
+        print(field_values)
         ser.write(message)
 def main(args=None):
     rclpy.init(args=args)

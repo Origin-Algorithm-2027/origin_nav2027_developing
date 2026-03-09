@@ -148,7 +148,7 @@ def generate_launch_description():
                 plugin='nav2_map_server::MapServer',
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601_left_11_7.yaml')}],
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601d.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0306.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
                 name='map_server',),
             ComposableNode(
@@ -177,7 +177,7 @@ def generate_launch_description():
         namespace='',
         output="screen",
         parameters=[{
-            'target_frame': 'base_link_kf',
+            'target_frame': 'base_link',
             'transform_tolerance': 0.1,
             'min_height': 0.2,
             'max_height': 1.0,
@@ -269,17 +269,14 @@ def generate_launch_description():
             seg,
             load_map_server,
             p_to_l,
-            # fake_baselink,
+            fake_baselink,
             # dp_a, 
-            # region,
+            region,
             # TimerAction(period=4.0, actions=[icp]),
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
-            # TimerAction(period=8.0, actions=[calculatepose]),
-
-
-            
+            # TimerAction(period=8.0, actions=[calculatepose]),      
         ]
     )
     

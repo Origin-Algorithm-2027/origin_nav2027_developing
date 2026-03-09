@@ -14,6 +14,7 @@ Panels:
         - /Controller1
         - /Controller1/Local Costmap1
         - /Controller1/Local Plan1
+        - /PoseArray1
         - /PointCloud21
         - /PointCloud21/Topic1
         - /PointCloud22
@@ -76,8 +77,6 @@ Visualization Manager:
           Value: true
         base_link_fake:
           Value: true
-        gimbal_link:
-          Value: false
         livox_frame:
           Value: false
         map:
@@ -97,6 +96,8 @@ Visualization Manager:
                 {}
               livox_frame:
                 {}
+            base_link_fake:
+              {}
       Update Interval: 0
       Value: true
     - Alpha: 1
@@ -331,7 +332,7 @@ Visualization Manager:
             Filter size: 10
             History Policy: Keep Last
             Reliability Policy: Reliable
-            Value: /optimal_trajectory
+            Value: /local_plan
           Value: true
         - Class: rviz_default_plugins/MarkerArray
           Enabled: false
@@ -430,7 +431,9 @@ Visualization Manager:
       Enabled: true
       Name: Marker
       Namespaces:
-        {}
+        PointObstacles: true
+        TebContainer: true
+        ViaPoints: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -475,8 +478,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 4.388864994049072
-        Min Value: -3.73091459274292
+        Max Value: 1.618940830230713
+        Min Value: -0.5869497656822205
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -577,25 +580,6 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /direction_arrow
       Value: true
-    - Alpha: 1
-      Angular Arrow Scale: 2
-      Angular Color: 204; 204; 51
-      Arrow Width: 0.5
-      Class: rviz_default_plugins/TwistStamped
-      Enabled: true
-      Hide Small Values: true
-      History Length: 1
-      Linear Arrow Scale: 2
-      Linear Color: 204; 51; 51
-      Name: TwistStamped
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /cmd_vel
-      Value: true
     - Angle Tolerance: 0.10000000149011612
       Class: rviz_default_plugins/Odometry
       Covariance:
@@ -613,7 +597,7 @@ Visualization Manager:
           Scale: 1
           Value: true
         Value: true
-      Enabled: true
+      Enabled: false
       Keep: 100
       Name: Odometry
       Position Tolerance: 0.10000000149011612
@@ -634,7 +618,7 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /odom
-      Value: true
+      Value: false
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -673,7 +657,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 21.789188385009766
+      Distance: 24.78424835205078
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -688,10 +672,10 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.5697963237762451
+      Pitch: 1.5647963285446167
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 3.9480204582214355
+      Yaw: 4.778012752532959
     Saved: ~
 Window Geometry:
   Displays:

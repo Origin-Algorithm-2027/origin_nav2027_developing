@@ -5,7 +5,6 @@
 #include <std_srvs/srv/trigger.hpp>
 
 #include <tf2_ros/transform_listener.h>
-#include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/static_transform_broadcaster.h>
 #include <tf2_ros/buffer.h>
 
@@ -71,11 +70,7 @@ public:
         tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
         tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
-        tf_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
         static_tf_broadcaster_ = std::make_shared<tf2_ros::StaticTransformBroadcaster>(this);
-
-        // Periodically publish map->odom when localized (avoid one-shot TF issues).
-        tf_timer_ = create_wall_timer(100ms, std::bind(&SCRelocalizationNode::publishMapOdomTFNow, this));
 
         /* ---------------- Subscribers ---------------- */
         sub_cloud_ = create_subscription<sensor_msgs::msg::PointCloud2>(
@@ -324,20 +319,7 @@ private:
         tf.transform.rotation.y = q.y();
         tf.transform.rotation.z = q.z();
 
-        // Dynamic TF: map->odom can be updated after relocalization.
-        tf_broadcaster_->sendTransform(tf);
-    }
-
-    void publishMapOdomTFNow()
-    {
-        if (!relo_core_ || !relo_core_->isLocalized())
-            return;
-
-        const int64_t ns = now().nanoseconds();
-        builtin_interfaces::msg::Time stamp;
-        stamp.sec = static_cast<int32_t>(ns / 1000000000LL);
-        stamp.nanosec = static_cast<uint32_t>(ns % 1000000000LL);
-        publishMapOdomTF(stamp);
+        static_tf_broadcaster_->sendTransform(tf);
     }
 
     /* ========================================================= */
@@ -384,10 +366,7 @@ private:
 
     std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
     std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
-    std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
     std::shared_ptr<tf2_ros::StaticTransformBroadcaster> static_tf_broadcaster_;
-
-    rclcpp::TimerBase::SharedPtr tf_timer_;
 
     std::thread worker_thread_;
     std::queue<Task> queue_;

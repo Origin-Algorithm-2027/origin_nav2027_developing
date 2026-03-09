@@ -266,7 +266,7 @@ private:
             region_cmd_.pass_special_region = 1;
             region_cmd_.pass_region_angle = in_region_angle;
             speed_msg.percentage = false;
-            speed_msg.speed_limit = 2.0;
+            speed_msg.speed_limit = 1.5;
             speed_limit_pub_->publish(speed_msg);
             break;
         // 上坡发超电   
