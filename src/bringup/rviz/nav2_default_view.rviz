@@ -4,15 +4,11 @@ Panels:
     Name: Displays
     Property Tree Widget:
       Expanded:
-        - /Global Options1
         - /TF1
         - /TF1/Frames1
         - /TF1/Tree1
-        - /LaserScan1
         - /Global Planner1
-        - /Global Planner1/Path1
         - /Controller1
-        - /Controller1/Local Costmap1
         - /Controller1/Local Plan1
         - /PoseArray1
         - /PointCloud21
@@ -21,8 +17,6 @@ Panels:
         - /PointCloud22/Topic1
         - /Image1
         - /Image1/Topic1
-        - /GridMap1
-        - /GridMap1/Topic1
       Splitter Ratio: 0.5833333134651184
     Tree Height: 509
   - Class: rviz_common/Selection
@@ -80,7 +74,7 @@ Visualization Manager:
         livox_frame:
           Value: false
         map:
-          Value: false
+          Value: true
         odom:
           Value: false
       Marker Scale: 2
@@ -332,7 +326,7 @@ Visualization Manager:
             Filter size: 10
             History Policy: Keep Last
             Reliability Policy: Reliable
-            Value: /local_plan
+            Value: /transformed_global_plan
           Value: true
         - Class: rviz_default_plugins/MarkerArray
           Enabled: false
@@ -433,7 +427,6 @@ Visualization Manager:
       Namespaces:
         PointObstacles: true
         TebContainer: true
-        ViaPoints: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -478,8 +471,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.618940830230713
-        Min Value: -0.5869497656822205
+        Max Value: 1.497601866722107
+        Min Value: -0.9246556758880615
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -540,32 +533,6 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /enemy_markers
-      Value: true
-    - Alpha: 1
-      Autocompute Intensity Bounds: true
-      Class: grid_map_rviz_plugin/GridMap
-      Color: 200; 200; 200
-      Color Layer: vertical_flag
-      Color Transformer: IntensityLayer
-      Enabled: true
-      Height Layer: elevation_gradient
-      Height Transformer: Layer
-      History Length: 1
-      Invert Rainbow: false
-      Max Color: 0; 0; 180
-      Max Intensity: 10
-      Min Color: 223; 223; 255
-      Min Intensity: 0
-      Name: GridMap
-      Show Grid Lines: false
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Best Effort
-        Value: /output/gridmap
-      Use Rainbow: false
       Value: true
     - Class: rviz_default_plugins/Marker
       Enabled: true
@@ -657,7 +624,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 24.78424835205078
+      Distance: 34.937774658203125
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1

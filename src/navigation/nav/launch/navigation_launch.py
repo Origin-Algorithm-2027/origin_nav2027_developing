@@ -42,12 +42,13 @@ def generate_launch_description():
 
     lifecycle_nodes = [
                        'smoother_server',
+                       'route_server',
                        'planner_server',
                        'behavior_server',
                        'bt_navigator',
                        'waypoint_follower',
                        'velocity_smoother',
-                       'controller_server'
+                       'controller_server',
                        ]
 
     # Map fully qualified names to relative ones so the node's namespace can be prepended.
@@ -216,6 +217,19 @@ def generate_launch_description():
                 parameters=[configured_params],
                 arguments=['--ros-args', '--log-level', log_level],
                 remappings=remappings),
+            Node(
+                package='nav2_route',
+                executable='route_server',
+                name='route_server',
+                output='both',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings),
+            
+            
+            
             Node(
                 package='nav2_behaviors',
                 executable='behavior_server',

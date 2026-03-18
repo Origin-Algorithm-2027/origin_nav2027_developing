@@ -17,7 +17,7 @@ def create_get_data(node,qos_profile,nav):
 
     get_data_from_yaml = GetDataFromYaml(
         name="get_data_from_yaml",
-        yaml_name="rmuc_simple",
+        yaml_name="A",
         node=node
     )
 
@@ -148,7 +148,6 @@ def create_dec(node,nav,qos_profile):
         nav=nav,
         condition_func=condition_mid,
         random=False,
-        
     )
 
 

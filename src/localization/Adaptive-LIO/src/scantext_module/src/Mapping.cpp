@@ -36,7 +36,7 @@ namespace scantext
         {
             throw std::runtime_error("Failed to open poses.txt in " + db_dir_);
         }
-
+       
         frame_index_ = 0;
         accumulated_dist_since_save_ = 0.0;
         db_initialized_ = true;
@@ -135,6 +135,7 @@ namespace scantext
         pose_ofs_ << idx << " " << std::fixed << time << " "
                   << t.x() << " " << t.y() << " " << t.z() << " "
                   << q.x() << " " << q.y() << " " << q.z() << " " << q.w() << "\n";
+        pose_ofs_.flush();
 
         const std::string cloud_path =
             db_dir_ + "/cloud_" + std::to_string(idx) + ".pcd";

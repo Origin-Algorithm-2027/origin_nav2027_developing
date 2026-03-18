@@ -12,7 +12,9 @@
 #include <small_gicp/pcl/pcl_point.hpp>
 #include <small_gicp/pcl/pcl_point_traits.hpp>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <numeric>
 
 namespace scantext {
@@ -47,6 +49,9 @@ void RelocalizationCore::setMap(const std::vector<std::shared_ptr<KeyFrame>>& ke
         return;
     }
 
+    has_pending_solution_ = false;
+    confirm_streak_ = 0;
+
     new_kf_since_rebuild_ = static_cast<int>(map_keyframes_.size()); // force rebuild
     rebuildIndexLocked();
 }
@@ -55,6 +60,8 @@ void RelocalizationCore::resetRelocalization() {
     state_ = ReloState::REQUESTED;
     is_localized_ = false;
     has_manual_init_ = false;
+    has_pending_solution_ = false;
+    confirm_streak_ = 0;
     std::cout << "[Relocalization] State reset to REQUESTED." << std::endl;
 }
 
@@ -221,10 +228,17 @@ bool RelocalizationCore::runICP(const ScanContext::PointCloudType::Ptr& source_b
                                 const ScanContext::PointCloudType::Ptr& target_map,
                                 const Eigen::Isometry3d& init_map_T_base,
                                 Eigen::Isometry3d& refined_map_T_base,
-                                double& fitness) const
+                                double& fitness,
+                                int& num_inliers,
+                                double& hessian_condition,
+                                double& min_hessian_eigenvalue) const
 {
     if (!source_base || !target_map) return false;
     if (source_base->empty() || target_map->empty()) return false;
+
+    num_inliers = 0;
+    hessian_condition = std::numeric_limits<double>::infinity();
+    min_hessian_eigenvalue = 0.0;
 
     auto src = voxelDownsample(source_base, config_.query_voxel_leaf);
     auto tgt = voxelDownsample(target_map, config_.local_map_voxel_leaf);
@@ -254,10 +268,31 @@ bool RelocalizationCore::runICP(const ScanContext::PointCloudType::Ptr& source_b
     auto result = gicp.align(*tgt_cov, *src_cov, *tgt_tree, init);
     if (!result.converged) return false;
 
+    num_inliers = static_cast<int>(result.num_inliers);
+
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> es(result.H);
+    if (es.info() == Eigen::Success) {
+        const auto eigvals = es.eigenvalues();
+        min_hessian_eigenvalue = eigvals.minCoeff();
+        const double max_eig = eigvals.maxCoeff();
+        const double min_pos = std::max(min_hessian_eigenvalue, 1e-12);
+        hessian_condition = max_eig / min_pos;
+    }
+
     const double denom = static_cast<double>(std::max<size_t>(1, result.num_inliers));
     fitness = result.error / denom;
     refined_map_T_base = projectTo4DoF(result.T_target_source);
     return true;
+}
+
+double RelocalizationCore::yawFromRotation(const Eigen::Matrix3d& rotation) {
+    return std::atan2(rotation(1, 0), rotation(0, 0));
+}
+
+double RelocalizationCore::wrapAngle(double angle) {
+    while (angle > M_PI) angle -= 2.0 * M_PI;
+    while (angle < -M_PI) angle += 2.0 * M_PI;
+    return angle;
 }
 
 Eigen::Isometry3d RelocalizationCore::projectTo4DoF(const Eigen::Isometry3d& pose) const {
@@ -290,9 +325,16 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
     std::lock_guard<std::mutex> lock(relo_mutex_);
 
     if (map_keyframes_.empty()) return false;
+    if (!cloud_ds || cloud_ds->empty()) return false;
+    if (static_cast<int>(cloud_ds->size()) < config_.min_query_points) {
+        state_ = ReloState::FAIL;
+        has_pending_solution_ = false;
+        confirm_streak_ = 0;
+        return false;
+    }
 
     // 0) 手动 initialpose：优先用 ICP 在手动初值附近收敛一次
-    if (has_manual_init_ && cloud_ds && !cloud_ds->empty()) {
+    if (has_manual_init_) {
         // 找最近 keyframe 当中心（简单做法：线性找最近位置）
         int best = -1;
         double best_d = 1e18;
@@ -304,12 +346,21 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
         auto submap = buildLocalSubmapLocked(best);
         Eigen::Isometry3d refined;
         double fit = 1e9;
-        bool ok = runICP(cloud_ds, submap, projectTo4DoF(manual_init_pose_), refined, fit);
+        int inliers = 0;
+        double h_cond = std::numeric_limits<double>::infinity();
+        double h_min_eig = 0.0;
+        bool ok = runICP(cloud_ds, submap, projectTo4DoF(manual_init_pose_), refined, fit,
+                         inliers, h_cond, h_min_eig);
 
-        if (ok && fit < config_.icp_fitness_thresh) {
+        if (ok && fit < config_.icp_fitness_thresh &&
+            inliers >= config_.min_gicp_inliers &&
+            h_cond <= config_.max_hessian_condition &&
+            h_min_eig >= config_.min_hessian_eigenvalue) {
             map_odom_transform_ = refined * odom_pose.inverse();
             is_localized_ = true;
             has_manual_init_ = false;
+            has_pending_solution_ = false;
+            confirm_streak_ = 0;
             return true;
         } else {
             // 手动初值没收敛，不直接判丢，继续走 SC 流程
@@ -379,45 +430,108 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
     Candidate best = cands[0];
     
     // Only perform ICP if we have a valid cloud and candidates
-    if (cloud_ds && !cloud_ds->empty()) {
-        std::cout << "[Relocalization] Starting ICP on top " << topM << " candidates..." << std::endl;
-        
-        state_ = ReloState::RUNNING;
-        
-        for (int i = 0; i < topM; ++i) {
-            auto& c = cands[i];
-            auto submap = buildLocalSubmapLocked(c.idx);
-            if (!submap || submap->empty()) continue;
+    std::cout << "[Relocalization] Starting ICP on top " << topM << " candidates..." << std::endl;
 
-            Eigen::Isometry3d refined;
-            double fit = 1e9;
-            bool ok = runICP(cloud_ds, submap, c.init_pose, refined, fit);
-            c.icp_ok = ok;
-            c.icp_fitness = fit;
-            c.refined_pose = refined;
+    state_ = ReloState::RUNNING;
 
-            if (ok && fit < best.icp_fitness) {
-                best = c;
-            }
+    for (int i = 0; i < topM; ++i) {
+        auto& c = cands[i];
+        auto submap = buildLocalSubmapLocked(c.idx);
+        if (!submap || submap->empty()) continue;
+
+        Eigen::Isometry3d refined;
+        double fit = 1e9;
+        int inliers = 0;
+        double h_cond = std::numeric_limits<double>::infinity();
+        double h_min_eig = 0.0;
+        bool ok = runICP(cloud_ds, submap, c.init_pose, refined, fit,
+                         inliers, h_cond, h_min_eig);
+        c.icp_ok = ok;
+        c.icp_fitness = fit;
+        c.refined_pose = refined;
+        c.gicp_inliers = inliers;
+        c.hessian_condition = h_cond;
+        c.min_hessian_eigenvalue = h_min_eig;
+
+        if (ok) {
+            const Eigen::Isometry3d delta = c.init_pose.inverse() * refined;
+            c.delta_translation = delta.translation().head<2>().norm();
+            c.delta_yaw = std::abs(wrapAngle(yawFromRotation(delta.rotation())));
         }
 
-        // ICP 成功且 fitness 合格
-        if (best.icp_ok && best.icp_fitness < config_.icp_fitness_thresh) {
-            map_odom_transform_ = best.refined_pose * odom_pose.inverse();
+        const bool pass_gate = ok &&
+            fit < config_.icp_fitness_thresh &&
+            inliers >= config_.min_gicp_inliers &&
+            h_cond <= config_.max_hessian_condition &&
+            h_min_eig >= config_.min_hessian_eigenvalue &&
+            c.delta_translation <= config_.max_refine_translation &&
+            c.delta_yaw <= config_.max_refine_yaw;
+
+        if (pass_gate && fit < best.icp_fitness) {
+            best = c;
+        }
+    }
+
+    const bool best_ok = best.icp_ok &&
+        best.icp_fitness < config_.icp_fitness_thresh &&
+        best.gicp_inliers >= config_.min_gicp_inliers &&
+        best.hessian_condition <= config_.max_hessian_condition &&
+        best.min_hessian_eigenvalue >= config_.min_hessian_eigenvalue &&
+        best.delta_translation <= config_.max_refine_translation &&
+        best.delta_yaw <= config_.max_refine_yaw;
+
+    if (best_ok) {
+        const Eigen::Isometry3d candidate_map_odom = best.refined_pose * odom_pose.inverse();
+
+        if (config_.confirm_required_frames <= 1) {
+            map_odom_transform_ = candidate_map_odom;
             is_localized_ = true;
             state_ = ReloState::SUCC;
-            
-            // Print success info
-            auto t = best.refined_pose.translation();
-            auto r = best.refined_pose.rotation().eulerAngles(0, 1, 2);
-            std::cout << "[Relocalization] ICP succeeded, score=" << best.icp_fitness 
-                      << ", pose=(" << t.x() << "," << t.y() << "," << t.z() 
-                      << "," << r.x() << "," << r.y() << "," << r.z() << ")" << std::endl;
-                      
+            has_pending_solution_ = false;
+            confirm_streak_ = 0;
             return true;
-        } else {
-             std::cout << "[Relocalization] ICP failed or score too high (" << best.icp_fitness << " > " << config_.icp_fitness_thresh << ")" << std::endl;
         }
+
+        if (!has_pending_solution_) {
+            pending_map_odom_transform_ = candidate_map_odom;
+            has_pending_solution_ = true;
+            confirm_streak_ = 1;
+            std::cout << "[Relocalization] Candidate accepted for confirmation 1/"
+                      << config_.confirm_required_frames << std::endl;
+            return false;
+        }
+
+        const double trans_diff =
+            (candidate_map_odom.translation() - pending_map_odom_transform_.translation()).head<2>().norm();
+        const double yaw_a = yawFromRotation(candidate_map_odom.rotation());
+        const double yaw_b = yawFromRotation(pending_map_odom_transform_.rotation());
+        const double yaw_diff = std::abs(wrapAngle(yaw_a - yaw_b));
+
+        if (trans_diff <= config_.confirm_max_translation && yaw_diff <= config_.confirm_max_yaw) {
+            confirm_streak_++;
+            pending_map_odom_transform_ = candidate_map_odom;
+            if (confirm_streak_ >= config_.confirm_required_frames) {
+                map_odom_transform_ = pending_map_odom_transform_;
+                is_localized_ = true;
+                state_ = ReloState::SUCC;
+                has_pending_solution_ = false;
+                confirm_streak_ = 0;
+                std::cout << "[Relocalization] Confirmed relocalization. score=" << best.icp_fitness
+                          << ", inliers=" << best.gicp_inliers
+                          << ", cond=" << best.hessian_condition
+                          << ", min_eig=" << best.min_hessian_eigenvalue << std::endl;
+                return true;
+            }
+
+            std::cout << "[Relocalization] Candidate confirmation " << confirm_streak_
+                      << "/" << config_.confirm_required_frames << std::endl;
+            return false;
+        }
+
+        pending_map_odom_transform_ = candidate_map_odom;
+        confirm_streak_ = 1;
+        std::cout << "[Relocalization] Candidate changed too much, restart confirmation." << std::endl;
+        return false;
     }
 
     // 4) 如果没有 cloud 或 ICP 不收敛：退化用 SC 的 init_pose（精度差，但可用）
@@ -427,6 +541,8 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
     // return true;
     
     state_ = ReloState::FAIL;
+    has_pending_solution_ = false;
+    confirm_streak_ = 0;
     return false;
 }
 
@@ -448,6 +564,8 @@ void RelocalizationCore::setInitialPose(const Eigen::Isometry3d& pose, const Mat
     manual_init_cov_ = cov;
     has_manual_init_ = true;
     is_localized_ = false;
+    has_pending_solution_ = false;
+    confirm_streak_ = 0;
 }
 
 } // namespace scantext

@@ -3,7 +3,7 @@ from launch_ros.actions import Node
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 def generate_launch_description():
-    use_fake_referee = LaunchConfiguration('use_fake_referee', default='true')
+    use_fake_referee = LaunchConfiguration('use_fake_referee', default='false')
     self_color = LaunchConfiguration('self_color', default='red')
 
     receive_from_c = Node(

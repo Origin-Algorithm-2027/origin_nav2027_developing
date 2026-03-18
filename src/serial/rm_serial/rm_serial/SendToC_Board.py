@@ -5,7 +5,7 @@ import rclpy
 from rclpy.node import Node
 from rm_interfaces.msg import GimbalCmd
 from rm_interfaces.msg import Gimbal
-from std_msgs.msg import Bool,Float32
+from std_msgs.msg import Bool,Float32,Int8
 from rm_interfaces.msg import GimbalRegionCmd
 from geometry_msgs.msg import Twist
 import glob
@@ -101,6 +101,7 @@ class SNode(Node):
         
         self.sub_pitch = self.create_subscription(Bool,'/serial/nav_pitch',self.pitch_callback,10)
         self.sub_reach_goal = self.create_subscription(Bool,"/reach_hero",self.goal_callback,10)
+        self.sub_state = self.create_subscription(Int8, '/serial/request_state_change', self.request_state_change,10)
 
 
         self.publish_gimbal = self.create_subscription(Gimbal,"/serial/gimbal_status",self.yaw_C_board_callback,10)
@@ -115,6 +116,7 @@ class SNode(Node):
         self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段
         self.pitch = 0                      # pitch为打人模式还是前哨模式
+        self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
         #-----------------------自瞄相关数据---------------------------#
         self.small_yaw_aim = 0.0            # 自瞄大yaw角
         self.big_yaw_aim = 0.0              # 自瞄小yaw角
@@ -168,6 +170,8 @@ class SNode(Node):
     def goal_callback(self,msg):
         self.reach_hero=msg.data
 
+    def request_state_change(self,msg):
+        self.request_state = msg.data
     '''
     pack format:
     Format  Python
@@ -188,7 +192,7 @@ class SNode(Node):
             (self.chassis_mode,'B'),
             (self.pass_bumpy_mode,'B'),
             (self.pitch, 'B'),
-
+            (self.request_state,'B'),
 
 
             (self.small_yaw_aim, 'f'),
@@ -198,8 +202,6 @@ class SNode(Node):
             (self.pitch_aim, 'f'),
             (self.msg_fire, '?'),
 
-
-
             (self.vx, 'f'),
             (self.vy, 'f'),
             (self.exp_gimbal_angle-180,'f'),
@@ -207,7 +209,7 @@ class SNode(Node):
             (self.reach_hero, 'B'),
         ]
         message = build_all_message(field_values)
-        print(field_values)
+        # print(field_values)
         ser.write(message)
 def main(args=None):
     rclpy.init(args=args)

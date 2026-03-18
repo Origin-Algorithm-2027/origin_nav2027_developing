@@ -1,5 +1,7 @@
 #include "scantext_module/ScanContext.hpp"
 
+#include <limits>
+
 namespace scantext {
 
 ScanContext::ScanContext(const SCParams& params) : params_(params) {}
@@ -45,10 +47,23 @@ ScanContext::SCDescriptor ScanContext::makeScanContext(const PointCloudType& sca
 }
 
 ScanContext::RingKey ScanContext::makeRingKey(const SCDescriptor& sc) {
-    // RingKey is the mean of each row (ring)
-    // Actually, original paper uses L0 norm (occupancy) or average intensity. 
-    // Common implementation uses row averages of the height map.
-    Eigen::VectorXd ring_key = sc.rowwise().mean();
+    // Robust ring key: mean over non-empty bins to reduce occlusion bias.
+    Eigen::VectorXd ring_key = Eigen::VectorXd::Zero(sc.rows());
+    constexpr double kEps = 1e-6;
+    for (int r = 0; r < sc.rows(); ++r) {
+        double sum = 0.0;
+        int cnt = 0;
+        for (int c = 0; c < sc.cols(); ++c) {
+            const double v = sc(r, c);
+            if (std::abs(v) > kEps) {
+                sum += v;
+                cnt++;
+            }
+        }
+        if (cnt > 0) {
+            ring_key[r] = sum / static_cast<double>(cnt);
+        }
+    }
     return ring_key;
 }
 
@@ -93,7 +108,6 @@ std::pair<double, int> ScanContext::distanceBtnScanContext(const SCDescriptor& s
         // Or cosine distance.
         // Let's use column-wise cosine distance sum, normalized.
         
-        double dist = 0.0;
         int valid_cols = 0;
         
         // A simple metric: Sum of L1 norms of columns, normalized?
@@ -110,24 +124,35 @@ std::pair<double, int> ScanContext::distanceBtnScanContext(const SCDescriptor& s
             double norm1 = col1.norm();
             double norm2 = col2.norm();
             
-            if (norm1 == 0 || norm2 == 0) {
-                // If one is empty, similarity is 0? Or skip?
-                // If both empty, similarity 1.
-                if (norm1 == 0 && norm2 == 0) sum_cos_sim += 1.0;
+            if (norm1 < 1e-6 || norm2 < 1e-6) {
                 continue;
             }
-            
+
             double cos_sim = col1.dot(col2) / (norm1 * norm2);
             sum_cos_sim += cos_sim;
+            valid_cols++;
         }
-        
-        double mean_cos_sim = sum_cos_sim / num_sector;
-        double current_dist = 1.0 - mean_cos_sim;
-        
+
+        if (valid_cols == 0) {
+            continue;
+        }
+
+        const double mean_cos_sim = sum_cos_sim / static_cast<double>(valid_cols);
+        const double valid_ratio = static_cast<double>(valid_cols) / static_cast<double>(num_sector);
+        const double weighted_sim = mean_cos_sim * valid_ratio;
+        if (!std::isfinite(weighted_sim)) {
+            continue;
+        }
+        double current_dist = 1.0 - weighted_sim;
+
         if (current_dist < min_dist) {
             min_dist = current_dist;
             best_shift = shift;
         }
+    }
+
+    if (!std::isfinite(min_dist)) {
+        min_dist = 1.0;
     }
 
     return {min_dist, best_shift};

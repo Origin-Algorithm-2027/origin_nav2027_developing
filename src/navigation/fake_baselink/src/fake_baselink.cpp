@@ -50,7 +50,7 @@ public:
         );
 
         pub_fake_timer = this->create_wall_timer(
-            std::chrono::milliseconds(50),std::bind(&FakeBaselink::pub_fake_callback,this)
+            std::chrono::milliseconds(10),std::bind(&FakeBaselink::pub_fake_callback,this)
         );
 
         init_base_link_fake();
@@ -58,17 +58,33 @@ public:
 
     void init_base_link_fake()
     {
-        geometry_msgs::msg::TransformStamped odom_to_base_link,fake_trans;
-        while (1)
+        geometry_msgs::msg::TransformStamped odom_to_base_link, fake_trans;
+        while (rclcpp::ok())
         {
             try
             {
-                odom_to_base_link = tf2_buffer->lookupTransform(odom_frame_id,base_link_frame_id,rclcpp::Time(0));
+                odom_to_base_link = tf2_buffer->lookupTransform(
+                    odom_frame_id, base_link_frame_id, rclcpp::Time(0));
                 break;
             }
-            catch(...){
+            catch (const tf2::TransformException & ex)
+            {
+                RCLCPP_WARN_THROTTLE(
+                    this->get_logger(),
+                    *this->get_clock(),
+                    2000,
+                    "Waiting for transform %s -> %s: %s",
+                    odom_frame_id.c_str(),
+                    base_link_frame_id.c_str(),
+                    ex.what());
+                rclcpp::sleep_for(std::chrono::milliseconds(50));
             }
         }
+
+        if (!rclcpp::ok()) {
+            return;
+        }
+
         fake_q = odom_to_base_link.transform.rotation;
         base_link_translation = odom_to_base_link.transform.translation;
 
@@ -184,7 +200,7 @@ private:
     std::string cmd_vel_topic_name;
     std::string cmd_vel_after_topic_name;
     
-    std::int8_t ready;
+    std::int8_t ready = 0;
 
     float forward_distance;
 
