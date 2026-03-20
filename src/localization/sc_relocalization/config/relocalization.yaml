@@ -3,7 +3,7 @@ relocalization_module:
   sc_top_k: 10     # SC 精匹配保留 topM
   icp_top_k     : 3 # 最后做 ICP 的候选数
 
-  sc_dist_thresh : 0.5 # SC 距离阈值（越小越像）
+  sc_dist_thresh : 0.3 # SC 距离阈值（越小越像）
   icp_fitness_thresh : 1.0  # ICP fitness 阈值（需调参）
 
   # --- ICP params ---
@@ -15,17 +15,6 @@ relocalization_module:
   # --- pose constraints ---
   use_4dof : true
   gravity_align : true
-
-  # --- robustness gates ---
-  min_query_points : 80
-  min_gicp_inliers : 120
-  max_hessian_condition : 1.0e8
-  min_hessian_eigenvalue : 1.0e-6
-  max_refine_translation : 1.5
-  max_refine_yaw : 0.6
-  confirm_required_frames : 2
-  confirm_max_translation : 0.5
-  confirm_max_yaw : 0.2
 
   # --- local submap ---
   local_submap_kf_num : 10   # 取候选 keyframe 前后 N 帧拼子图

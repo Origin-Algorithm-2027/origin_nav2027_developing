@@ -4,7 +4,7 @@ import py_trees_ros
 import py_trees
 from nav2_simple_commander.robot_navigator import BasicNavigator
 from rclpy.qos import QoSProfile
-from .tree_node import GetDataFromYaml,PubGoal,CheckNavState,Patrol,YawDec,PitchDec,UnpackReferee
+from .tree_node import GetDataFromYaml,PubGoal,CheckNavState,Patrol,YawDec,PitchDec,UnpackReferee,Home
 from referee_msg.msg import Referee
 from std_msgs.msg import Bool, Int32, Float32
 from geometry_msgs.msg import Twist
@@ -17,7 +17,7 @@ def create_get_data(node,qos_profile,nav):
 
     get_data_from_yaml = GetDataFromYaml(
         name="get_data_from_yaml",
-        yaml_name="A",
+        yaml_name="rmul",
         node=node
     )
 
@@ -129,9 +129,9 @@ def create_dec(node,nav,qos_profile):
                 return True
         return False
 
-    goto_home = Patrol(
-        name="goto_home",
-        points_name="home",
+    goto_home = Home(
+        # name="goto_home",
+        # points_name="home",
         node=node,
         nav=nav,
         condition_func=condition_home,

@@ -52,7 +52,7 @@ odometry:
   # ct_icp
   icpmodel: CT_POINT_TO_PLANE # Options: [CT_POINT_TO_PLANE, POINT_TO_PLANE]
   size_voxel_map: 0.5 # The voxel size of in the voxel map
-  min_distance_points: 0.5
+  min_distance_points: 0.15
   max_num_points_in_voxel: 20 # The maximum number of points per voxel of the map
   max_distance: 500.0 # The threshold of the distance to suppress voxels from the map
   weight_alpha: 0.9
@@ -88,7 +88,7 @@ cloud_pub:
   space_down_sample: 0.01 # should not larger than 0.05
 
 mapping_module:
-  enable_mapping: false 
+  enable_mapping: true
   keyframe_dist_thresh: 1.0
   keyframe_angle_thresh: 0.8
   map_save_path: "./map_scantext.pcd"

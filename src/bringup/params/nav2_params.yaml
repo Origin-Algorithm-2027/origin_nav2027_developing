@@ -247,137 +247,137 @@ controller_server:
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.5
+      xy_goal_tolerance: 0.2
       yaw_goal_tolerance: 3.14
 
 
     FollowPath:
-    #     plugin: "pb_omni_pid_pursuit_controller::OmniPidPursuitController"
+        plugin: "pb_omni_pid_pursuit_controller::OmniPidPursuitController"
 
-    #     translation_kp: 6.0
-    #     translation_ki: 0.0
-    #     translation_kd: 0.2
-    #     enable_rotation: false
-    #     rotation_kp: 3.0
-    #     rotation_ki: 0.1
-    #     rotation_kd: 0.3
-    #     transform_tolerance: 0.2
-    #     min_max_sum_error: 1.0
-    #     lookahead_dist: 3.0
-    #     use_velocity_scaled_lookahead_dist: true
-    #     lookahead_time: 0.5
-    #     min_lookahead_dist: 2.5
-    #     max_lookahead_dist: 4.0
-    #     use_interpolation: True
-    #     use_rotate_to_heading: false
-    #     use_rotate_to_heading_treshold: 6.28
-    #     min_approach_linear_velocity: 2.0
-    #     approach_velocity_scaling_dist: 1.5
-    #     v_linear_min: -6.5
-    #     v_linear_max: 6.5
-    #     v_angular_min: -10.0
-    #     v_angular_max: 10.0
-    #     curvature_min: 0.4
-    #     curvature_max: 0.7
-    #     reduction_ratio_at_high_curvature: 0.6
-    #     curvature_forward_dist: 1.0
-    #     curvature_backward_dist: 0.3
-    #     max_velocity_scaling_factor_rate: 0.9
+        translation_kp: 6.0
+        translation_ki: 0.0
+        translation_kd: 0.2
+        enable_rotation: true
+        rotation_kp: 3.0
+        rotation_ki: 0.1
+        rotation_kd: 0.3
+        transform_tolerance: 0.2
+        min_max_sum_error: 1.0
+        lookahead_dist: 1.0
+        use_velocity_scaled_lookahead_dist: true
+        lookahead_time: 0.5
+        min_lookahead_dist: 0.5
+        max_lookahead_dist: 1.0
+        use_interpolation: True
+        use_rotate_to_heading: false
+        use_rotate_to_heading_treshold: 6.28
+        min_approach_linear_velocity: 1.0
+        approach_velocity_scaling_dist: 1.5
+        v_linear_min: -6.5
+        v_linear_max: 6.5
+        v_angular_min: -10.0
+        v_angular_max: 10.0
+        curvature_min: 0.4
+        curvature_max: 0.7
+        reduction_ratio_at_high_curvature: 0.6
+        curvature_forward_dist: 1.0
+        curvature_backward_dist: 0.3
+        max_velocity_scaling_factor_rate: 0.9
 
 
 
-      plugin: "teb_local_planner::TebLocalPlannerROS"   # 使用 TEB 作为局部规划器插件
+      # plugin: "teb_local_planner::TebLocalPlannerROS"   # 使用 TEB 作为局部规划器插件
 
-      dt_ref: 0.2                   # 轨迹离散的目标时间间隔，调大
-      dt_hysteresis: 0.02               # dt_ref 的滞回范围，避免频繁调整时间分辨率 (ref的1/10)
-      min_samples: 6                    # 单条轨迹最少采样点数，防止轨迹过短无法优化
-      max_samples: 1000                  # 单条轨迹最多采样点数，高速长路径时允许更多点
-      global_plan_overwrite_orientation: true   # 是否用局部规划器重写全局路径上的朝向
-      allow_init_with_backwards_motion: false   # 是否允许初始化轨迹时直接倒车
-      via_points_ordered: true          # 是否按顺序使用全局路径提取的途经点
-      max_global_plan_lookahead_dist: 2.8   # 局部规划时向前看的全局路径最大距离，小跟随
-      global_plan_prune_distance: 0.1   # 从全局路径中裁掉机器人身后已通过部分的距离
-      force_reinit_new_goal_dist: 0.5   # 新目标与旧目标距离超过该值时强制重新初始化轨迹
-      feasibility_check_no_poses: 0   # 对前多少个轨迹位姿做可行性/碰撞检测 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-      publish_feedback: false           # 是否发布 TEB 调试反馈信息
-      global_plan_viapoint_sep: 0.01     # 从全局路径提取途经点的间距，越小越贴合全局路径
-      # ----------------------------------------------------------
-      # 机器人运动学约束 Robot（全向轮关键配置）
-      # ----------------------------------------------------------
-      max_vel_x: 2.5                    # 机器人 x 方向最大速度（前进/后退方向速度上限）
-      max_vel_x_backwards: 2.5         # 机器人倒退最大速度，全向轮通常可与前进一致
-      max_vel_y: 2.5                    # 机器人 y 方向最大速度（侧移速度上限，全向轮关键参数）
-      max_vel_trans: 10.0                # 平面合速度上限，即 sqrt(vx^2 + vy^2) 的最大值
-      max_vel_theta: 2.0               # 最大角速度
-      acc_lim_x: 2.0                   # x 方向最大加速度
-      acc_lim_y: 2.0                    # y 方向最大加速度（全向轮侧移加速度）
-      acc_lim_theta: 0.1                # 最大角加速度
-      is_footprint_dynamic: false       # 机器人 footprint 是否动态变化，一般固定底盘设为 false
+      # dt_ref: 0.2                   # 轨迹离散的目标时间间隔，调大
+      # dt_hysteresis: 0.02               # dt_ref 的滞回范围，避免频繁调整时间分辨率 (ref的1/10)
+      # min_samples: 6                    # 单条轨迹最少采样点数，防止轨迹过短无法优化
+      # max_samples: 1000                  # 单条轨迹最多采样点数，高速长路径时允许更多点
+      # global_plan_overwrite_orientation: true   # 是否用局部规划器重写全局路径上的朝向
+      # allow_init_with_backwards_motion: false   # 是否允许初始化轨迹时直接倒车
+      # via_points_ordered: true          # 是否按顺序使用全局路径提取的途经点
+      # max_global_plan_lookahead_dist: 2.3   # 局部规划时向前看的全局路径最大距离，小跟随
+      # global_plan_prune_distance: 0.1   # 从全局路径中裁掉机器人身后已通过部分的距离
+      # force_reinit_new_goal_dist: 0.5   # 新目标与旧目标距离超过该值时强制重新初始化轨迹
+      # feasibility_check_no_poses: 0   # 对前多少个轨迹位姿做可行性/碰撞检测 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+      # publish_feedback: false           # 是否发布 TEB 调试反馈信息
+      # global_plan_viapoint_sep: 0.05     # 从全局路径提取途经点的间距，越小越贴合全局路径
+      # # ----------------------------------------------------------
+      # # 机器人运动学约束 Robot（全向轮关键配置）
+      # # ----------------------------------------------------------
+      # max_vel_x: 2.5                    # 机器人 x 方向最大速度（前进/后退方向速度上限）
+      # max_vel_x_backwards: 2.5         # 机器人倒退最大速度，全向轮通常可与前进一致
+      # max_vel_y: 2.5                    # 机器人 y 方向最大速度（侧移速度上限，全向轮关键参数）
+      # max_vel_trans: 10.0                # 平面合速度上限，即 sqrt(vx^2 + vy^2) 的最大值
+      # max_vel_theta: 2.0               # 最大角速度
+      # acc_lim_x: 2.0                   # x 方向最大加速度
+      # acc_lim_y: 2.0                    # y 方向最大加速度（全向轮侧移加速度）
+      # acc_lim_theta: 0.1                # 最大角加速度
+      # is_footprint_dynamic: false       # 机器人 footprint 是否动态变化，一般固定底盘设为 false
 
-      min_turning_radius: 0.0           # 最小转弯半径，全向轮可原地转动，设为 0
-      wheelbase: 0.0                    # 轴距参数，仅阿克曼/汽车模型有意义，全向轮填 0
-      cmd_angle_instead_rotvel: false   # 是否输出转向角而不是角速度，全向轮不需要
+      # min_turning_radius: 0.0           # 最小转弯半径，全向轮可原地转动，设为 0
+      # wheelbase: 0.0                    # 轴距参数，仅阿克曼/汽车模型有意义，全向轮填 0
+      # cmd_angle_instead_rotvel: false   # 是否输出转向角而不是角速度，全向轮不需要
 
-      footprint_model:
-        type: "point"
-        # radius: 0.30      
-      # ----------------------------------------------------------
-      # 目标容差 Goal Tolerance
-      # ----------------------------------------------------------
-      xy_goal_tolerance: 0.2           # 到目标点的位置容差，单位米
-      yaw_goal_tolerance: 6.28          # 到目标点的朝向容差，单位弧度
-      free_goal_vel: true               # 到达目标时是否允许保留速度，不强制减速到 0
-      complete_global_plan: false       # 是否要求跟随完整全局路径直到终点
+      # footprint_model:
+      #   type: "point"
+      #   # radius: 0.30      
+      # # ----------------------------------------------------------
+      # # 目标容差 Goal Tolerance
+      # # ----------------------------------------------------------
+      # xy_goal_tolerance: 0.2           # 到目标点的位置容差，单位米
+      # yaw_goal_tolerance: 6.28          # 到目标点的朝向容差，单位弧度
+      # free_goal_vel: true               # 到达目标时是否允许保留速度，不强制减速到 0
+      # complete_global_plan: false       # 是否要求跟随完整全局路径直到终点
 
-      # ----------------------------------------------------------
-      # 障碍物 Obstacles
-      # ----------------------------------------------------------
-      min_obstacle_dist: 0.01           # 与障碍物的最小安全距离
-      inflation_dist: 0.27               # 障碍物膨胀影响距离
-      dynamic_obstacle_inflation_dist: 0.2  # 动态障碍物膨胀距离
-      include_dynamic_obstacles: true   # 是否将动态障碍物纳入优化
-      include_costmap_obstacles: true   # 是否直接使用 costmap 中的障碍物
-      costmap_obstacles_behind_robot_dist: 5.0   # 保留机器人后方障碍物的最大距离
-      obstacle_poses_affected: 5      # 每个障碍物影响轨迹上多少个相邻位姿
-      obstacle_association_force_inclusion_factor: 1.5   # 强制关联障碍物到轨迹的比例因子
-      obstacle_association_cutoff_factor: 5.0     # 障碍物关联截断因子，超过则不参与该段轨迹优化
-      costmap_converter_plugin: ""      # costmap 转多边形/线段障碍物的插件，空表示不用
-      costmap_converter_spin_thread: true   # 是否为 costmap_converter 单独开线程
-      costmap_converter_rate: 10.0      # costmap_converter 更新频率
+      # # ----------------------------------------------------------
+      # # 障碍物 Obstacles
+      # # ----------------------------------------------------------
+      # min_obstacle_dist: 0.01           # 与障碍物的最小安全距离
+      # inflation_dist: 0.27               # 障碍物膨胀影响距离
+      # dynamic_obstacle_inflation_dist: 0.2  # 动态障碍物膨胀距离
+      # include_dynamic_obstacles: true   # 是否将动态障碍物纳入优化
+      # include_costmap_obstacles: true   # 是否直接使用 costmap 中的障碍物
+      # costmap_obstacles_behind_robot_dist: 5.0   # 保留机器人后方障碍物的最大距离
+      # obstacle_poses_affected: 5      # 每个障碍物影响轨迹上多少个相邻位姿
+      # obstacle_association_force_inclusion_factor: 1.5   # 强制关联障碍物到轨迹的比例因子
+      # obstacle_association_cutoff_factor: 5.0     # 障碍物关联截断因子，超过则不参与该段轨迹优化
+      # costmap_converter_plugin: ""      # costmap 转多边形/线段障碍物的插件，空表示不用
+      # costmap_converter_spin_thread: true   # 是否为 costmap_converter 单独开线程
+      # costmap_converter_rate: 10.0      # costmap_converter 更新频率
 
-      # ----------------------------------------------------------
-      # 优化参数 Optimization
-      # ----------------------------------------------------------
-      no_inner_iterations: 10            # 每次外循环中的内层优化迭代次数
-      no_outer_iterations: 8           # 外层优化迭代次数
-      optimization_activate: true       # 是否开启优化器
-      optimization_verbose: false       # 是否输出详细优化日志
-      penalty_epsilon: 0.0             # 软约束惩罚的平滑区间，越小约束越“硬”
+      # # ----------------------------------------------------------
+      # # 优化参数 Optimization
+      # # ----------------------------------------------------------
+      # no_inner_iterations: 10            # 每次外循环中的内层优化迭代次数
+      # no_outer_iterations: 8           # 外层优化迭代次数
+      # optimization_activate: true       # 是否开启优化器
+      # optimization_verbose: false       # 是否输出详细优化日志
+      # penalty_epsilon: 0.5             # 软约束惩罚的平滑区间，越小约束越“硬”
 
-      # 速度权重（调高，鼓励充分利用速度上限）
-      weight_max_vel_x: 10.0             # 超过 x 方向最大速度的惩罚权重
-      weight_max_vel_y: 10.0             # 超过 y 方向最大速度的惩罚权重
-      weight_max_vel_theta: 2.0         # 超过最大角速度的惩罚权重
-      weight_acc_lim_x: 1.0             # 超过 x 方向最大加速度的惩罚权重
-      weight_acc_lim_y: 1.0             # 超过 y 方向最大加速度的惩罚权重
-      weight_acc_lim_theta: 1.0         # 超过最大角加速度的惩罚权重
+      # # 速度权重（调高，鼓励充分利用速度上限）
+      # weight_max_vel_x: 10.0             # 超过 x 方向最大速度的惩罚权重
+      # weight_max_vel_y: 10.0             # 超过 y 方向最大速度的惩罚权重
+      # weight_max_vel_theta: 2.0         # 超过最大角速度的惩罚权重
+      # weight_acc_lim_x: 1.0             # 超过 x 方向最大加速度的惩罚权重
+      # weight_acc_lim_y: 1.0             # 超过 y 方向最大加速度的惩罚权重
+      # weight_acc_lim_theta: 1.0         # 超过最大角加速度的惩罚权重
 
-      # 全向轮运动学权重
-      weight_kinematics_nh: 0.0         # 非完整约束权重，全向轮无此约束，必须为 0
-      weight_kinematics_forward_drive: 0.0   # 限制只能前进的权重，全向轮不需要
-      weight_kinematics_turning_radius: 0.0  # 最小转弯半径约束权重，全向轮不需要
+      # # 全向轮运动学权重
+      # weight_kinematics_nh: 0.0         # 非完整约束权重，全向轮无此约束，必须为 0
+      # weight_kinematics_forward_drive: 0.0   # 限制只能前进的权重，全向轮不需要
+      # weight_kinematics_turning_radius: 0.0  # 最小转弯半径约束权重，全向轮不需要
 
-      # 时间最优
-      weight_optimaltime: 10.0           # 时间最优权重，越大越追求更快到达目标，低路径扭曲，过高点打不出来
-      weight_shortest_path: 1.0         # 最短路径权重，越大越倾向路程更短
+      # # 时间最优
+      # weight_optimaltime: 10.0           # 时间最优权重，越大越追求更快到达目标，低路径扭曲，过高点打不出来
+      # weight_shortest_path: 0.0         # 最短路径权重，越大越倾向路程更短
 
-      # 障碍物权重（已降低避障重要性）
-      weight_obstacle: 6.0             # 静态障碍物代价权重
-      weight_inflation: 0.3            # 障碍物膨胀区代价权重
-      weight_dynamic_obstacle: 0.5      # 动态障碍物代价权重
-      weight_dynamic_obstacle_inflation: 1.0   # 动态障碍物膨胀代价权重
-      weight_viapoint: 20.0              # 途经点权重，越大越贴近全局路径
-      weight_adapt_factor: 2.0          # 自适应权重放大因子，用于逐步加强某些约束
+      # # 障碍物权重（已降低避障重要性）
+      # weight_obstacle: 6.0             # 静态障碍物代价权重
+      # weight_inflation: 0.3            # 障碍物膨胀区代价权重
+      # weight_dynamic_obstacle: 0.5      # 动态障碍物代价权重
+      # weight_dynamic_obstacle_inflation: 1.0   # 动态障碍物膨胀代价权重
+      # weight_viapoint: 20.0              # 途经点权重，越大越贴近全局路径
+      # weight_adapt_factor: 12.0          # 自适应权重放大因子，用于逐步加强某些约束
 
       # plugin: "teb_local_planner::TebLocalPlannerROS"
       
@@ -513,11 +513,13 @@ local_costmap:
       #robot_base_frame: base_link
       use_sim_time: False
       rolling_window: true
-      width: 9
-      height: 9
+      width: 8
+      height: 8
       resolution: 0.05
-      robot_radius: 0.05 #0.15
-      plugins: ["static_layer"]
+      robot_radius: 0.15 #0.15
+      # plugins: ["static_layer", "obstacle_layer","inflation_layer"]
+      plugins: ["static_layer", "obstacle_layer"]
+
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0
@@ -587,7 +589,7 @@ global_costmap:
       robot_base_frame: base_link_fake
       #robot_base_frame: base_link
       use_sim_time: False
-      robot_radius: 0.05
+      robot_radius: 0.15
       resolution: 0.05
       track_unknown_space: True
       static_map: True
@@ -617,7 +619,7 @@ global_costmap:
         map_topic: /map
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 5.0 #10.0 #20.0
+        cost_scaling_factor: 10.0 #10.0 #20.0
         inflation_radius: 0.5 #12.0 #0.55     
         always_send_full_costmap: True
 
@@ -640,7 +642,7 @@ map_saver:
 
 planner_server:
   ros__parameters:
-    expected_planner_frequency: 20.0
+    expected_planner_frequency: 10.0
     use_sim_time: False
     planner_plugins: ["GridBased"]
     GridBased:

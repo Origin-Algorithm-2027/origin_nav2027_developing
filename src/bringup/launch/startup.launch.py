@@ -146,7 +146,8 @@ def generate_launch_description():
             ComposableNode(
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0306.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0306.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
@@ -163,6 +164,14 @@ def generate_launch_description():
     nav2 = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('nav')+"/launch/bringup_launch.py"        
+        )
+    )
+
+
+
+    sc_loc = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            get_package_share_directory('sc_relocalization')+"/launch/run.launch.py"        
         )
     )
 
@@ -254,6 +263,7 @@ def generate_launch_description():
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
             # modify,
+            sc_loc,
             livox_ros_driver2,
             # icp,
             # gicp,

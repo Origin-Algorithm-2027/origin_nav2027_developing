@@ -5,7 +5,6 @@
 #include <vector>
 #include <mutex>
 #include <memory>
-#include <limits>
 #include <Eigen/Dense>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
@@ -37,17 +36,6 @@ public:
         // --- pose constraints ---
         bool   use_4dof = true;           // xyz + yaw
         bool   gravity_align = true;      // keep interface; currently aligns roll/pitch to gravity (zero rp)
-
-        // --- robustness gates ---
-        int    min_query_points = 80;
-        int    min_gicp_inliers = 120;
-        double max_hessian_condition = 1e8;
-        double min_hessian_eigenvalue = 1e-6;
-        double max_refine_translation = 1.5;
-        double max_refine_yaw = 0.6;
-        int    confirm_required_frames = 2;
-        double confirm_max_translation = 0.5;
-        double confirm_max_yaw = 0.2;
 
         // --- local submap ---
         int    local_submap_kf_num = 10;   // 取候选 keyframe 前后 N 帧拼子图
@@ -109,11 +97,6 @@ private:
         Eigen::Isometry3d refined_pose = Eigen::Isometry3d::Identity(); // map_T_base refined
         double icp_fitness = 1e9;
         bool icp_ok = false;
-        int gicp_inliers = 0;
-        double hessian_condition = std::numeric_limits<double>::infinity();
-        double min_hessian_eigenvalue = 0.0;
-        double delta_translation = std::numeric_limits<double>::infinity();
-        double delta_yaw = std::numeric_limits<double>::infinity();
     };
 
     Config config_;
@@ -126,9 +109,6 @@ private:
     std::atomic<bool> is_localized_{false};
     std::atomic<ReloState> state_{ReloState::IDLE};
     Eigen::Isometry3d map_odom_transform_ = Eigen::Isometry3d::Identity();
-    Eigen::Isometry3d pending_map_odom_transform_ = Eigen::Isometry3d::Identity();
-    bool has_pending_solution_ = false;
-    int confirm_streak_ = 0;
 
     // --- manual init ---
     std::atomic<bool> has_manual_init_{false};
@@ -154,14 +134,9 @@ private:
                 const ScanContext::PointCloudType::Ptr& target_map,
                 const Eigen::Isometry3d& init_map_T_base,
                 Eigen::Isometry3d& refined_map_T_base,
-                double& fitness,
-                int& num_inliers,
-                double& hessian_condition,
-                double& min_hessian_eigenvalue) const;
+                double& fitness) const;
 
     Eigen::Isometry3d projectTo4DoF(const Eigen::Isometry3d& pose) const;
-    static double yawFromRotation(const Eigen::Matrix3d& rotation);
-    static double wrapAngle(double angle);
 };
 
 } // namespace scantext

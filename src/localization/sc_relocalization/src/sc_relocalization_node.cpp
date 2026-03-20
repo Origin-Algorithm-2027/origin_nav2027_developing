@@ -134,15 +134,6 @@ private:
         if (node["gicp_num_neighbors"]) cfg.gicp_num_neighbors = node["gicp_num_neighbors"].as<int>();
         if (node["use_4dof"]) cfg.use_4dof = node["use_4dof"].as<bool>();
         if (node["gravity_align"]) cfg.gravity_align = node["gravity_align"].as<bool>();
-        if (node["min_query_points"]) cfg.min_query_points = node["min_query_points"].as<int>();
-        if (node["min_gicp_inliers"]) cfg.min_gicp_inliers = node["min_gicp_inliers"].as<int>();
-        if (node["max_hessian_condition"]) cfg.max_hessian_condition = node["max_hessian_condition"].as<double>();
-        if (node["min_hessian_eigenvalue"]) cfg.min_hessian_eigenvalue = node["min_hessian_eigenvalue"].as<double>();
-        if (node["max_refine_translation"]) cfg.max_refine_translation = node["max_refine_translation"].as<double>();
-        if (node["max_refine_yaw"]) cfg.max_refine_yaw = node["max_refine_yaw"].as<double>();
-        if (node["confirm_required_frames"]) cfg.confirm_required_frames = node["confirm_required_frames"].as<int>();
-        if (node["confirm_max_translation"]) cfg.confirm_max_translation = node["confirm_max_translation"].as<double>();
-        if (node["confirm_max_yaw"]) cfg.confirm_max_yaw = node["confirm_max_yaw"].as<double>();
 
         relo_core_->setConfig(cfg);
     }
@@ -327,7 +318,7 @@ private:
         tf.transform.rotation.x = q.x();
         tf.transform.rotation.y = q.y();
         tf.transform.rotation.z = q.z();
-  
+
         static_tf_broadcaster_->sendTransform(tf);   
     }
 

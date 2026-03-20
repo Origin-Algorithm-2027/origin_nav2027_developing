@@ -4,13 +4,10 @@ import yaml
 from rclpy.node import Node
 from py_trees.common import Status
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
-from rm_interfaces.msg import IsAbleToChaseSend
 from geometry_msgs.msg import PoseStamped
 import time
 from std_msgs.msg import Bool,Int32,Float32
-from enum import Enum
 import random
-import rclpy
 
 class GetDataFromYaml(py_trees.behaviour.Behaviour):
     '''
@@ -24,10 +21,7 @@ class GetDataFromYaml(py_trees.behaviour.Behaviour):
         self.open_yaml = False
         self.blackboard = self.attach_blackboard_client(namespace='yaml')
         self.node = node
-        self.node.declare_parameter('self_color','red')
-        self.blackboard.register_key("our_color",py_trees.common.Access.WRITE)
-        self.blackboard.__setattr__("our_color",self.node.get_parameter('self_color').get_parameter_value().string_value)
-        self.node.get_logger().info(f"our_color: {self.node.get_parameter('self_color').get_parameter_value().string_value}")
+
     def update(self):
         if not self.open_yaml:
             try:
@@ -44,7 +38,6 @@ class GetDataFromYaml(py_trees.behaviour.Behaviour):
             for i in yaml_file:
                 self.blackboard.register_key("%s"%i,py_trees.common.Access.WRITE)
                 self.blackboard.__setattr__(i, yaml_file[i])
-                print(i,yaml_file[i])
 
             return Status.SUCCESS
         else:
@@ -90,25 +83,138 @@ class UnpackReferee(py_trees.behaviour.Behaviour):
         super().__init__(name)
         self.blackboard = self.attach_blackboard_client()
         self.blackboard.register_key('Referee',py_trees.common.Access.READ)
-        self.blackboard.register_key('home_occupy',py_trees.common.Access.WRITE)
+        self.blackboard.register_key('mid_occupy',py_trees.common.Access.WRITE)
     
     def update(self):
-        self.blackboard.home_occupy = (self.blackboard.Referee.rfid_status>>19)&1
+        self.blackboard.mid_occupy = (self.blackboard.Referee.event_type>>21)&3
+        print("mid_occupy: %d"%self.blackboard.mid_occupy)
+        return Status.SUCCESS
+    
+class Patrol(py_trees.behaviour.Behaviour):
+    def __init__(self, name: str, points_name, node:Node, nav: BasicNavigator, condition_func, random=True):
+        super().__init__(name)
+        self.yaml = self.attach_blackboard_client(namespace="yaml")
+        self.yaml.register_key(points_name,py_trees.common.Access.READ)
+        # self.yaml.register_key("our_outpost",py_trees.common.Access.READ)
+        # self.yaml.register_key("our_color",py_trees.common.Access.READ)
+        # self.yaml.register_key("their_outpost",py_trees.common.Access.READ)
+        self.blackboard = self.attach_blackboard_client()
+        self.yaml.register_key('blood_limit',py_trees.common.Access.READ)
+        self.yaml.register_key('blood_limit',py_trees.common.Access.WRITE)
+        self.blackboard.register_key("goal",py_trees.common.Access.WRITE)
+        self.blackboard.register_key("dec_now",py_trees.common.Access.WRITE)
+        self.blackboard.register_key("running",py_trees.common.Access.READ)
+        self.blackboard.register_key("reach_goal",py_trees.common.Access.READ)
+        self.blackboard.register_key("Referee",py_trees.common.Access.READ)
+        self.points = []
+        self.name = name
+        self.points_name = points_name
+        self.len = 0
+        self.point_now = 0
+        self.condition_func = condition_func
+        self.node = node
+        self.blackboard.dec_now = None
+        self.bullet_remain_last=0
+        self.waiting_for = None       # 等待的原因（如 'normal' 或 'home_phase_12s'）
+        self.wait_until = 0           # 等待截止时间
+        self.random =random
+        self.nav = nav
+
+    def init_dec(self):
+        self.blackboard.dec_now = self.name
+        self.point_now = self.points[0]
+        self.wait_begin = False
+        self.end_time = 0
+        random.seed(time.time())
+        while not self.nav.isTaskComplete():
+            self.nav.cancelTask()
+
+    def condition(self):
+        if self.condition_func(self):
+            return True
+        return False
+    def go_to_next(self):
+        if self.len == 1:
+            return
+        if self.random:
+            tmp = random.choice(self.points)
+            while tmp == self.point_now:
+                tmp = random.choice(self.points)
+            self.point_now = tmp
+        else :
+            self.point_now=self.points[(self.points.index(self.point_now)+1)%self.len]
+
+    def update(self):
+
+        # 初始条件
+        condition= self.condition()
+        if not condition:
+            return Status.FAILURE      
+        self.points = self.yaml.__getattr__(self.points_name)
+        self.len = len(self.points)
+        
+        # 初始化决策
+        print(self.blackboard.dec_now,self.name)
+        if self.blackboard.dec_now != self.name:
+            self.init_dec()
+            self.blackboard.goal = self.point_now
+            self.node.get_logger().info("%s: send goal x:%f y:%f"%(self.name,self.point_now['x'],self.point_now['y']))
+
+            if self.blackboard.dec_now == 'goto_outpost' or self.blackboard.dec_now == 'goto_mid':
+                self.yaml.blood_limit = 200
+            else :
+                self.yaml.blood_limit = 150
+
+            return Status.SUCCESS
+        
+        if self.blackboard.running.data == True:
+            self.node.get_logger().info("running")
+            return Status.SUCCESS
+        print(self.blackboard.Referee.stage_remain_time % 60)
+        # 分成4种情况
+        # 1. 检查，到达点位，reach_goal为true，则开启wait_begin;
+        # 2. 未到达，继续发点
+        # 3. wait_begin已经开启，时间未达到，直接继续发送当前点位
+        # 4. wait_begin已经开启，时间达到，进入go_to_next尝试发送下一点位
+        #开启等待后检查等待是否结束
+        if self.waiting_for is not None:        
+            if time.time() > self.wait_until:
+              
+                self.waiting_for = None
+                self.go_to_next()
+                self.blackboard.goal = self.point_now
+                self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_now['x'], self.point_now['y']))
+                return Status.SUCCESS
+            else:
+                self.node.get_logger().info("waiting for %s..." % self.waiting_for)
+                return Status.SUCCESS
+        # 正常到达目标后等待
+        elif self.blackboard.reach_goal:
+            self.waiting_for = "normal"
+            tmp = 5.0
+            self.wait_until = time.time() + tmp
+    
+        # 默认情况：发送当前目标点
+        else:
+            self.blackboard.goal = self.point_now
+            self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_now['x'], self.point_now['y']))
+
         return Status.SUCCESS
 
-class Patrol(py_trees.behaviour.Behaviour):
+class Home(py_trees.behaviour.Behaviour):
     '''
         巡逻\n
         name不能重复\n
-        points_name指定在yaml内的名称\n
+        （points_name）"home" 指定在yaml内的名称\n
         wait指定到达目标点后等待时间\n
         referee_condition额外附加裁判条件 为1后将条件通过字典传入\n
         interrupt为1可以打断running状态强制发送点位
     '''
-    def __init__(self, name: str, points_name, node:Node, nav: BasicNavigator, condition_func, random=1):
-        super().__init__(name)
+    def __init__(self, node:Node, nav: BasicNavigator, condition_func, random=True):
+        super().__init__("goto_home")
         self.yaml = self.attach_blackboard_client(namespace="yaml")
-        self.yaml.register_key(points_name,py_trees.common.Access.READ)
+        self.yaml.register_key('home',py_trees.common.Access.READ)
+        self.yaml.register_key('blood_limit',py_trees.common.Access.READ)
         self.yaml.register_key('blood_limit',py_trees.common.Access.WRITE)
 
         # self.yaml.register_key("our_outpost",py_trees.common.Access.READ)
@@ -121,13 +227,10 @@ class Patrol(py_trees.behaviour.Behaviour):
         self.blackboard.register_key("running",py_trees.common.Access.READ)
         self.blackboard.register_key("reach_goal",py_trees.common.Access.READ)
         self.blackboard.register_key("Referee",py_trees.common.Access.READ)
-        self.blackboard.register_key('home_occupy',py_trees.common.Access.READ)
-        self.blackboard.register_key('goal_without_chase',py_trees.common.Access.WRITE)
-        self.blackboard.register_key('is_chase',py_trees.common.Access.WRITE)
         self.points = []
-        self.name = name
-        self.points_name = points_name
-        self.lens = 0
+        #self.name = name
+        #self.points_name = points_name
+        self.len = 0
         self.point_now = 0
         self.condition_func = condition_func
         self.node = node
@@ -140,75 +243,48 @@ class Patrol(py_trees.behaviour.Behaviour):
         self.home_wait_start_time = 0  # 记录进入12秒等待期的时间戳
         self.waiting_for = None       # 等待的原因（如 'normal' 或 'home_phase_12s'）
         self.wait_until = 0           # 等待截止时间
-        self.their_color = 'red'
-        self.is_game_start = False
         self.random =random
     def condition(self):
         if self.condition_func(self):
             return True
-        return False    
+        return False
+       
     def init_dec(self):
-        self.blackboard.dec_now = self.name
-        self.blackboard.is_chase = False
-        if  self.random == 2 : 
-            self.point_now=self.points[self.blackboard.Referee.enemy_hero_pos-1]
-        else :
-            self.point_now = self.points[0]
+        self.blackboard.dec_now = "goto_home"
+        self.point_now = self.points[0]     
         self.wait_begin = False
-        self.end_time = 0
+        
         random.seed(time.time())
         while not self.nav.isTaskComplete():
             self.nav.cancelTask()
 
-    def go_to_next(self):
-        if self.len == 1:
-            return
-        if self.random==1: # 随机巡逻
-            tmp = random.choice(self.points)
-            while tmp == self.point_now:
-                tmp = random.choice(self.points)
-            self.point_now = tmp
-        elif self.random == 0: # 不随机巡逻
-            self.point_now=self.points[(self.points.index(self.point_now)+1)%self.len]
-        elif self.random == 2: # 取点巡逻
-            return
     def update(self):
-        if (self.blackboard.Referee.game_progress == 4 and not self.is_game_start ) or self.blackboard.Referee.stage_remain_time == 415 or self.blackboard.Referee.stage_remain_time == 410:
-            self.is_game_start = True
-            self.nav.clearGlobalCostmap()
         # 初始条件
         condition= self.condition()
         self.bullet_remain_last=self.blackboard.Referee.bullet_remaining_num_17mm
         if not condition:
             return Status.FAILURE
-                   
-        self.points = self.yaml.__getattr__(self.points_name)
+        self.points = self.yaml.__getattr__("home")
         self.len = len(self.points)
-        
         # 初始化决策
-        print(self.blackboard.dec_now,self.name)
-        if self.blackboard.dec_now != self.name or self.blackboard.is_chase:
+        print(self.blackboard.dec_now,"goto_home")
+        if self.blackboard.dec_now != "goto_home":
             self.init_dec()
             self.blackboard.goal = self.point_now
-            self.blackboard.goal_without_chase = self.point_now
-            self.node.get_logger().info("%s: send goal x:%f y:%f"%(self.name,self.point_now['x'],self.point_now['y']))
-            if self.blackboard.dec_now == 'goto_outpost' or self.blackboard.dec_now == 'goto_mid':
-                self.yaml.blood_limit = 50
-            else :
-                self.yaml.blood_limit = 150
-            return Status.SUCCESS
-        elif self.random == 2 and self.point_now != self.points[self.blackboard.Referee.enemy_hero_pos-1]:
-            self.init_dec()
-            self.blackboard.goal = self.point_now
-            self.blackboard.goal_without_chase = self.point_now
-            self.node.get_logger().info("%s: send goal x:%f y:%f"%(self.name,self.point_now['x'],self.point_now['y']))
+            self.node.get_logger().info("%s: send goal x:%f y:%f"%("goto_home",self.point_now['x'],self.point_now['y']))
+            # if self.blackboard.dec_now == 'goto_outpost' or self.blackboard.dec_now == 'goto_mid':
+            #     self.yaml.blood_limit = 200
+            # else :
+            #     self.yaml.blood_limit = 150
+
             return Status.SUCCESS
         
         if self.blackboard.running.data == True:
-            self.node.get_logger().info("running")
+            self.node.get_logger().info("导航正在进行中")
             return Status.SUCCESS
-        # 分成5种情况
-        # 0. 如果之前追击过,则重新init
+            
+        print(self.blackboard.Referee.stage_remain_time % 60)
+        # 分成4种情况
         # 1. 到达点位，reach_goal为true，则开启wait_begin;
         # 2. 未到达，继续发点
         # 3. wait_begin已经开启，时间未达到，直接继续发送当前点位
@@ -220,38 +296,34 @@ class Patrol(py_trees.behaviour.Behaviour):
         #开启等待后检查等待是否结束
         if self.waiting_for is not None:        
             if time.time() > self.wait_until:
-                if self.waiting_for == "home_phase_12s":
-                    self.is_in_12s_home_wait = False
+              
                 self.waiting_for = None
-                self.go_to_next()
                 self.blackboard.goal = self.point_now
-                self.blackboard.goal_without_chase = self.point_now
                 self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_now['x'], self.point_now['y']))
                 return Status.SUCCESS
             else:
                 self.node.get_logger().info("waiting for %s..." % self.waiting_for)
                 return Status.SUCCESS
         
-        # 检查是否需要进入12秒强制等待阶段
-        elif self.blackboard.Referee.stage_remain_time % 60 <= 10 and \
-            self.blackboard.home_occupy != 0 and \
-            not self.is_in_12s_home_wait:
+        # # 检查是否需要进入12秒强制等待阶段
+        # elif self.blackboard.Referee.stage_remain_time % 60 <= 10 and \
+        #     self.blackboard.home_occupy != 0 and \
+        #     not self.is_in_12s_home_wait:
 
-            self.is_in_12s_home_wait = True
-            self.waiting_for = "home_phase_12s"
-            self.wait_until = time.time() + 12
-            return Status.SUCCESS
+        #     self.is_in_12s_home_wait = True
+        #     self.waiting_for = "home_phase_12s"
+        #     self.wait_until = time.time() + 12
+        #     return Status.SUCCESS
         
         # 正常到达目标后等待
         elif self.blackboard.reach_goal:
             self.waiting_for = "normal"
-            tmp = 0.0
+            tmp = 3.0
             self.wait_until = time.time() + tmp
     
         # 默认情况：发送当前目标点
         else:
             self.blackboard.goal = self.point_now
-            self.blackboard.goal_without_chase = self.point_now
             self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_now['x'], self.point_now['y']))
 
         return Status.SUCCESS
@@ -277,17 +349,24 @@ class CheckNavState(py_trees.behaviour.Behaviour):
 
 
     def update(self):
-        if not self.blackboard.running.data:
+        if not self.blackboard.running.data: #导航不在运行状态
             return Status.SUCCESS
         
         if self.nav.isTaskComplete():
             self.blackboard.running.data = False
 
             if self.nav.getResult() == TaskResult.SUCCEEDED:
-                self.node.get_logger().info("success")
+                self.node.get_logger().info("导航成功完成")
                 self.blackboard.reach_goal = True
             else:
-                self.node.get_logger().info("fail")
+                result = self.nav.getResult()
+                if result == TaskResult.FAILED:
+                    self.node.get_logger().error("导航失败")
+                elif result == TaskResult.CANCELED:
+                    self.node.get_logger().warn("导航被取消")
+                else:
+                    self.node.get_logger().error(f"导航异常终止: {result}")
+                    
                 self.nav.clearAllCostmaps()
                 self.blackboard.reach_goal = False
         else:
@@ -330,20 +409,20 @@ class PitchDec(py_trees.behaviour.Behaviour):
         self.blackboard.pitch.data = False
         self.yaml = self.attach_blackboard_client(namespace="yaml")
         self.yaml.register_key("our_color",py_trees.common.Access.READ)
-        self.their_color = 'red'
+
 
     def update(self):
-        self.their_color = 'red'
-        if self.yaml.our_color == 'red':
-            self.their_color = 'blue'
-        if self.blackboard.dec_now == 'goto_outpost' and self.blackboard.reach_goal :
-            self.blackboard.pitch.data = True
-        else:
-            self.blackboard.pitch.data = False
+        # their_color = 'red'
+        # if self.yaml.our_color == 'red':
+        #     their_color = 'blue'
+        # if self.blackboard.dec_now == 'goto_mid' and self.blackboard.reach_goal and getattr(self.blackboard.Referee,their_color + '_outpost_hp') > 0:
+        #     self.blackboard.pitch.data = True
+        # else:
+        self.blackboard.pitch.data = False
 
         return Status.SUCCESS
     
-class OutpostAttackDec(py_trees.behaviour.Behaviour): #向自瞄发送要不要把前哨站加入自瞄黑名单，现在是前一分钟不打
+class OutpostAttackDec(py_trees.behaviour.Behaviour):
     def __init__(self, name: str):
         super().__init__(name)
 
@@ -354,101 +433,6 @@ class OutpostAttackDec(py_trees.behaviour.Behaviour): #向自瞄发送要不要�
         self.blackboard.outpost_attack = Bool()
     
     def update(self):
-        if self.blackboard.Referee.stage_remain_time <= 360:
-            self.blackboard.outpost_attack.data = True
-        else :
-            self.blackboard.outpost_attack.data = False
+        # if self.blackboard.Refere <= 360:     判断剩余时间
+        self.blackboard.outpost_attack.data = True
         return Status.SUCCESS
-
-
-class ReachEnemyHeroPos(py_trees.behaviour.Behaviour):
-    def __init__(self, name):
-        super().__init__(name)
-        self.blackboard = self.attach_blackboard_client()
-        self.blackboard.register_key("reach_enemy_hero_pos",py_trees.common.Access.WRITE)
-        self.blackboard.register_key("reach_goal",py_trees.common.Access.READ)
-        self.blackboard.register_key("dec_now",py_trees.common.Access.READ)
-
-        self.blackboard.reach_enemy_hero_pos = Bool()
-        self.blackboard.reach_enemy_hero_pos.data = False
-    def update(self):
-        if self.blackboard.dec_now == 'goto_catch_hero' and self.blackboard.reach_goal :
-            self.blackboard.reach_enemy_hero_pos.data = True
-        else:
-            self.blackboard.reach_enemy_hero_pos.data = False
-        return Status.SUCCESS
-
-
-
-
-
-
-class CallIsAbleToChase(py_trees.behaviour.Behaviour):
-    def __init__(self, name: str,node:Node, nav: BasicNavigator):
-        super().__init__(name)
-        self.blackboard = self.attach_blackboard_client()
-        self.blackboard.register_key("ChaseCall",py_trees.common.Access.READ)
-        self.blackboard.register_key("dec_now",py_trees.common.Access.READ)
-        self.blackboard.register_key("goal",py_trees.common.Access.WRITE)
-        self.blackboard.register_key("is_chase",py_trees.common.Access.WRITE)
-        self.yaml = self.attach_blackboard_client(namespace="yaml")
-        self.yaml.register_key("activate_chase",py_trees.common.Access.WRITE)
-        self.yaml.register_key("activate_chase_point",py_trees.common.Access.READ)
-        self.blackboard.is_chase = False
-        self.node = node
-        self.nav = nav
-        self.wait_begin = False
-    def update(self):
-        self.able_to_chase_list = list(self.yaml.activate_chase_point.keys())
-        ''' 
-        如果:
-            没有开启追击
-            没有到点
-            到点不对
-        继续执行后面的树
-        '''
-        if not self.yaml.activate_chase or self.blackboard.dec_now not in self.able_to_chase_list or self.blackboard.ChaseCall.chase_ready == False :
-            self.wait_begin = False
-            self.wait_until = 0.0
-            return py_trees.common.Status.FAILURE
-        else:
-            # 如果是从不满足追击到开始追击或者追击时间过了1秒，就发布新的点
-            if self.wait_begin == False or self.wait_until < time.time(): 
-                self.wait_until = time.time() + 1.0
-                self.wait_begin = True
-                self.blackboard.goal = {'x': self.blackboard.ChaseCall.chase_x,'y':self.blackboard.ChaseCall.chase_y}
-                self.blackboard.is_chase = True
-                while not self.nav.isTaskComplete():
-                    self.nav.cancelTask()
-            return py_trees.common.Status.SUCCESS        
-        
-
-
-class PublishChaseGoal(py_trees.behaviour.Behaviour):
-    def __init__(self, name: str, node: Node):
-        super().__init__(name)
-        self.node = node
-        self.publisher = node.create_publisher(IsAbleToChaseSend, "tree/able_chase", 10)
-
-        # 订阅黑板变量
-        self.blackboard = self.attach_blackboard_client()
-        self.blackboard.register_key("goal_without_chase",py_trees.common.Access.READ)
-        self.blackboard.register_key("dec_now",py_trees.common.Access.READ)
-        self.yaml = self.attach_blackboard_client(namespace="yaml")
-        self.yaml.register_key("activate_chase_point",py_trees.common.Access.READ)
-
-
-        
-    def update(self):
-        msg = IsAbleToChaseSend()
-        msg.x =float(self.blackboard.goal_without_chase['x'])
-        msg.y = float(self.blackboard.goal_without_chase['y'])
-        msg.max_distance_from_goal = self.yaml.activate_chase_point.get(self.blackboard.dec_now,0.0)
-        self.publisher.publish(msg)
-        self.node.get_logger().info(f"[tree] Published ChaseGoal: {msg.x}, {msg.y}, {msg.max_distance_from_goal}")
-        return py_trees.common.Status.SUCCESS
-
-
-
-
-

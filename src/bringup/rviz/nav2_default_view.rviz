@@ -427,6 +427,7 @@ Visualization Manager:
       Namespaces:
         PointObstacles: true
         TebContainer: true
+        ViaPoints: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -471,8 +472,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.497601866722107
-        Min Value: -0.9246556758880615
+        Max Value: 1.3448004722595215
+        Min Value: -0.5706242918968201
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -624,25 +625,25 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 34.937774658203125
+      Distance: 25.442052841186523
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 1.8268108367919922
-        Y: 2.980630874633789
-        Z: 0.001922607421875
+        X: 5.387728691101074
+        Y: -1.0224182605743408
+        Z: 0.004058837890625
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.5647963285446167
+      Pitch: 1.5547963380813599
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 4.778012752532959
+      Yaw: 3.146117925643921
     Saved: ~
 Window Geometry:
   Displays:
