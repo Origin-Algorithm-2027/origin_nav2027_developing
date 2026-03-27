@@ -100,6 +100,7 @@ class SNode(Node):
         self.sub_nav = self.create_subscription(GimbalRegionCmd, '/serial/gimbal_region_cmd', self.chassis_mode_callback,10)
         
         self.sub_pitch = self.create_subscription(Bool,'/serial/nav_pitch',self.pitch_callback,10)
+        self.sub_super_cap = self.create_subscription(Bool,'/serial/super_cap',self.super_cap_callback,10)
         self.sub_reach_goal = self.create_subscription(Bool,"/reach_hero",self.goal_callback,10)
         self.sub_state = self.create_subscription(Int8, '/serial/request_state_change', self.request_state_change,10)
 
@@ -117,6 +118,7 @@ class SNode(Node):
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
+        self.rmul_occupy_middle = 0         # 是否为第一次抢中
         #-----------------------自瞄相关数据---------------------------#
         self.small_yaw_aim = 0.0            # 自瞄大yaw角
         self.big_yaw_aim = 0.0              # 自瞄小yaw角
@@ -136,6 +138,13 @@ class SNode(Node):
             self.pitch = 1
         else:
             self.pitch = 0
+
+    
+    def super_cap_callback(self,msg:Bool):
+        if msg.data == True:
+            self.rmul_occupy_middle = 1
+        else:
+            self.rmul_occupy_middle = 0
     def yaw_C_board_callback(self,msg:Gimbal):
         self.yaw_C_board = msg.yaw
 
@@ -193,7 +202,7 @@ class SNode(Node):
             (self.pass_bumpy_mode,'B'),
             (self.pitch, 'B'),
             (self.request_state,'B'),
-
+            (self.rmul_occupy_middle,'B'),
 
             (self.small_yaw_aim, 'f'),
             (self.big_yaw_aim, 'f'),

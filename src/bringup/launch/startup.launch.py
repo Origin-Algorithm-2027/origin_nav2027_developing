@@ -18,7 +18,7 @@ def generate_launch_description():
 
     with open(globol_config,'r') as f:
         global_params = yaml.safe_load(f)
-    use_fake_referee_yaml = global_params.get('use_fake_referee',False)
+    use_fake_referee_yaml = global_params.get('use_fake_referee',True)
     self_color_yaml = global_params.get('self_color','red')
 
     use_fake_referee = LaunchConfiguration('use_fake_referee', default='false')
@@ -146,8 +146,9 @@ def generate_launch_description():
             ComposableNode(
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0306.yaml')}],
                 parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0306.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'tju.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
@@ -236,12 +237,12 @@ def generate_launch_description():
         )
     )
 
-    # calculatepose = IncludeLaunchDescription(
-    #     PythonLaunchDescriptionSource(
-    #         get_package_share_directory('calculate_attack_pose_if_available')+"/launch/calculatepose.launch.py"
-    #     ),
-    #     launch_arguments={'our_color': self_color}.items()
-    # )
+    calculatepose = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            get_package_share_directory('calculate_attack_pose_if_available')+"/launch/calculatepose.launch.py"
+        ),
+        launch_arguments={'our_color': self_color}.items()
+    )
 
     region = Node(
         package="region_behavior",
@@ -281,12 +282,12 @@ def generate_launch_description():
             p_to_l,
             fake_baselink,
             # dp_a, 
-            # region,
+            region,
             # TimerAction(period=4.0, actions=[icp]),
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
-            # TimerAction(period=8.0, actions=[calculatepose]),      
+            TimerAction(period=8.0, actions=[calculatepose]),      
         ]
     )
     

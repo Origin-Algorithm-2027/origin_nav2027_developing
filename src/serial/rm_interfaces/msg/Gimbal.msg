@@ -1,6 +1,7 @@
 float32 pitch
 float32 roll
 float32 yaw
+float32 big_yaw
 uint8 mode
 # 四元数
 float32 w

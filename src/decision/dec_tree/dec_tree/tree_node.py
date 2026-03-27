@@ -32,13 +32,13 @@ class GetDataFromYaml(py_trees.behaviour.Behaviour):
             except:
                 self.node.get_logger().info("无法读取yaml文件")
                 return Status.FAILURE
-            
             self.open_yaml = True
-            
-            for i in yaml_file:
+            print(yaml_file)
+            for i in yaml_file[yaml_file["our_color"]]:
                 self.blackboard.register_key("%s"%i,py_trees.common.Access.WRITE)
-                self.blackboard.__setattr__(i, yaml_file[i])
-
+                self.blackboard.__setattr__(i, yaml_file[yaml_file["our_color"]][i])
+            self.blackboard.register_key("blood_limit",py_trees.common.Access.WRITE)
+            self.blackboard.__setattr__("blood_limit", yaml_file["blood_limit"])
             return Status.SUCCESS
         else:
             return Status.SUCCESS
@@ -86,7 +86,7 @@ class UnpackReferee(py_trees.behaviour.Behaviour):
         self.blackboard.register_key('mid_occupy',py_trees.common.Access.WRITE)
     
     def update(self):
-        self.blackboard.mid_occupy = (self.blackboard.Referee.event_type>>21)&3
+        self.blackboard.mid_occupy = (self.blackboard.Referee.event_type>>23)&3
         print("mid_occupy: %d"%self.blackboard.mid_occupy)
         return Status.SUCCESS
     
@@ -96,7 +96,7 @@ class Patrol(py_trees.behaviour.Behaviour):
         self.yaml = self.attach_blackboard_client(namespace="yaml")
         self.yaml.register_key(points_name,py_trees.common.Access.READ)
         # self.yaml.register_key("our_outpost",py_trees.common.Access.READ)
-        # self.yaml.register_key("our_color",py_trees.common.Access.READ)
+        # self.yaml.register_key("our_color",py_trees.common.Access.READ)Unpack
         # self.yaml.register_key("their_outpost",py_trees.common.Access.READ)
         self.blackboard = self.attach_blackboard_client()
         self.yaml.register_key('blood_limit',py_trees.common.Access.READ)
@@ -106,6 +106,15 @@ class Patrol(py_trees.behaviour.Behaviour):
         self.blackboard.register_key("running",py_trees.common.Access.READ)
         self.blackboard.register_key("reach_goal",py_trees.common.Access.READ)
         self.blackboard.register_key("Referee",py_trees.common.Access.READ)
+        self.blackboard.register_key('Enemy_area',py_trees.common.Access.WRITE)
+        self.blackboard.register_key('ban_peek',py_trees.common.Access.WRITE)
+
+        self.blackboard.register_key('mid_occupy',py_trees.common.Access.READ)
+
+        self.blackboard.register_key('rmul_occupy_middle',py_trees.common.Access.WRITE)
+
+        self.blackboard.Enemy_area = False
+
         self.points = []
         self.name = name
         self.points_name = points_name
@@ -119,9 +128,15 @@ class Patrol(py_trees.behaviour.Behaviour):
         self.wait_until = 0           # 等待截止时间
         self.random =random
         self.nav = nav
+        self.first_time_init = True
+        self.blackboard.rmul_occupy_middle = Bool()
+        self.blackboard.rmul_occupy_middle.data = False
 
     def init_dec(self):
         self.blackboard.dec_now = self.name
+        if self.blackboard.dec_now == 'goto_mid':
+            if self.first_time_init:
+                self.blackboard.rmul_occupy_middle.data = True
         self.point_now = self.points[0]
         self.wait_begin = False
         self.end_time = 0
@@ -161,9 +176,9 @@ class Patrol(py_trees.behaviour.Behaviour):
             self.node.get_logger().info("%s: send goal x:%f y:%f"%(self.name,self.point_now['x'],self.point_now['y']))
 
             if self.blackboard.dec_now == 'goto_outpost' or self.blackboard.dec_now == 'goto_mid':
-                self.yaml.blood_limit = 200
+                self.yaml.blood_limit = 201
             else :
-                self.yaml.blood_limit = 150
+                self.yaml.blood_limit = 201
 
             return Status.SUCCESS
         
@@ -171,6 +186,9 @@ class Patrol(py_trees.behaviour.Behaviour):
             self.node.get_logger().info("running")
             return Status.SUCCESS
         print(self.blackboard.Referee.stage_remain_time % 60)
+        if self.blackboard.dec_now == "goto_mid" : #关超电
+            self.first_time_init  = False
+            self.blackboard.rmul_occupy_middle.data = False
         # 分成4种情况
         # 1. 检查，到达点位，reach_goal为true，则开启wait_begin;
         # 2. 未到达，继续发点
@@ -227,6 +245,10 @@ class Home(py_trees.behaviour.Behaviour):
         self.blackboard.register_key("running",py_trees.common.Access.READ)
         self.blackboard.register_key("reach_goal",py_trees.common.Access.READ)
         self.blackboard.register_key("Referee",py_trees.common.Access.READ)
+        self.blackboard.register_key('ban_peek',py_trees.common.Access.WRITE)
+    
+        self.blackboard.ban_peek = True
+        
         self.points = []
         #self.name = name
         #self.points_name = points_name
@@ -253,7 +275,7 @@ class Home(py_trees.behaviour.Behaviour):
         self.blackboard.dec_now = "goto_home"
         self.point_now = self.points[0]     
         self.wait_begin = False
-        
+        self.blackboard.ban_peek = False
         random.seed(time.time())
         while not self.nav.isTaskComplete():
             self.nav.cancelTask()

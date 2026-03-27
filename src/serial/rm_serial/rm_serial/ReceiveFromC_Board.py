@@ -141,22 +141,23 @@ class RNode(Node):
                 (3, 7, '<f', 'pitch', '俯仰角 float32'),
                 (7, 11, '<f', 'roll', '横滚角 float32'),
                 (11, 15, '<f', 'yaw', '偏航角 float32'),
+                (15, 19, '<f', 'big_yaw', '大偏航角 float32'),
 
-                (15, 16, '<B', 'mode', '模式 uint8'),
+                (19, 20, '<B', 'mode', '模式 uint8'),
 
                 # 四元数
-                (16, 20, '<f', 'w', '四元数 w float32'),
-                (20, 24, '<f', 'x', '四元数 x float32'),
-                (24, 28, '<f', 'y', '四元数 y float32'),
-                (28, 32, '<f', 'z', '四元数 z float32'),
+                (20, 24, '<f', 'w', '四元数 w float32'),
+                (24, 28, '<f', 'x', '四元数 x float32'),
+                (28, 32, '<f', 'y', '四元数 y float32'),
+                (32, 36, '<f', 'z', '四元数 z float32'),
 
                 # 角速度
-                (32, 36, '<f', 'small_yaw_speed', '小偏航角速度 float32'),
-                (36, 40, '<f', 'pitch_speed', '俯仰角速度 float32'),
+                (36, 40, '<f', 'small_yaw_speed', '小偏航角速度 float32'),
+                (40, 44, '<f', 'pitch_speed', '俯仰角速度 float32'),
 
                 # 子弹信息
-                (40, 44, '<f', 'bullet_speed', '子弹速度 float32'),
-                (44, 45, '<B', 'bullet_shoot_num', '子弹发射数量 uint8'),
+                (44, 48, '<f', 'bullet_speed', '子弹速度 float32'),
+                (48, 49, '<B', 'bullet_shoot_num', '子弹发射数量 uint8'),
             ]  
             gimbal_msg = Gimbal()
             gimbal_msg = self.pack_ros_message(fields, message, gimbal_msg)

@@ -3,7 +3,7 @@ relocalization_module:
   sc_top_k: 10     # SC 精匹配保留 topM
   icp_top_k     : 3 # 最后做 ICP 的候选数
 
-  sc_dist_thresh : 0.3 # SC 距离阈值（越小越像）
+  sc_dist_thresh : 0.5 # SC 距离阈值（越小越像）
   icp_fitness_thresh : 1.0  # ICP fitness 阈值（需调参）
 
   # --- ICP params ---

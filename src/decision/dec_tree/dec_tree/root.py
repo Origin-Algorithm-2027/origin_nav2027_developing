@@ -46,19 +46,18 @@ def create_get_data(node,qos_profile,nav):
     referee_list.add_children(
         [save_Referee,unpack_referee]
     )
-
-    # save_auto_aim = py_trees_ros.subscribers.ToBlackboard(
-    #     name="save_auto_aim",
-    #     topic_name="/armor_solver/target",
-    #     topic_type=Target,
-    #     blackboard_variables="auto_aim",
-    #     initialise_variables=Target(),
-    #     qos_profile=rclpy.qos.qos_profile_sensor_data
-    # )
-    # save_auto_aim.setup(node=node)
-
+    save_enemy_data = py_trees_ros.subscribers.ToBlackboard(
+        name="save_enemy_data",
+        topic_name="/tree/enemy_area",
+        topic_type=Bool(),
+        blackboard_variables={"Enemy_area":"data"},
+        initialise_variables={"Enemy_area": False},
+        qos_profile=qos_profile
+    )
+    save_enemy_data.setup(node=node)
+    
     get_data.add_children(
-        [get_data_from_yaml,referee_list,check_nav_state]
+        [get_data_from_yaml,referee_list,check_nav_state,save_enemy_data]
     )
 
     return get_data
@@ -117,8 +116,19 @@ def create_dec(node,nav,qos_profile):
         # if getattr(patrol.blackboard.Referee,their_color + '_outpost_hp') <= 0:
         #     return True
         # return False
-        pass
+        # 若中间占领点被占领了，并且敌方补给区没有人，就去peek,并且若出现过一次敌方在补给区，就去mid直到要去home补血或者换弹了
+        if patrol.blackboard.ban_peek == True: 
+            return False
+        if patrol.blackboard.mid_occupy == 2 :
+            if patrol.blackboard.Enemy_area==False:
+                print(1111)
+                return True
+            else : # 敌方去过补给区了，就不去peek了，直接去mid
+                
+                print(patrol.blackboard.Enemy_area)
+                patrol.blackboard.ban_peek = True
 
+        return False
     goto_peek = Patrol(
         name='goto_peek',
         points_name='peek',
@@ -219,14 +229,14 @@ def create_dec(node,nav,qos_profile):
     # yaw_dec = YawDec(
     #     name='yaw_dec'
     # )
-    # send_yaw = py_trees_ros.publishers.FromBlackboard(
-    #     name="send_yaw",
-    #     topic_name="nav_yaw",
-    #     topic_type=Float32,
-    #     qos_profile=qos_profile,
-    #     blackboard_variable="yaw"
-    # )
-    # send_yaw.setup(node=node)
+    send_super_cap = py_trees_ros.publishers.FromBlackboard(
+        name="send_cap",
+        topic_name="/serial/super_cap",
+        topic_type=Bool,
+        qos_profile=qos_profile,
+        blackboard_variable="rmul_occupy_middle"
+    )
+    send_super_cap.setup(node=node)
 
     # yaw.add_children(
     #     [yaw_dec,send_yaw]
@@ -281,7 +291,7 @@ def create_dec(node,nav,qos_profile):
     )
 
     dec.add_children(
-        [dec_selector,pitch,outpost_attack_list,pub_goal]
+        [dec_selector,send_super_cap,pitch,outpost_attack_list,pub_goal]
     )
 
     return dec

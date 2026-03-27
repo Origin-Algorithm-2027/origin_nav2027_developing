@@ -5,6 +5,7 @@
 #include <std_srvs/srv/trigger.hpp>
 
 #include <tf2_ros/transform_listener.h>
+#include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/static_transform_broadcaster.h>
 #include <tf2_ros/buffer.h>
 
@@ -19,6 +20,7 @@
 #include <pcl/common/transforms.h>
 
 #include <yaml-cpp/yaml.h>
+#include <QSharedMemory>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -27,6 +29,8 @@
 #include <queue>
 #include <mutex>
 #include <atomic>
+#include <array>
+#include <cmath>
 #include <condition_variable>
 
 #include "scantext_module/Relocalization.hpp"
@@ -70,7 +74,11 @@ public:
         tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
         tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
+        tf_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
         static_tf_broadcaster_ = std::make_shared<tf2_ros::StaticTransformBroadcaster>(this);
+
+        initSharedMemory();
+        tf_timer_ = create_wall_timer(100ms, std::bind(&SCRelocalizationNode::syncAndPublishStaticTF, this));
 
         /* ---------------- Subscribers ---------------- */
         sub_cloud_ = create_subscription<sensor_msgs::msg::PointCloud2>(
@@ -99,6 +107,8 @@ public:
         cv_.notify_all();
         if (worker_thread_.joinable())
             worker_thread_.join();
+        if (xyr_shared_memory_.isAttached())
+            xyr_shared_memory_.detach();
     }
 
 private:
@@ -145,6 +155,81 @@ private:
         Eigen::Isometry3d odom_pose;
         builtin_interfaces::msg::Time stamp;
     };
+
+    void initSharedMemory()
+    {
+        xyr_shared_memory_.setKey("direction");
+        if (!xyr_shared_memory_.attach())
+        {
+            if (!xyr_shared_memory_.create(sizeof(double) * 3))
+            {
+                if (xyr_shared_memory_.error() == QSharedMemory::AlreadyExists)
+                {
+                    xyr_shared_memory_.detach();
+                    xyr_shared_memory_.attach();
+                }
+            }
+        }
+
+        if (xyr_shared_memory_.isAttached())
+        {
+            xyr_shared_memory_.lock();
+            auto *data = static_cast<double *>(xyr_shared_memory_.data());
+            if (data)
+            {
+                manual_xyr_[0] = data[0];
+                manual_xyr_[1] = data[1];
+                manual_xyr_[2] = data[2];
+            }
+            xyr_shared_memory_.unlock();
+        }
+        else
+        {
+            RCLCPP_WARN(get_logger(), "Failed to attach shared memory 'direction': %s",
+                        xyr_shared_memory_.errorString().toStdString().c_str());
+        }
+    }
+
+    static double yawFromRotation(const Eigen::Matrix3d &R)
+    {
+        return std::atan2(R(1, 0), R(0, 0));
+    }
+
+    bool readManualXYR(double &x, double &y, double &yaw)
+    {
+        if (!xyr_shared_memory_.isAttached())
+            return false;
+        xyr_shared_memory_.lock();
+        auto *data = static_cast<double *>(xyr_shared_memory_.data());
+        if (!data)
+        {
+            xyr_shared_memory_.unlock();
+            return false;
+        }
+        x = data[0];
+        y = data[1];
+        yaw = data[2];
+        xyr_shared_memory_.unlock();
+        return true;
+    }
+
+    void writeManualXYRFromTransform(const Eigen::Isometry3d &T)
+    {
+        if (!xyr_shared_memory_.isAttached())
+            return;
+        xyr_shared_memory_.lock();
+        auto *data = static_cast<double *>(xyr_shared_memory_.data());
+        if (data)
+        {
+            data[0] = T.translation().x();
+            data[1] = T.translation().y();
+            data[2] = yawFromRotation(T.rotation());
+            manual_xyr_[0] = data[0];
+            manual_xyr_[1] = data[1];
+            manual_xyr_[2] = data[2];
+        }
+        xyr_shared_memory_.unlock();
+    }
 
     /* ========================================================= */
     void cloudCallback(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
@@ -291,16 +376,18 @@ private:
                     task.odom_pose,
                     rclcpp::Time(task.stamp).seconds()))
             {
-                publishMapOdomTF(task.stamp);
+                auto T = relo_core_->getMapOdomTransform();
+                writeManualXYRFromTransform(T);
+                publishMapOdomStaticTF(task.stamp, T);
                 RCLCPP_INFO(get_logger(), "Relocalization SUCCESS");
             }
         }
     }
 
     /* ========================================================= */
-    void publishMapOdomTF(const builtin_interfaces::msg::Time &stamp)
+    void publishMapOdomStaticTF(const builtin_interfaces::msg::Time &stamp,
+                                const Eigen::Isometry3d &T)
     {
-        auto T = relo_core_->getMapOdomTransform();
         std::string odom;
         get_parameter("odom_frame", odom);
 
@@ -319,7 +406,43 @@ private:
         tf.transform.rotation.y = q.y();
         tf.transform.rotation.z = q.z();
 
-        static_tf_broadcaster_->sendTransform(tf);   
+        static_tf_broadcaster_->sendTransform(tf);
+    }
+
+    void syncAndPublishStaticTF()
+    {
+        if (!relo_core_ || !relo_core_->isLocalized())
+            return;
+
+        double x = manual_xyr_[0];
+        double y = manual_xyr_[1];
+        double yaw = manual_xyr_[2];
+        if (readManualXYR(x, y, yaw))
+        {
+            manual_xyr_[0] = x;
+            manual_xyr_[1] = y;
+            manual_xyr_[2] = yaw;
+        }
+
+        Eigen::Isometry3d T = Eigen::Isometry3d::Identity();
+        T.translation() = Eigen::Vector3d(manual_xyr_[0], manual_xyr_[1], 0.0);
+        T.linear() = Eigen::AngleAxisd(manual_xyr_[2], Eigen::Vector3d::UnitZ()).toRotationMatrix();
+
+        const bool changed = !has_last_published_xyr_ ||
+                             std::abs(manual_xyr_[0] - last_published_xyr_[0]) > 1e-6 ||
+                             std::abs(manual_xyr_[1] - last_published_xyr_[1]) > 1e-6 ||
+                             std::abs(manual_xyr_[2] - last_published_xyr_[2]) > 1e-6;
+        if (!changed)
+            return;
+
+        const int64_t ns = now().nanoseconds();
+        builtin_interfaces::msg::Time stamp;
+        stamp.sec = static_cast<int32_t>(ns / 1000000000LL);
+        stamp.nanosec = static_cast<uint32_t>(ns % 1000000000LL);
+
+        publishMapOdomStaticTF(stamp, T);
+        last_published_xyr_ = manual_xyr_;
+        has_last_published_xyr_ = true;
     }
 
     /* ========================================================= */
@@ -366,8 +489,15 @@ private:
 
     std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
     std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+    std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
     std::shared_ptr<tf2_ros::StaticTransformBroadcaster> static_tf_broadcaster_;
 
+    rclcpp::TimerBase::SharedPtr tf_timer_;
+
+    QSharedMemory xyr_shared_memory_;
+    std::array<double, 3> manual_xyr_{0.0, 0.0, 0.0};
+    std::array<double, 3> last_published_xyr_{0.0, 0.0, 0.0};
+    bool has_last_published_xyr_ = false;
 
     std::thread worker_thread_;
     std::queue<Task> queue_;
