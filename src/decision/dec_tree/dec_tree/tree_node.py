@@ -33,10 +33,25 @@ class GetDataFromYaml(py_trees.behaviour.Behaviour):
                 self.node.get_logger().info("无法读取yaml文件")
                 return Status.FAILURE
             self.open_yaml = True
-            print(yaml_file)
-            for i in yaml_file[yaml_file["our_color"]]:
+
+            try:
+                global_config_path = get_package_share_directory("bringup") + "/params/global_config.yaml"
+                with open(global_config_path, 'r') as file:
+                    global_config = yaml.safe_load(file)
+                self_color = str(global_config.get("self_color", "red")).lower()
+                self.node.get_logger().info("global_config颜色读取成功: %s" % self_color)
+            except:
+                self.node.get_logger().error("无法读取bringup/params/global_config.yaml中的self_color")
+                return Status.FAILURE
+
+
+
+            self.blackboard.register_key("our_color", py_trees.common.Access.WRITE)
+            self.blackboard.__setattr__("our_color", self_color)
+            for i in yaml_file[self_color]:
+                print(i)
                 self.blackboard.register_key("%s"%i,py_trees.common.Access.WRITE)
-                self.blackboard.__setattr__(i, yaml_file[yaml_file["our_color"]][i])
+                self.blackboard.__setattr__(i, yaml_file[self_color][i])
             self.blackboard.register_key("blood_limit",py_trees.common.Access.WRITE)
             self.blackboard.__setattr__("blood_limit", yaml_file["blood_limit"])
             return Status.SUCCESS

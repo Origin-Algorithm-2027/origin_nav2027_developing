@@ -11,7 +11,7 @@ RegionBehaviorNode::RegionBehaviorNode() : Node("region_behavior_node")
     this->get_parameter("base_link_frame_id", base_link_frame_id_);
 
     std::string pkg_dir = ament_index_cpp::get_package_share_directory("region_behavior");
-    std::string default_path = pkg_dir + "/config/eight_corner.yaml";
+    std::string default_path = pkg_dir + "/config/rmul.yaml";
     this->declare_parameter("yaml_path", default_path);
     this->get_parameter("yaml_path", yaml_path_);
 

@@ -50,7 +50,7 @@ private:
     rclcpp::CallbackGroup::SharedPtr callback_group_;
 
     rclcpp::Client<region_behavior::srv::GetRegion>::SharedPtr client_get_region_;
-    // rclcpp::Publisher<rm_interfaces::msg::GimbalCmd>::SharedPtr gimbal_cmd_pub_;
+    rclcpp::Publisher<rm_interfaces::msg::GimbalCmd>::SharedPtr gimbal_cmd_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_array_pub_;
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr enemy_area_pub_;
     rclcpp::Subscription<rm_interfaces::msg::GimbalCmd>::SharedPtr gimbal_cmd_sub_;
@@ -80,6 +80,7 @@ private:
 
     bool chase_ready = false;
     std::string base_link_frame_id;
+    std::string our_color;
     bool chase_visualize;
 };
 

@@ -11,9 +11,18 @@ DecideShootAndPose::DecideShootAndPose()
 {
     this->declare_parameter("base_link_frame_id", "aft_mapped");
     this->declare_parameter("chase_visualize", true);
+    this->declare_parameter("our_color", "red");
 
     this->get_parameter("base_link_frame_id", base_link_frame_id);
     this->get_parameter("chase_visualize", chase_visualize);
+    this->get_parameter("our_color", our_color);
+    std::transform(our_color.begin(), our_color.end(), our_color.begin(), ::tolower);
+    if (our_color != "red" && our_color != "blue")
+    {
+        RCLCPP_WARN(this->get_logger(), "Invalid our_color: %s, fallback to red", our_color.c_str());
+        our_color = "red";
+    }
+    RCLCPP_INFO(this->get_logger(), "our_color: %s", our_color.c_str());
 
     tf2_buffer = std::make_unique<tf2_ros::Buffer>(this->get_clock());
     tf2_listener = std::make_unique<tf2_ros::TransformListener>(*tf2_buffer);
@@ -34,8 +43,8 @@ DecideShootAndPose::DecideShootAndPose()
         "/serial/gimbal_status", rclcpp::SensorDataQoS(),
         std::bind(&DecideShootAndPose::gimbal_callback, this, std::placeholders::_1));
 
-    // gimbal_cmd_pub_ = this->create_publisher<rm_interfaces::msg::GimbalCmd>(
-    //     "/serial/process_gimbal_aft_inv", rclcpp::SensorDataQoS());
+    gimbal_cmd_pub_ = this->create_publisher<rm_interfaces::msg::GimbalCmd>(
+        "/serial/process_gimbal_aft_inv", rclcpp::SensorDataQoS());
     enemy_area_pub_ = this->create_publisher<std_msgs::msg::Bool>(
         "/tree/enemy_area", rclcpp::QoS(rclcpp::KeepLast(10)));
     send_enemy_area_timer_ = this->create_wall_timer(
@@ -48,6 +57,7 @@ void DecideShootAndPose::inquire_enemy_status(geometry_msgs::msg::Point enemy_po
     if (!client_get_region_->wait_for_service(std::chrono::seconds(2)))
     {
         RCLCPP_WARN(this->get_logger(), "Service /get_region not available.");
+        gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
         return ;
     }
     auto request = std::make_shared<region_behavior::srv::GetRegion::Request>();
@@ -58,19 +68,34 @@ void DecideShootAndPose::inquire_enemy_status(geometry_msgs::msg::Point enemy_po
     using ServiceResponseFuture =
         rclcpp::Client<region_behavior::srv::GetRegion>::SharedFuture;
 
-    auto response_callback = [this, enemy_pos_vec](ServiceResponseFuture future)
+
+    // 设 response == 3 为 自己是红方的时候敌人进入了特殊区域
+    // 设 response == 4 为 自己是蓝方的时候敌人进入了特殊区域
+    const int target_region_id = (our_color == "red") ? 3 : 4;
+    auto response_callback = [this, target_region_id](ServiceResponseFuture future)
     {
         auto response = future.get();
         for (size_t i = 0; i < response->region_ids.size(); ++i)
         {
-            if (response->region_ids[i] == 3)
+            if (response->region_ids[i] == target_region_id)
             {
                 RCLCPP_INFO(this->get_logger(), "Enemy in special area");
+                gimbal_cmd_msg_.pitch = 0.0;
+                gimbal_cmd_msg_.big_yaw = 0.0;
+                gimbal_cmd_msg_.small_yaw = 0.0;
+
+                gimbal_cmd_msg_.fire_advice = false;
                 enemy_area_msg.data = true;
+                gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+
                 return;
                 // return response->region_ids[i];
             }
-            
+            else
+            {
+                gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+
+            }
         }
 
     };
@@ -86,17 +111,33 @@ void DecideShootAndPose::send_enemy_area()
 void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd::SharedPtr msg)
 {
     enemy_area_msg.data = false;
+    gimbal_cmd_msg_ = *msg;
+
+    // 没瞄到原样发出
+    if (fabs(msg->pitch) < 1e-7 && fabs(msg->big_yaw) < 1e-7 && fabs(msg->small_yaw) < 1e-7) 
+    {
+        gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+        return;
+    }
+    // 全向感知原样输出
+    if (msg->target_distance == 0)
+    {
+        gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+        return;     
+    }
+
+
 
     try
     {
-        if (msg->fire_advice == true)
+        if (msg->target_distance > 0) // 主相机
         {
             geometry_msgs::msg::TransformStamped map_to_base = tf2_buffer->lookupTransform("map", base_link_frame_id, rclcpp::Time(0));
             robot_position_x = map_to_base.transform.translation.x;
             robot_position_y = map_to_base.transform.translation.y;
 
-            float yaw_diff = normalize_angle(gimbal_msg_.yaw - msg->small_yaw);
-
+            float yaw_diff = -normalize_angle(gimbal_msg_.big_yaw - msg->big_yaw);
+            RCLCPP_INFO(this->get_logger(),"%f",yaw_diff);
             // get enemy position
             geometry_msgs::msg::PointStamped enemy_pos_in_baselink;
             enemy_pos_in_baselink.header.frame_id = base_link_frame_id;
@@ -104,7 +145,7 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
             enemy_pos_in_baselink.point.x = msg->target_distance * cos(yaw_diff / 180.0 * M_PI) * cos(msg->pitch / 180.0 * M_PI);
 
             enemy_pos_in_baselink.point.y = msg->target_distance * sin(yaw_diff / 180.0 * M_PI) * cos(msg->pitch / 180.0 * M_PI);
-            //  *
+            // 
 
             enemy_pos_in_baselink.point.z = msg->target_distance * sin(msg->pitch / 180.0  * M_PI);
             /// sin(gimbal_cmd_msg_.pitch_diff / 180.0 * 3.14);
@@ -117,6 +158,7 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
                 publish_enemy_marker(enemy_pos_in_map.point);
             }
         }
+        
     }
     catch (const std::exception &ex)
     {

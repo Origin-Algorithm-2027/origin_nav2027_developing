@@ -146,9 +146,9 @@ def generate_launch_description():
             ComposableNode(
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0306.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'tju.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
@@ -211,9 +211,9 @@ def generate_launch_description():
         output="screen",
     )
 
-    gicp=IncludeLaunchDescription(
+    pw=IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            get_package_share_directory('small_gicp_localization')+"/launch/small_gicp_localization.launch.py"
+            get_package_share_directory('pw_for_livox')+"/launch/pw.launch.py"
         )
     )
 
@@ -263,8 +263,8 @@ def generate_launch_description():
         [
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
-            # modify,
-            sc_loc,
+            modify,
+            # sc_loc,
             livox_ros_driver2,
             # icp,
             # gicp,
@@ -278,6 +278,7 @@ def generate_launch_description():
             tf,
             start_nav2_rviz,
             seg,
+            # pw,
             load_map_server,
             p_to_l,
             fake_baselink,

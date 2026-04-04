@@ -127,7 +127,6 @@ class RNode(Node):
                 (37, 41, '<I', 'event_type', '增益点占领状态'),
                 (41, 42, '<B', 'return_fortress', '是否回到堡垒'),
                 ]    
-            
             referee_data = Referee()
             referee_data = self.pack_ros_message(fields, message, referee_data)
             if referee_data != None and self.use_fake_referee == False:
@@ -158,7 +157,10 @@ class RNode(Node):
                 # 子弹信息
                 (44, 48, '<f', 'bullet_speed', '子弹速度 float32'),
                 (48, 49, '<B', 'bullet_shoot_num', '子弹发射数量 uint8'),
+            # print(message)
+
             ]  
+            
             gimbal_msg = Gimbal()
             gimbal_msg = self.pack_ros_message(fields, message, gimbal_msg)
             # print(gimbal_msg)

@@ -1,8 +1,8 @@
 regions:
   - id: region1
     frame_id: map
-    type: 3
-    notes: 蓝方补给区
+    type: 4
+    notes: 红方补给区,当我们是蓝方的时候
     points:
       - x: 10.415130615234375
         y: -2.0356190204620361

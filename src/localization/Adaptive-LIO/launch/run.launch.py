@@ -31,7 +31,7 @@ def generate_launch_description():
         package=project,
         executable=project,
         name=project,
-        output='screen',
+        output='both',
         parameters=[adaptive_lio_dir],
     )
 

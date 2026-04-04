@@ -43,7 +43,10 @@ map_options:
     radius_max: 1.2
     exponent: 1.0
 
-delay_time: 0.2
+delay_time: 0.05
+
+aux_lidar:
+  min_points_per_measurement: 1000
 
 odometry:
   surf_res: 0.5
@@ -91,7 +94,7 @@ mapping_module:
   enable_mapping: false
   keyframe_dist_thresh: 1.0
   keyframe_angle_thresh: 0.8
-  map_save_path: "./tju.pcd"
+  map_save_path: "./rmul.pcd"
   auto_save_interval: 20.0 # meters
   
   scantext:
