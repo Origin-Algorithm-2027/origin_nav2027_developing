@@ -147,10 +147,10 @@ def generate_launch_description():
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0306.yaml')}],
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601-0409.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
+                #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
                 name='map_server',),
             ComposableNode(
@@ -179,6 +179,12 @@ def generate_launch_description():
     fake_baselink = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('fake_baselink')+"/launch/fake_baselink.launch.py"
+        )
+    )
+
+    cmd_vel_speed_test = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            get_package_share_directory('cmd_vel_speed_test') + "/launch/cmd_vel_speed_test.launch.py"
         )
     )
     p_to_l = Node(
@@ -263,8 +269,8 @@ def generate_launch_description():
         [
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
-            modify,
-            # sc_loc,
+            # modify,
+            sc_loc,
             livox_ros_driver2,
             # icp,
             # gicp,
@@ -282,13 +288,14 @@ def generate_launch_description():
             load_map_server,
             p_to_l,
             fake_baselink,
+            # cmd_vel_speed_test,
             # dp_a, 
             region,
             # TimerAction(period=4.0, actions=[icp]),
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
-            TimerAction(period=8.0, actions=[calculatepose]),      
+            # TimerAction(period=8.0, actions=[calculatepose]),      
         ]
     )
     

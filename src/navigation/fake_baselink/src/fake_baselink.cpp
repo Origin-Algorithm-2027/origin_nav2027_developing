@@ -1,9 +1,12 @@
 #include <rclcpp/rclcpp.hpp>
 
+#include <builtin_interfaces/msg/time.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 
 #include <nav_msgs/msg/path.hpp>
+#include <visualization_msgs/msg/marker.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_broadcaster.h>
@@ -25,6 +28,9 @@ public:
         this->declare_parameter("base_link_fake_frame_id","base_link_fake");
         this->declare_parameter("cmd_vel_topic_name","cmd_vel");
         this->declare_parameter("cmd_vel_after_topic_name","cmd_vel_chassis");
+        this->declare_parameter("cmd_vel_marker_topic_name", "cmd_vel_chassis_marker");
+        this->declare_parameter("cmd_vel_marker_frame_id", "base_link");
+        this->declare_parameter("cmd_vel_marker_scale", 1.0);
         this->declare_parameter("forward_distance",0.2);
 
         this->get_parameter("odom_frame_id",odom_frame_id);
@@ -32,6 +38,9 @@ public:
         this->get_parameter("base_link_fake_frame_id",base_link_fake_frame_id);
         this->get_parameter("cmd_vel_topic_name",cmd_vel_topic_name);
         this->get_parameter("cmd_vel_after_topic_name",cmd_vel_after_topic_name);
+        this->get_parameter("cmd_vel_marker_topic_name", cmd_vel_marker_topic_name_);
+        this->get_parameter("cmd_vel_marker_frame_id", cmd_vel_marker_frame_id_);
+        this->get_parameter("cmd_vel_marker_scale", cmd_vel_marker_scale_);
         this->get_parameter("forward_distance",forward_distance);
 
         tf2_buffer = std::make_unique<tf2_ros::Buffer>(this->get_clock());
@@ -48,6 +57,9 @@ public:
         cmd_vel_after_pub = this->create_publisher<geometry_msgs::msg::Twist>(
             cmd_vel_after_topic_name,10
         );
+        cmd_vel_marker_pub_ =
+            this->create_publisher<visualization_msgs::msg::MarkerArray>(
+            cmd_vel_marker_topic_name_, 10);
 
         pub_fake_timer = this->create_wall_timer(
             std::chrono::milliseconds(10),std::bind(&FakeBaselink::pub_fake_callback,this)
@@ -111,7 +123,18 @@ public:
         {
             odom_to_base_link = tf2_buffer->lookupTransform(odom_frame_id,base_link_frame_id,rclcpp::Time(0));
         }
-        catch(...){}
+        catch (const tf2::TransformException & ex)
+        {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(),
+                *this->get_clock(),
+                2000,
+                "Skip cmd_vel transform, waiting TF %s -> %s: %s",
+                odom_frame_id.c_str(),
+                base_link_frame_id.c_str(),
+                ex.what());
+            return;
+        }
 
         // base_link_translation = odom_to_base_link.transform.translation;
         // float x1 = odom_to_base_link.transform.translation.x;
@@ -136,7 +159,7 @@ public:
         //fake_q = local_plan_last[index].pose.orientation;
 
         double base_link_angle = tf2::getYaw(odom_to_base_link.transform.rotation);
-        double angle_diff = base_link_angle - tf2::getYaw(fake_q);
+        double angle_diff =   base_link_angle- tf2::getYaw(fake_q) ;
 
         geometry_msgs::msg::Twist cmd_vel_after;
         cmd_vel_after.angular.z = cmd_vel->angular.z ;
@@ -144,7 +167,57 @@ public:
         cmd_vel_after.linear.y = -cmd_vel->linear.x * sin(angle_diff) + cmd_vel->linear.y * cos(angle_diff);
 
         cmd_vel_after_pub->publish(cmd_vel_after);
+        publish_cmd_vel_marker(cmd_vel_after);
         
+    }
+
+    void publish_cmd_vel_marker(const geometry_msgs::msg::Twist & vel)
+    {
+        visualization_msgs::msg::MarkerArray marker_array;
+        visualization_msgs::msg::Marker arrow;
+
+        arrow.header.stamp = builtin_interfaces::msg::Time();
+        arrow.header.frame_id = cmd_vel_marker_frame_id_;
+        arrow.ns = "cmd_vel_chassis";
+        arrow.id = 0;
+        arrow.type = visualization_msgs::msg::Marker::ARROW;
+        arrow.action = visualization_msgs::msg::Marker::ADD;
+        arrow.lifetime = rclcpp::Duration::from_seconds(0.2);
+
+        const double speed = hypot(vel.linear.x, vel.linear.y);
+        if (speed < 1e-3) {
+            arrow.action = visualization_msgs::msg::Marker::DELETE;
+            marker_array.markers.push_back(arrow);
+            cmd_vel_marker_pub_->publish(marker_array);
+            return;
+        }
+
+        geometry_msgs::msg::Point p0;
+        p0.x = 0.0;
+        p0.y = 0.0;
+        p0.z = 0.05;
+
+        geometry_msgs::msg::Point p1;
+        p1.x = vel.linear.x * cmd_vel_marker_scale_ *100000;
+        p1.y = vel.linear.y * cmd_vel_marker_scale_ *100000;
+        //p1.x = 10.0* cmd_vel_marker_scale_;
+        //p1.y = 10.0* cmd_vel_marker_scale_;
+        p1.z = 0.05;
+
+        arrow.points.push_back(p0);
+        arrow.points.push_back(p1);
+
+        arrow.scale.x = 0.3;
+        arrow.scale.y = 0.6;
+        arrow.scale.z = 0.8;
+
+        arrow.color.a = 1.0;
+        arrow.color.r = 1.1;
+        arrow.color.g = 1.9;
+        arrow.color.b = 0.2;
+
+        marker_array.markers.push_back(arrow);
+        cmd_vel_marker_pub_->publish(marker_array);
     }
 
     // void local_plan_callback(const nav_msgs::msg::Path::SharedPtr local_plan)
@@ -199,10 +272,13 @@ private:
     std::string base_link_fake_frame_id;
     std::string cmd_vel_topic_name;
     std::string cmd_vel_after_topic_name;
+    std::string cmd_vel_marker_topic_name_;
+    std::string cmd_vel_marker_frame_id_;
     
     std::int8_t ready = 0;
 
     float forward_distance;
+    double cmd_vel_marker_scale_ = 100.0;
 
     geometry_msgs::msg::Quaternion fake_q;
     geometry_msgs::msg::Vector3 base_link_translation;
@@ -215,6 +291,7 @@ private:
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr local_plan_sub;
 
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_after_pub;
+    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr cmd_vel_marker_pub_;
 
     rclcpp::TimerBase::SharedPtr pub_fake_timer;
 

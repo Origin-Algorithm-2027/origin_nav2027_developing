@@ -1,0 +1,7 @@
+cmd_vel_speed_test:
+  ros__parameters:
+    cmd_vel_topic: "/cmd_vel"
+    publish_hz: 10.0
+    linear_x: 0.0
+    linear_y: 0.0
+    angular_z: 0.0

@@ -11,6 +11,7 @@
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
 #include <pcl_conversions/pcl_conversions.h>
+#include <pcl/filters/conditional_removal.h>
 
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/common/transforms.h>
@@ -42,24 +43,8 @@ public:
 
 private:
     void topic_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
-        sensor_msgs::msg::PointCloud2 cloud_out;
-
-        if (lidar_frame != odom_frame)
-        {
-            try {
-                tf_buffer_->transform(*msg, cloud_out, odom_frame, tf2::durationFromSec(0.01));
-            } catch (tf2::TransformException &ex) {
-                RCLCPP_WARN(this->get_logger(), "Could not transform: %s", ex.what());
-                return;
-            }
-        }
-        else
-        {
-            cloud_out = *msg;
-        }
-
         pcl::PointCloud<pcl::PointXYZI>::Ptr current_pcl(new pcl::PointCloud<pcl::PointXYZI>);
-        pcl::fromROSMsg(cloud_out, *current_pcl);
+        pcl::fromROSMsg(*msg, *current_pcl);
 
         pcl_queue_.push_back(current_pcl);
         if (pcl_queue_.size() > (size_t)frame_count_) {
@@ -77,15 +62,30 @@ private:
 
         pcl::VoxelGrid<pcl::PointXYZI> sor;
         sor.setInputCloud(combined_pcl);
-        sor.setLeafSize(0.05f, 0.05f, 0.1f); 
+        sor.setLeafSize(0.05f, 0.05f, 0.05f); 
         sor.filter(*combined_pcl);
 
         sensor_msgs::msg::PointCloud2 odom_msg;
+        sensor_msgs::msg::PointCloud2 lidar_msg;
         pcl::toROSMsg(*combined_pcl, odom_msg);
         odom_msg.header.frame_id = odom_frame;
         odom_msg.header.stamp = this->get_clock()->now();
+
+        try {
+            auto transform_stamped = tf_buffer_->lookupTransform(
+                lidar_frame, 
+                odom_frame, 
+                tf2::TimePointZero
+            );
+
+            tf2::doTransform(odom_msg, lidar_msg, transform_stamped);
+        } catch (const tf2::TransformException &ex) {
+            RCLCPP_WARN(this->get_logger(), "Could not transform: %s", ex.what());
+        }
+        lidar_msg.header.frame_id = lidar_frame;
+        lidar_msg.header.stamp = this->get_clock()->now();
         
-        return odom_msg;
+        return lidar_msg;
     }
 
     int frame_count_;

@@ -18,7 +18,7 @@ relocalization_module:
 
   # --- local submap ---
   local_submap_kf_num : 10   # 取候选 keyframe 前后 N 帧拼子图
-  local_map_voxel_leaf : 0.5 # 子图体素降采样
+  local_map_voxel_leaf : 0.1 # 子图体素降采样
   query_voxel_leaf : 0.5     # query 云体素降采样
 
   # --- index rebuild ---

@@ -10,6 +10,8 @@ Panels:
         - /Global Planner1
         - /Controller1
         - /Controller1/Local Plan1
+        - /MarkerArray1
+        - /MarkerArray1/Topic1
         - /PoseArray1
         - /PointCloud21
         - /PointCloud21/Topic1
@@ -392,13 +394,13 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
-        {}
+        cmd_vel_chassis: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /waypoints
+        Value: /cmd_vel_chassis_marker
       Value: true
     - Alpha: 1
       Arrow Length: 0.30000001192092896
@@ -470,8 +472,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.5019619464874268
-        Min Value: -0.45285049080848694
+        Max Value: 1.50114107131958
+        Min Value: -0.5686521530151367
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -585,6 +587,18 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /odom
       Value: false
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: MarkerArray
+      Namespaces:
+        {}
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: visualization_marker_array
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -623,7 +637,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 19.64902687072754
+      Distance: 18.01130485534668
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -641,7 +655,7 @@ Visualization Manager:
       Pitch: 1.5697963237762451
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 3.1461281776428223
+      Yaw: 3.046126365661621
     Saved: ~
 Window Geometry:
   Displays:

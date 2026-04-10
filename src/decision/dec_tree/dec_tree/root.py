@@ -117,16 +117,16 @@ def create_dec(node,nav,qos_profile):
         #     return True
         # return False
         # 若中间占领点被占领了，并且敌方补给区没有人，就去peek,并且若出现过一次敌方在补给区，就去mid直到要去home补血或者换弹了
-        if patrol.blackboard.ban_peek == True: 
-            return False
-        if patrol.blackboard.mid_occupy == 2 :
-            if patrol.blackboard.Enemy_area==False:
-                print(1111)
-                return True
-            else : # 敌方去过补给区了，就不去peek了，直接去mid
+        # if patrol.blackboard.ban_peek == True: 
+        #     return False
+        # if patrol.blackboard.mid_occupy == 2 :
+        #     if patrol.blackboard.Enemy_area==False:
+        #         print(1111)
+        #         return True
+        #     else : # 敌方去过补给区了，就不去peek了，直接去mid
                 
-                print(patrol.blackboard.Enemy_area)
-                patrol.blackboard.ban_peek = True
+        #         print(patrol.blackboard.Enemy_area)
+        #         patrol.blackboard.ban_peek = True
 
         return False
     goto_peek = Patrol(

@@ -51,8 +51,8 @@ bt_navigator:
     robot_base_frame: base_link_fake
     odom_topic: /odom
     bt_loop_duration: 10
-    default_server_timeout: 20
-    wait_for_service_timeout: 1000
+    default_server_timeout: 100
+    wait_for_service_timeout: 100
     action_server_result_timeout: 900.0
     navigators: ["navigate_to_pose", "navigate_through_poses"]
     navigate_to_pose:
@@ -225,10 +225,10 @@ controller_server:
   ros__parameters:
     use_sim_time: False
     controller_frequency: 20.0
-    min_x_velocity_threshold: 0.1
-    min_y_velocity_threshold: 0.1
-    min_theta_velocity_threshold: 0.5
-    failure_tolerance: 1.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.001
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
     progress_checker_plugin: "progress_checker"
     goal_checker_plugins: ["general_goal_checker"] # "precise_goal_checker"
     controller_plugins: ["FollowPath"]
@@ -252,269 +252,142 @@ controller_server:
 
 
     FollowPath:
-        plugin: "pb_omni_pid_pursuit_controller::OmniPidPursuitController"
+        #plugin: "pb_omni_pid_pursuit_controller::OmniPidPursuitController"
+      plugin: "nav2_mppi_controller::MPPIController"
+      # approach_distance: 2.5  #距目标时开始限速
+      # approach_velocity: 0.2
+      # direct_approach_distance: 2.0  #进入直接驱动模式的距离，绕过MPPI防止画弧
+      # direct_approach_kp: 3.0  #直接驱动P控制增益
+      time_steps: 56  #增加到80，预测时域4.8s，让MPPI能看到冲过目标的后果
+      model_dt: 0.05  #稍微放大步长，配合time_steps延长预测时域
+      batch_size: 2000 #控制器的采样数。
 
-        translation_kp: 4.0
-        translation_ki: 0.0
-        translation_kd: 0.0
-        enable_rotation: true
-        rotation_kp: 3.0
-        rotation_ki: 0.1
-        rotation_kd: 0.3
-        transform_tolerance: 0.2
-        min_max_sum_error: 1.0
-        lookahead_dist: 1.5
-        use_velocity_scaled_lookahead_dist: true
-        lookahead_time: 0.5
-        min_lookahead_dist: 1.0
-        max_lookahead_dist: 2.0
-        use_interpolation: True
-        use_rotate_to_heading: false
-        use_rotate_to_heading_treshold: 6.28
-        min_approach_linear_velocity: 0.0
-        approach_velocity_scaling_dist: 1.5
-        v_linear_min: -10.0
-        v_linear_max: 10.0
-        v_angular_min: -10.0
-        v_angular_max: 10.0
-        curvature_min: 0.4
-        curvature_max: 0.7
-        reduction_ratio_at_high_curvature: 0.0
-        curvature_forward_dist: 1.0
-        curvature_backward_dist: 0.3
-        max_velocity_scaling_factor_rate: 0.2
+      vx_std: 0.3 #增大采样多样性，让MPPI能采到更多减速/停止轨迹
+      vy_std: 0.3 
+      wz_std: 0.2
 
+      vx_max: 2.5
+      vy_max: 2.5
+      wz_max: 1.0
 
+      vx_min: -2.5
+      vy_min: -2.5
+      wz_min: -1.0
 
-      # plugin: "teb_local_planner::TebLocalPlannerROS"   # 使用 TEB 作为局部规划器插件
+      ax_max: 15.0 #加速度提高，高速时能快速响应
+      ay_max: 15.0
+      az_max: 1.0
 
-      # dt_ref: 0.2                   # 轨迹离散的目标时间间隔，调大
-      # dt_hysteresis: 0.02               # dt_ref 的滞回范围，避免频繁调整时间分辨率 (ref的1/10)
-      # min_samples: 6                    # 单条轨迹最少采样点数，防止轨迹过短无法优化
-      # max_samples: 1000                  # 单条轨迹最多采样点数，高速长路径时允许更多点
-      # global_plan_overwrite_orientation: true   # 是否用局部规划器重写全局路径上的朝向
-      # allow_init_with_backwards_motion: false   # 是否允许初始化轨迹时直接倒车
-      # via_points_ordered: true          # 是否按顺序使用全局路径提取的途经点
-      # max_global_plan_lookahead_dist: 2.3   # 局部规划时向前看的全局路径最大距离，小跟随
-      # global_plan_prune_distance: 0.1   # 从全局路径中裁掉机器人身后已通过部分的距离
-      # force_reinit_new_goal_dist: 0.5   # 新目标与旧目标距离超过该值时强制重新初始化轨迹
-      # feasibility_check_no_poses: 0   # 对前多少个轨迹位姿做可行性/碰撞检测 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-      # publish_feedback: false           # 是否发布 TEB 调试反馈信息
-      # global_plan_viapoint_sep: 0.05     # 从全局路径提取途经点的间距，越小越贴合全局路径
-      # # ----------------------------------------------------------
-      # # 机器人运动学约束 Robot（全向轮关键配置）
-      # # ----------------------------------------------------------
-      # max_vel_x: 2.5                    # 机器人 x 方向最大速度（前进/后退方向速度上限）
-      # max_vel_x_backwards: 2.5         # 机器人倒退最大速度，全向轮通常可与前进一致
-      # max_vel_y: 2.5                    # 机器人 y 方向最大速度（侧移速度上限，全向轮关键参数）
-      # max_vel_trans: 10.0                # 平面合速度上限，即 sqrt(vx^2 + vy^2) 的最大值
-      # max_vel_theta: 2.0               # 最大角速度
-      # acc_lim_x: 2.0                   # x 方向最大加速度
-      # acc_lim_y: 2.0                    # y 方向最大加速度（全向轮侧移加速度）
-      # acc_lim_theta: 0.1                # 最大角加速度
-      # is_footprint_dynamic: false       # 机器人 footprint 是否动态变化，一般固定底盘设为 false
+      ax_min: -10.0 #关键：制动力必须对称，高速下刹得住
+      ay_min: -10.0
+      az_min: -10.0
 
-      # min_turning_radius: 0.0           # 最小转弯半径，全向轮可原地转动，设为 0
-      # wheelbase: 0.0                    # 轴距参数，仅阿克曼/汽车模型有意义，全向轮填 0
-      # cmd_angle_instead_rotvel: false   # 是否输出转向角而不是角速度，全向轮不需要
+      iteration_count: 1
+      prune_distance: 5.6 #高速下提前剪枝已通过的路径点
+      transform_tolerance: 0.1
+      temperature: 0.25 #大幅降低：让 MPPI 更果断选最优轨迹，不在次优之间摇摆
+      gamma: 0.015 #稍微提高正则化，减少激进抖动
+      motion_model: "Omni" #控制器的运动模型。
+      visualize: false #是否可视化。
+      reset_period: 1.0 # (only in Humble)
+      TrajectoryVisualizer:
+        trajectory_step: 5 #是指在可视化轨迹时，每隔多少个轨迹点绘制一个点。
+        time_step: 3 #是指在可视化轨迹时，每隔多少个时间步长绘制一个点。
+      critics: [
+                "GoalCritic", "PathFollowCritic", 
+                "PathAlignCritic", "ObstaclesCritic"
+                ]
 
-      # footprint_model:
-      #   type: "point"
-      #   # radius: 0.30      
-      # # ----------------------------------------------------------
-      # # 目标容差 Goal Tolerance
-      # # ----------------------------------------------------------
-      # xy_goal_tolerance: 0.2           # 到目标点的位置容差，单位米
-      # yaw_goal_tolerance: 6.28          # 到目标点的朝向容差，单位弧度
-      # free_goal_vel: true               # 到达目标时是否允许保留速度，不强制减速到 0
-      # complete_global_plan: false       # 是否要求跟随完整全局路径直到终点
+      ConstraintCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 4.0
 
-      # # ----------------------------------------------------------
-      # # 障碍物 Obstacles
-      # # ----------------------------------------------------------
-      # min_obstacle_dist: 0.01           # 与障碍物的最小安全距离
-      # inflation_dist: 0.27               # 障碍物膨胀影响距离
-      # dynamic_obstacle_inflation_dist: 0.2  # 动态障碍物膨胀距离
-      # include_dynamic_obstacles: true   # 是否将动态障碍物纳入优化
-      # include_costmap_obstacles: true   # 是否直接使用 costmap 中的障碍物
-      # costmap_obstacles_behind_robot_dist: 5.0   # 保留机器人后方障碍物的最大距离
-      # obstacle_poses_affected: 5      # 每个障碍物影响轨迹上多少个相邻位姿
-      # obstacle_association_force_inclusion_factor: 1.5   # 强制关联障碍物到轨迹的比例因子
-      # obstacle_association_cutoff_factor: 5.0     # 障碍物关联截断因子，超过则不参与该段轨迹优化
-      # costmap_converter_plugin: ""      # costmap 转多边形/线段障碍物的插件，空表示不用
-      # costmap_converter_spin_thread: true   # 是否为 costmap_converter 单独开线程
-      # costmap_converter_rate: 10.0      # costmap_converter 更新频率
+      GoalCritic: #必须开启，否则机器人没有到达目标的动力
+        enabled: true
+        cost_power: 1
+        cost_weight: 25.0 #提高权重，增强最终接近阶段的目标吸引力，防止弧线绕圈
+        threshold_to_consider: 2.0
+      ObstaclesCritic: #开启提供额外的障碍物排斥力
+        enabled: true
+        cost_power: 1
+        repulsion_weight: 1.5 #排斥权重
+        critical_weight: 20.0 #近距离障碍物惩罚
+        consider_footprint: false #用圆形近似，omni机器人更高效
+        collision_cost: 10000.0
+        collision_margin_distance: 0.2 #碰撞边界余量
+        near_goal_distance: 0.5
 
-      # # ----------------------------------------------------------
-      # # 优化参数 Optimization
-      # # ----------------------------------------------------------
-      # no_inner_iterations: 10            # 每次外循环中的内层优化迭代次数
-      # no_outer_iterations: 8           # 外层优化迭代次数
-      # optimization_activate: true       # 是否开启优化器
-      # optimization_verbose: false       # 是否输出详细优化日志
-      # penalty_epsilon: 0.5             # 软约束惩罚的平滑区间，越小约束越“硬”
+      CostCritic: #通过 costmap 梯度引导避障
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.8 #适当降低，配合修正后的 inflation 梯度
+        critical_cost: 253.0 #关键修正！只有 inscribed/lethal 才触发碰撞惩罚，不再把整个膨胀区都当碰撞
+        consider_footprint: true
+        collision_cost: 1000000.0
+        near_goal_distance: 0.5
+        trajectory_point_step: 2
 
-      # # 速度权重（调高，鼓励充分利用速度上限）
-      # weight_max_vel_x: 10.0             # 超过 x 方向最大速度的惩罚权重
-      # weight_max_vel_y: 10.0             # 超过 y 方向最大速度的惩罚权重
-      # weight_max_vel_theta: 2.0         # 超过最大角速度的惩罚权重
-      # weight_acc_lim_x: 1.0             # 超过 x 方向最大加速度的惩罚权重
-      # weight_acc_lim_y: 1.0             # 超过 y 方向最大加速度的惩罚权重
-      # weight_acc_lim_theta: 1.0         # 超过最大角加速度的惩罚权重
+      PathFollowCritic: #必须开启，这是防止乱跑的核心
+        enabled: true
+        cost_power: 1
+        cost_weight: 15.0
+        offset_from_furthest: 5 #关注路径前方更远的点
+        threshold_to_consider: 1.0 #放大关闭距离，让GoalCritic在近目标区域主导，防止画弧
 
-      # # 全向轮运动学权重
-      # weight_kinematics_nh: 0.0         # 非完整约束权重，全向轮无此约束，必须为 0
-      # weight_kinematics_forward_drive: 0.0   # 限制只能前进的权重，全向轮不需要
-      # weight_kinematics_turning_radius: 0.0  # 最小转弯半径约束权重，全向轮不需要
-
-      # # 时间最优
-      # weight_optimaltime: 10.0           # 时间最优权重，越大越追求更快到达目标，低路径扭曲，过高点打不出来
-      # weight_shortest_path: 0.0         # 最短路径权重，越大越倾向路程更短
-
-      # # 障碍物权重（已降低避障重要性）
-      # weight_obstacle: 6.0             # 静态障碍物代价权重
-      # weight_inflation: 0.3            # 障碍物膨胀区代价权重
-      # weight_dynamic_obstacle: 0.5      # 动态障碍物代价权重
-      # weight_dynamic_obstacle_inflation: 1.0   # 动态障碍物膨胀代价权重
-      # weight_viapoint: 20.0              # 途经点权重，越大越贴近全局路径
-      # weight_adapt_factor: 12.0          # 自适应权重放大因子，用于逐步加强某些约束
-
-      # plugin: "teb_local_planner::TebLocalPlannerROS"
+      PathAlignCritic: #让轨迹方向与路径对齐，高速下更平滑
+        enabled: true
+        cost_power: 1
+        cost_weight: 15.0
+        max_path_occupancy_ratio: 0.05
+        trajectory_point_step: 4
+        threshold_to_consider: 0.8 #放大关闭距离，与PathFollowCritic同步，减少近目标干扰
+        offset_from_furthest: 20
+        use_path_orientations: false #omni机器人用运动方向而非朝向
       
-      # # 全向轮核心配置
-      # holonomic_robot: true
-      # max_vel_x: 2.0
-      # max_vel_y: 2.0
-      # max_vel_x_backwards: 4.0
-      # max_vel_y_backwards: 4.0
-      # max_vel_theta: 6.0
-      # acc_lim_x: 3.0
-      # acc_lim_y: 3.0
-      # acc_lim_theta: 4.0
-      
-      # # 轨迹优化
-      # teb_autosize: 1.0
-      # dt_ref: 2.0
-      # dt_hysteresis: 0.1
-      # global_plan_overwrite_orientation: true
-      # max_global_plan_lookahead_dist: 5.0   # 关键：看远
-      # global_plan_viapoint_sep: 0.2
-      
-      # # 障碍物处理（U形弯核心）
-      # min_obstacle_dist: 0.3        # 硬约束
-      # inflation_dist: 0.35           # 软约束，可进入
-      # include_costmap_obstacles: true
-      # costmap_obstacles_behind_robot_dist: 1.0
-      # obstacle_poses_affected: 30
-      
-      # # 优化权重（过弯关键）
-      # weight_optimaltime: 10.0
-      # weight_shortest_path: 0.0     # 不强制最短
-      # weight_obstacle: 20.0         # 避障
-      # weight_inflation: 0.5        # 极低，允许贴膨胀层
-      # weight_viapoint: 15.0          # 松散跟随路径点
-      
-      # # 全向轮特殊
-      # weight_kinematics_nh: 0.0              # 无非线性约束，允许全向运动
-      # weight_kinematics_forward_drive: 0.0   # 允许后退
-      # weight_kinematics_turning_radius: 0.0  # 无转弯限制
-      
-      # # 优化迭代
-      # no_inner_iterations: 8
-      # no_outer_iterations: 6
-      # optimization_activate: true
-      
-      # # 采样
-      # feasibility_check_no_poses: 0
-      # publish_feedback: false
-      
-      # # 目标容忍
-      # xy_goal_tolerance: 0.2
-      # yaw_goal_tolerance: 0.3
-      # free_goal_vel: true
+        # plugin: "pb_omni_pid_pursuit_controller::OmniPidPursuitController"
+        # translation_kp: 4.0
+        # translation_ki: 0.0
+        # translation_kd: 0.0
+        # enable_rotation: false
+        # rotation_kp: 3.0
+        # rotation_ki: 0.1
+        # rotation_kd: 0.3
+        # transform_tolerance: 0.2
+        # min_max_sum_error: 1.0
+        # lookahead_dist: 2.0
+        # use_velocity_scaled_lookahead_dist: true
+        # lookahead_time: 0.5
+        # min_lookahead_dist: 1.0
+        # max_lookahead_dist: 2.5
+        # use_interpolation: True
+        # use_rotate_to_heading: false
+        # use_rotate_to_heading_treshold: 0.1
+        # min_approach_linear_velocity: 0.0
+        # approach_velocity_scaling_dist: 1.5
+        # v_linear_min: -14.5
+        # v_linear_max: 14.5
+        # v_angular_min: -100.0
+        # v_angular_max: 100.0
+        # curvature_min: 0.4
+        # curvature_max: 0.7
+        # reduction_ratio_at_high_curvature: 0.6
+        # curvature_forward_dist: 1.0
+        # curvature_backward_dist: 0.3
+        # max_velocity_scaling_factor_rate: 0.9
 
-
-
-
-      # plugin: "nav2_mppi_controller::MPPIController"
-      # time_steps: 56
-      # model_dt: 0.05 # 预测时间：0.05*56=2.8s
-      # batch_size: 2000
-      # vx_std: 0.6 #0.2
-      # vy_std: 0.6 #0.2eta: 10.0
-      # wz_std: 0.1 #0.4
-      # vx_max: 3.0 #0.5 预测距离：2.8*1.5=4.2m local_costmap的大小至少为8.4*8.4
-      # vx_min: -3.0 #-0.35
-      # vy_max: 3.0 #0.5
-      # wz_max: 0.1 #1.9
-      # ax_max: 15.0
-      # ay_max: 15.0
-      # ax_min: -15.0
-      # ay_min: -15.0
-      # iteration_count: 1
-      # prune_distance: 8.4 #1.7 需大于等于4.2m
-      # transform_tolerance: 0.1
-      # temperature: 0.3
-      # gamma: 0.015
-      # motion_model: "Omni"
-      # visualize: true
-      # reset_period: 1.0 # (only in Humble)
-      # TrajectoryVisualizer:
-      #   trajectory_step: 5
-      #   time_step: 3
-      # # TrajectoryValidator:
-      # #   plugin: "mppi::DefaultOptimalTrajectoryValidator"
-      # #   collision_lookahead_time: 2.0
-      # #   consider_footprint: false
-      # critics: ["ObstaclesCritic", "GoalCritic", "PathAlignCritic", "PathFollowCritic", "TwirlingCritic"]
-      # GoalCritic:
-      #   enabled: true
-      #   cost_power: 1
-      #   cost_weight: 5.0
-      #   threshold_to_consider: 2.8 #1.0 prediction horizon
-      # ObstaclesCritic:
-      #   enabled: true
-      #   cost_power: 1
-      #   repulsion_weight: 0.2 #default: 1.5 和costmap配合避障，越大避障越强
-      #   critical_weight: 20.0
-      #   consider_footprint: false
-      #   collision_cost: 1000.0
-      #   collision_margin_distance: 0.1 #多少米以内算危险区域
-      #   near_goal_distance: 0.5
-      #   inflation_radius: 0.55 # (only in Humble)
-      #   cost_scaling_factor: 5.0 #10.0 # (only in Humble)
-      #   inflation_layer_name: "inflation_layer" # local_costmap的layer name
-      # PathAlignCritic:
-      #   enabled: true
-      #   cost_power: 1
-      #   cost_weight: 5.0 #14.0 
-      #   max_path_occupancy_ratio: 0.05
-      #   trajectory_point_step: 3
-      #   threshold_to_consider: 1.6
-      #   offset_from_furthest: 37 #20 4.2m / 0.05(resolution) * 0.3 = 25.2
-      # PathFollowCritic:
-      #   enabled: true
-      #   cost_power: 1
-      #   cost_weight: 6.0
-      #   offset_from_furthest: 37 #5
-      #   threshold_to_consider: 2.8
-      # TwirlingCritic:
-      #   enabled: true
-      #   twirling_cost_power: 1
-      #   twirling_cost_weight: 10.0
-# 
 local_costmap:
   local_costmap:
     ros__parameters:
-      update_frequency: 10.0
-      publish_frequency: 5.0
+      update_frequency: 20.0
+      publish_frequency: 20.0
       global_frame: odom
       robot_base_frame: base_link_fake
       #robot_base_frame: base_link
       use_sim_time: False
       rolling_window: true
-      width: 8
-      height: 8
+      width: 10
+      height: 10
       resolution: 0.05
       robot_radius: 0.15 #0.15
       plugins: ["static_layer", "obstacle_layer","inflation_layer"]
@@ -530,17 +403,6 @@ local_costmap:
         observation_sources: livox 
         max_obstacle_height: 1.0
         min_obstacle_height: -1.0
-        # rplidar:
-        #   topic: /rplidar/scan
-        #   max_obstacle_height: 1.0
-        #   min_obstacle_height: -1.0
-        #   clearing: True
-        #   marking: True
-        #   data_type: "LaserScan"
-        #   raytrace_max_range: 3.0
-        #   raytrace_min_range: 0.0
-        #   obstacle_max_range: 2.5
-        #   obstacle_min_range: 0.0
         livox:
           topic: /scan
           max_obstacle_height: 1.0
@@ -552,28 +414,6 @@ local_costmap:
           raytrace_min_range: 0.2
           obstacle_max_range: 6.0
           obstacle_min_range: 0.2
-      # voxel_layer:
-      #   plugin: "nav2_costmap_2d::VoxelLayer"
-      #   enabled: True
-      #   publish_voxel_map: True
-      #   origin_z: -0.55
-      #   z_resolution: 0.05
-      #   z_voxels: 16
-      #   min_obstacle_height: 1.0
-      #   max_obstacle_height: 1.0
-      #   mark_threshold: 0
-      #   observation_sources: pointcloud
-      #   pointcloud:
-      #     topic: /segmentation/obstacle
-      #     min_obstacle_height: -1.0
-      #     max_obstacle_height: 1.0
-      #     clearing: True
-      #     marking: True
-      #     data_type: "PointCloud2"
-      #     raytrace_max_range: 5.0
-      #     raytrace_min_range: 0.0
-      #     obstacle_max_range: 3.0
-      #     obstacle_min_range: 0.0
 
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
@@ -584,16 +424,16 @@ global_costmap:
   global_costmap:
     ros__parameters:
       update_frequency: 20.0
-      publish_frequency: 15.0
+      publish_frequency: 20.0
       global_frame: map
       robot_base_frame: base_link_fake
       #robot_base_frame: base_link
       use_sim_time: False
-      robot_radius: 0.15
+      robot_radius: 0.1
       resolution: 0.05
       track_unknown_space: true
-      # plugins: ["static_layer", "obstacle_layer","inflation_layer"]
-      plugins: ["static_layer","inflation_layer"]
+      plugins: ["static_layer", "obstacle_layer","inflation_layer"]
+      # plugins: ["static_layer","inflation_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -614,10 +454,11 @@ global_costmap:
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
+        enabled: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 15.0  # 系数越小,从机器人半径减小的斜率越小,外围代价越大
-        inflation_radius: 0.4  #0.55
+        cost_scaling_factor: 5.0  # 系数越小,从机器人半径减小的斜率越小,外围代价越大
+        inflation_radius: 0.55  #0.55
       always_send_full_costmap: True
 
 
@@ -721,14 +562,4 @@ velocity_smoother:
     max_decel: [-100.0, -100.0, -100.0]
     odom_topic: "/odom"
     odom_duration: 0.1
-    deadband_velocity: [0.0, 0.0, 0.0]
-    velocity_timeout: 1.0
-    # feedback: "OPEN_LOOP"
-    # max_velocity: [2.0, 0.0, 1.0]
-    # min_velocity: [-2.0, 0.0, -1.0]
-    # max_accel: [2.0, 0.0, 1.0]  
-    # max_decel: [-2.0, 0.0, -1.0]
-    # odom_topic: "Odometry"
-    # odom_duration: 0.1
-    # deadband_velocity: [0.0, 0.0, 0.0]
-    # velocity_timeout: 1.0
+

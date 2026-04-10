@@ -11,7 +11,7 @@ RegionBehaviorNode::RegionBehaviorNode() : Node("region_behavior_node")
     this->get_parameter("base_link_frame_id", base_link_frame_id_);
 
     std::string pkg_dir = ament_index_cpp::get_package_share_directory("region_behavior");
-    std::string default_path = pkg_dir + "/config/rmul.yaml";
+    std::string default_path = pkg_dir + "/config/0409reg.yaml";
     this->declare_parameter("yaml_path", default_path);
     this->get_parameter("yaml_path", yaml_path_);
 
@@ -219,7 +219,7 @@ void RegionBehaviorNode::timer_callback()
         region_cmd_.pass_special_region = 1;
         region_cmd_.pass_region_angle = in_region_angle;
         speed_msg.percentage = false;
-        speed_msg.speed_limit = 2.0;
+        speed_msg.speed_limit = 1.5;
         speed_limit_pub_->publish(speed_msg);
         break;
     // 上坡发超电   

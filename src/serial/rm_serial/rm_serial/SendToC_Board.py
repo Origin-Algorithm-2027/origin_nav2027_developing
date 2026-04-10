@@ -126,7 +126,7 @@ class SNode(Node):
         self.msg_fire = 0                   # 自瞄是否开火
         #-----------------------导航相关数据---------------------------#
         self.vx = 0.0                       # 导航速度x
-        self.vy = 0.0                       # 导航速度x
+        self.vy = 0.0                       # 导航速度y
         self.exp_gimbal_angle = 0.0         # 当前时刻期望的加上云台零点的云台方向（实际应该朝向方向）
         self.super_cap_mode = 0             # 是否正在上坡
         self.reach_hero = False             # 是否到达抓英雄点位
@@ -213,7 +213,7 @@ class SNode(Node):
 
             (self.vx, 'f'),
             (self.vy, 'f'),
-            (self.exp_gimbal_angle-180,'f'),
+            (self.exp_gimbal_angle - 180,'f'),
             (self.super_cap_mode, 'B'),
             (self.reach_hero, 'B'),
         ]
