@@ -12,7 +12,7 @@ def generate_launch_description():
         ),
         Node(
             package='pointcloud_to_laserscan', executable='pointcloud_to_laserscan_node',
-            remappings=[('cloud_in',  ['/segmentation/obstacle']),
+            remappings=[('cloud_in',  ['nonground']),
                         ('scan',  ['/scan'])],
             parameters=[{
                 'target_frame': 'base_link',

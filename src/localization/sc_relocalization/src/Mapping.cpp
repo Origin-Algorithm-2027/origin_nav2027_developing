@@ -20,6 +20,12 @@ namespace scantext
         config_ = config;
     }
 
+    void MappingCore::setScanContextParams(const SCParams &params)
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        scan_context_ = ScanContext(params);
+    }
+
     bool MappingCore::addFrame(const ScanContext::PointCloudType::Ptr &cloud, const Eigen::Isometry3d &pose, double time)
     {
         if (!config_.enable_mapping)
@@ -41,6 +47,7 @@ namespace scantext
         // Extract ScanContext
         kf->descriptor = scan_context_.makeScanContext(*cloud);
         kf->ring_key = scan_context_.makeRingKey(kf->descriptor);
+        kf->cart_descriptor = scan_context_.makeCartContext(*cloud);
 
         keyframes_.push_back(kf);
 
@@ -171,6 +178,7 @@ namespace scantext
             // Recompute SC
             kf->descriptor = scan_context_.makeScanContext(*kf->cloud);
             kf->ring_key = scan_context_.makeRingKey(kf->descriptor);
+            kf->cart_descriptor = scan_context_.makeCartContext(*kf->cloud);
 
             keyframes_.push_back(kf);
         }
@@ -212,6 +220,7 @@ namespace scantext
         // 直接使用外部算好的 SC
         kf->descriptor = sc;
         kf->ring_key = rk;
+        kf->cart_descriptor = scan_context_.makeCartContext(*cloud);
 
         keyframes_.push_back(kf);
 

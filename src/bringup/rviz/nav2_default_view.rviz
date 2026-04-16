@@ -8,16 +8,13 @@ Panels:
         - /TF1/Frames1
         - /TF1/Tree1
         - /Global Planner1
+        - /Global Planner1/Smooth1
         - /Controller1
         - /Controller1/Local Plan1
-        - /MarkerArray1
         - /MarkerArray1/Topic1
-        - /PoseArray1
-        - /PointCloud21
         - /PointCloud21/Topic1
         - /PointCloud22
         - /PointCloud22/Topic1
-        - /Image1
         - /Image1/Topic1
       Splitter Ratio: 0.5833333134651184
     Tree Height: 509
@@ -201,6 +198,34 @@ Visualization Manager:
             Value: /downsampled_costmap_updates
           Use Timestamp: false
           Value: false
+        - Alpha: 1
+          Buffer Length: 1
+          Class: rviz_default_plugins/Path
+          Color: 99; 69; 44
+          Enabled: true
+          Head Diameter: 0.30000001192092896
+          Head Length: 0.20000000298023224
+          Length: 0.800000011920929
+          Line Style: Lines
+          Line Width: 5
+          Name: Smooth
+          Offset:
+            X: 0
+            Y: 0
+            Z: 0
+          Pose Color: 255; 85; 255
+          Pose Style: None
+          Radius: 0.5
+          Shaft Diameter: 0.10000000149011612
+          Shaft Length: 0.10000000149011612
+          Topic:
+            Depth: 5
+            Durability Policy: Volatile
+            Filter size: 10
+            History Policy: Keep Last
+            Reliability Policy: Reliable
+            Value: /plan_smoothed
+          Value: true
         - Alpha: 1
           Buffer Length: 1
           Class: rviz_default_plugins/Path
@@ -394,7 +419,7 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
-        cmd_vel_chassis: true
+        {}
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -472,8 +497,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.50114107131958
-        Min Value: -0.5686521530151367
+        Max Value: 1.4995555877685547
+        Min Value: -0.35247236490249634
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -498,7 +523,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /segmentation/obstacle
+        Value: /nonground
       Use Fixed Frame: true
       Use rainbow: true
       Value: true
@@ -637,25 +662,25 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 18.01130485534668
+      Distance: 35.98429489135742
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 5.387728691101074
-        Y: -1.0224182605743408
-        Z: 0.004058837890625
+        X: -0.7807393074035645
+        Y: 0.8584113121032715
+        Z: 0.0031528472900390625
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.5697963237762451
+      Pitch: 1.204796314239502
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 3.046126365661621
+      Yaw: 3.3597545623779297
     Saved: ~
 Window Geometry:
   Displays:

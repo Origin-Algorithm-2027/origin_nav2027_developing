@@ -4,12 +4,12 @@
             "name": "Linux",
             "includePath": [
                 "${workspaceFolder}/**",
-                "/opt/ros/humble/include/**",
+                "/opt/ros/jazzy/include/**",
                 "${workspaceFolder}/src/lidar/lidar_transform/include",
                 "${workspaceFolder}/src/localization/icp_registration/include",
                 "${workspaceFolder}/install/livox_ros_driver2/include/**",
                 "/usr/include/eigen3/**",
-                "/usr/include/pcl-1.12",
+                "/usr/include/pcl-1.14",
                 "${workspaceFolder}/src/serial/rm_serial_cpp/include",
                 "${workspaceFolder}/install/referee_msg/include/referee_msg"
             ],

@@ -144,8 +144,29 @@ private:
         if (node["gicp_num_neighbors"]) cfg.gicp_num_neighbors = node["gicp_num_neighbors"].as<int>();
         if (node["use_4dof"]) cfg.use_4dof = node["use_4dof"].as<bool>();
         if (node["gravity_align"]) cfg.gravity_align = node["gravity_align"].as<bool>();
+        if (node["use_cart_context"]) cfg.use_cart_context = node["use_cart_context"].as<bool>();
+        if (node["cart_weight"]) cfg.cart_weight = node["cart_weight"].as<double>();
+        if (node["min_candidate_separation"]) cfg.min_candidate_separation = node["min_candidate_separation"].as<double>();
+
+        scantext::SCParams sc_cfg;
+        if (node["scantext"]) {
+            auto sc_node = node["scantext"];
+            if (sc_node["num_ring"]) sc_cfg.num_ring = sc_node["num_ring"].as<int>();
+            if (sc_node["num_sector"]) sc_cfg.num_sector = sc_node["num_sector"].as<int>();
+            if (sc_node["max_radius"]) sc_cfg.max_radius = sc_node["max_radius"].as<double>();
+            if (sc_node["lidar_height"]) sc_cfg.lidar_height = sc_node["lidar_height"].as<double>();
+            if (sc_node["use_scpp"]) sc_cfg.use_scpp = sc_node["use_scpp"].as<bool>();
+            if (sc_node["scpp_search_ratio"]) sc_cfg.scpp_search_ratio = sc_node["scpp_search_ratio"].as<double>();
+            if (sc_node["cart_x_unit"]) sc_cfg.cart_x_unit = sc_node["cart_x_unit"].as<double>();
+            if (sc_node["cart_y_unit"]) sc_cfg.cart_y_unit = sc_node["cart_y_unit"].as<double>();
+            if (sc_node["cart_x_max"]) sc_cfg.cart_x_max = sc_node["cart_x_max"].as<double>();
+            if (sc_node["cart_y_max"]) sc_cfg.cart_y_max = sc_node["cart_y_max"].as<double>();
+        }
 
         relo_core_->setConfig(cfg);
+        relo_core_->setScanContextParams(sc_cfg);
+        mapping_core_->setScanContextParams(sc_cfg);
+        sc_extractor_ = scantext::ScanContext(sc_cfg);
     }
 
     /* ========================================================= */

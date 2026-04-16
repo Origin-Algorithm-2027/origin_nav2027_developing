@@ -146,8 +146,9 @@ def generate_launch_description():
             ComposableNode(
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601-0409.yaml')}],
+                #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
+                #Sparameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601-0409.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0415.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
                 #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
@@ -284,7 +285,7 @@ def generate_launch_description():
             tf,
             start_nav2_rviz,
             seg,
-            # pw,
+            pw,
             load_map_server,
             p_to_l,
             fake_baselink,
@@ -295,7 +296,7 @@ def generate_launch_description():
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
-            # TimerAction(period=8.0, actions=[calculatepose]),      
+            TimerAction(period=8.0, actions=[calculatepose]),      
         ]
     )
     

@@ -129,9 +129,9 @@ public:
         // new_num_sectors_each_zone_   = std::vector<long>{8, 8, 8, 8}; 
         // num_rings_each_zone_   = std::vector<long>{8, 8, 8, 8};
         // new_num_rings_each_zone_   = std::vector<long>{8, 8, 8, 8};
-        num_sectors_each_zone_ = std::vector<long>{32,32,16,8}; 
+        num_sectors_each_zone_ = std::vector<long>{1, 8, 16, 32}; 
         new_num_sectors_each_zone_   = std::vector<long>{8, 8, 8, 8}; 
-        num_rings_each_zone_   = std::vector<long>{32,32,16,8};
+        num_rings_each_zone_   = std::vector<long>{1, 4, 4, 4};
         new_num_rings_each_zone_   = std::vector<long>{8, 8, 8, 8};
 
         // elevation_thr_ = std::vector<double>{0.5, 0.6, 0.7, 0.8};
@@ -139,9 +139,9 @@ public:
         // flatness_thr_  = std::vector<double>{0.08, 0.12, 0.15, 0.2};
         // new_flatness_thr_  = std::vector<double>{0.08, 0.12, 0.15, 0.2};
 
-        elevation_thr_ = std::vector<double>{0,0,0,0};
+        elevation_thr_ = std::vector<double>{-0.2, -0.3, -0.4, -0.5};
         new_elevation_thr_ = std::vector<double>{0,0,0,0};
-        flatness_thr_  = std::vector<double>{0,0,0,0};
+        flatness_thr_  = std::vector<double>{0.01, 0.015, 0.02, 0.03};
         new_flatness_thr_  = std::vector<double>{0,0,0,0};
 
         RCLCPP_INFO(rclcpp::get_logger("patchworkpp"), "Num. zones: %d", num_zones_);

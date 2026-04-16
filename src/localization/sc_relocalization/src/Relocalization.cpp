@@ -27,6 +27,11 @@ void RelocalizationCore::setConfig(const Config& config) {
     config_ = config;
 }
 
+void RelocalizationCore::setScanContextParams(const SCParams& params) {
+    std::lock_guard<std::mutex> lock(relo_mutex_);
+    scan_context_ = ScanContext(params);
+}
+
 void RelocalizationCore::setMap(const std::vector<std::shared_ptr<KeyFrame>>& keyframes) {
     std::lock_guard<std::mutex> lock(relo_mutex_);
     
@@ -353,6 +358,7 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
         Candidate c;
         c.idx = idx;
         c.sc_dist = sc_dist;
+        c.match_dist = sc_dist;
         c.shift = shift;
         c.init_pose = projectTo4DoF(kf->pose * Eigen::Isometry3d(Rz)); // map_T_base 初值（平移用 keyframe 平移）
         cands[i] = c;
@@ -374,6 +380,50 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
     std::sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b){
         return a.sc_dist < b.sc_dist;
     });
+
+    const int scTopK = std::max(1, std::min(config_.sc_top_k, static_cast<int>(cands.size())));
+    cands.resize(scTopK);
+
+    if (config_.use_cart_context) {
+        for (auto& c : cands) {
+            const auto& kf = map_keyframes_[c.idx];
+            if (!kf || !cloud_ds) {
+                continue;
+            }
+
+            const double yaw_diff = -static_cast<double>(c.shift) * 2.0 * M_PI / static_cast<double>(num_sector);
+            const auto query_cart = scan_context_.makeCartContext(*cloud_ds, yaw_diff);
+            c.cart_dist = scan_context_.distanceBtnCartContext(kf->cart_descriptor, query_cart);
+            if (std::isfinite(c.cart_dist)) {
+                c.match_dist = (1.0 - config_.cart_weight) * c.sc_dist + config_.cart_weight * c.cart_dist;
+            }
+        }
+
+        std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b){
+            return a.match_dist < b.match_dist;
+        });
+    }
+
+    std::vector<Candidate> diverse_cands;
+    diverse_cands.reserve(cands.size());
+    for (const auto& cand : cands) {
+        bool separated = true;
+        if (config_.min_candidate_separation > 0.0) {
+            for (const auto& kept : diverse_cands) {
+                const double dist = (map_keyframes_[cand.idx]->pose.translation() -
+                                     map_keyframes_[kept.idx]->pose.translation()).norm();
+                if (dist < config_.min_candidate_separation) {
+                    separated = false;
+                    break;
+                }
+            }
+        }
+
+        if (separated || diverse_cands.empty()) {
+            diverse_cands.push_back(cand);
+        }
+    }
+    cands = std::move(diverse_cands);
 
     // 3) 取 topM 做 ICP refine（只做少量，保证快）
     const int topM = std::min(config_.icp_top_k, static_cast<int>(cands.size()));
