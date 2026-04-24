@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <iostream>
 #include <numeric>
+#include <unordered_map>
 
 namespace scantext {
 
@@ -385,6 +386,8 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
     cands.resize(scTopK);
 
     if (config_.use_cart_context) {
+        std::unordered_map<int, ScanContext::CartDescriptor> query_cart_cache;
+        query_cart_cache.reserve(cands.size());
         for (auto& c : cands) {
             const auto& kf = map_keyframes_[c.idx];
             if (!kf || !cloud_ds) {
@@ -392,8 +395,11 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
             }
 
             const double yaw_diff = -static_cast<double>(c.shift) * 2.0 * M_PI / static_cast<double>(num_sector);
-            const auto query_cart = scan_context_.makeCartContext(*cloud_ds, yaw_diff);
-            c.cart_dist = scan_context_.distanceBtnCartContext(kf->cart_descriptor, query_cart);
+            auto it = query_cart_cache.find(c.shift);
+            if (it == query_cart_cache.end()) {
+                it = query_cart_cache.emplace(c.shift, scan_context_.makeCartContext(*cloud_ds, yaw_diff)).first;
+            }
+            c.cart_dist = scan_context_.distanceBtnCartContext(kf->cart_descriptor, it->second);
             if (std::isfinite(c.cart_dist)) {
                 c.match_dist = (1.0 - config_.cart_weight) * c.sc_dist + config_.cart_weight * c.cart_dist;
             }

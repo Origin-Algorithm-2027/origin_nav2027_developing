@@ -10,7 +10,7 @@ __pycache__/
 *.gv
 *.pdf
 *.pcd
-
+*.bin
 mat_pre.txt
 mat_out.txt
 imu.txt

@@ -1,11 +1,12 @@
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import MultiThreadedExecutor
 import py_trees_ros
 import py_trees
 from nav2_simple_commander.robot_navigator import BasicNavigator
 from rclpy.qos import QoSProfile
 from .tree_node import GetDataFromYaml,PubGoal,CheckNavState,Patrol,YawDec,PitchDec,UnpackReferee,OutpostAttackDec
-from referee_msg.msg import Referee
+from .topic_to_blackboard_node import TopicToBlackboardNode
 from std_msgs.msg import Bool, Int32, Float32
 from geometry_msgs.msg import Twist
 
@@ -27,25 +28,7 @@ def create_get_data(node,qos_profile,nav):
         node=node
     )
 
-    referee_list = py_trees.composites.Sequence(
-        name='referee_list',
-        memory=False
-    )
-    save_Referee = py_trees_ros.subscribers.ToBlackboard(
-        name="save_Referee",
-        topic_name="/Referee",
-        topic_type=Referee,
-        blackboard_variables="Referee",
-        initialise_variables=Referee(),
-        qos_profile=qos_profile
-    )
-    save_Referee.setup(node=node)
-
     unpack_referee = UnpackReferee(name='unpack_referee')
-
-    referee_list.add_children(
-        [save_Referee,unpack_referee]
-    )
 
     # save_auto_aim = py_trees_ros.subscribers.ToBlackboard(
     #     name="save_auto_aim",
@@ -58,7 +41,7 @@ def create_get_data(node,qos_profile,nav):
     # save_auto_aim.setup(node=node)
 
     get_data.add_children(
-        [get_data_from_yaml,referee_list,check_nav_state]
+        [get_data_from_yaml,unpack_referee,check_nav_state]
     )
 
     return get_data
@@ -330,11 +313,20 @@ def create_tree(node):
 
 def main(args = None):
     rclpy.init(args=args)
+    receiver_node = TopicToBlackboardNode(qos_profile=QoSProfile(depth=10))
     node = Node("tree_node")
     period_ms = 100
     root = create_tree(node)
     tree = py_trees_ros.trees.BehaviourTree(root)
     tree.setup(node=node)
     tree.tick_tock(period_ms=period_ms)
-    rclpy.spin(node)
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(receiver_node)
+    try:
+        executor.spin()
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        receiver_node.destroy_node()
     rclpy.shutdown()

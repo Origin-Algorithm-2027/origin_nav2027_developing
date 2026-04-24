@@ -497,8 +497,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.4995555877685547
-        Min Value: -0.35247236490249634
+        Max Value: 1.4975570440292358
+        Min Value: -0.3312126696109772
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -552,7 +552,7 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
-        {}
+        enemy: true
       Topic:
         Depth: 5
         Durability Policy: Volatile

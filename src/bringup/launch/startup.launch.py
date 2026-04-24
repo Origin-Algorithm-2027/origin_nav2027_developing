@@ -147,11 +147,11 @@ def generate_launch_description():
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
                 #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
-                #Sparameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '601-0409.yaml')}],
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0415.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0417.yaml')}],
+                #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '00.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
-                #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
                 name='map_server',),
             ComposableNode(
@@ -251,6 +251,7 @@ def generate_launch_description():
         launch_arguments={'our_color': self_color}.items()
     )
 
+
     region = Node(
         package="region_behavior",
         executable="region_behavior_node",
@@ -296,7 +297,8 @@ def generate_launch_description():
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
-            TimerAction(period=8.0, actions=[calculatepose]),      
+            TimerAction(period=8.0, actions=[calculatepose]),
+            # TimerAction(period=8.0, actions=[origin_behavior]),
         ]
     )
     

@@ -207,8 +207,8 @@ double ScanContext::distDirectSC(const SCDescriptor& sc1, const SCDescriptor& sc
     double sum_sector_similarity = 0.0;
     int num_eff_cols = 0;
     for (int c = 0; c < sc1.cols(); ++c) {
-        const Eigen::VectorXd col1 = sc1.col(c);
-        const Eigen::VectorXd col2 = sc2.col(c);
+        const auto col1 = sc1.col(c);
+        const auto col2 = sc2.col(c);
 
         const double n1 = col1.norm();
         const double n2 = col2.norm();
