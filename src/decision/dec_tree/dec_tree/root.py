@@ -129,7 +129,6 @@ def create_dec(node,nav,qos_profile):
 
         #     都需要进行的：判断当前在补给区，并且距离下一波发弹的时间小于10s,则等待12s
 
-
         #     '''
 
 

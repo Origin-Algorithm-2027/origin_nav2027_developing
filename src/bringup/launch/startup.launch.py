@@ -147,11 +147,11 @@ def generate_launch_description():
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
                 #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0417.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0417.yaml')}],
                 #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '00.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
                 name='map_server',),
             ComposableNode(
@@ -207,13 +207,13 @@ def generate_launch_description():
             'use_inf': True,
             'inf_epsilon': 1.0
         }],
-        remappings=[('cloud_in',  ['/segmentation/obstacle']),
+        remappings=[('cloud_in',  ['/nonground']),
                 ('scan',  ['/scan'])],
     )
 
-    dp_a = Node(
-        package="dip_angle",
-        executable="dip_angle",
+    plan_checker = Node(
+        package="local_plan_region_checker",
+        executable="local_plan_region_checker_node",
         namespace='',
         output="screen",
     )
@@ -238,6 +238,14 @@ def generate_launch_description():
         )
     )
 
+
+    state = Node(
+        package="Sentry_state",
+        executable="sentry_state",
+        namespace='',
+        output="both",
+    )
+
     modify=IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('modify_map_to_odom')+"/launch/modify.launch.py"
@@ -260,12 +268,7 @@ def generate_launch_description():
     )
 
 
-    base_kf = Node(
-        package="base_link_aft_kf",
-        executable="base_link_aft_kf",
-        namespace='',
-        output="screen",
-    )
+
     
     return LaunchDescription(
         [
@@ -280,19 +283,18 @@ def generate_launch_description():
             # pointlio,
             ada_lio,
             # fastlio ,
-            # base_kf,
             container,
             referee_fake,
             tf,
             start_nav2_rviz,
-            seg,
+            # seg,
             pw,
             load_map_server,
             p_to_l,
             fake_baselink,
             # cmd_vel_speed_test,
-            # dp_a, 
             region,
+            plan_checker,
             # TimerAction(period=4.0, actions=[icp]),
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),

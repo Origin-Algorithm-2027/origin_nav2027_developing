@@ -14,7 +14,7 @@ def generate_launch_description():
         package='pw_for_livox',
         executable='pw_for_livox_node',
         name='pw_for_livox_node',
-        output='screen',
+        output='log',
         parameters=[{'use_sim_time': use_sim_time,
                      'lidar_frame':'aft_mapped',
                      'odom_frame':'odom',
@@ -26,7 +26,7 @@ def generate_launch_description():
         package='patchworkpp',
         executable='demo',
         name='ground_segmentation',
-        output='screen',
+        output='log',
         parameters=[
             {'cloud_topic': '/lidar/accumulated_cloud'}, # Input pointcloud
             # {'cloud_topic': '/livox/scan'},
@@ -42,14 +42,14 @@ def generate_launch_description():
             {'max_r': 100.0},             # max_range of ground estimation area
             {'min_r': 0.1},              # min_range of ground estimation area
             {'uprightness_thr': 0.5},  # threshold of uprightness using in Ground Likelihood Estimation(GLE). Please refer paper for more information about GLE.
-            {'verbose': True},          # display verbose info
-            {'display_time': True},     # display running_time and pointcloud sizes
+            {'verbose': False},          # display verbose info
+            {'display_time': False},     # display running_time and pointcloud sizes
             {'use_sim_time: use_sim_time'}
         ]
     )
 
     return LaunchDescription([
-        DeclareLaunchArgument('use_sim_time', default_value='true',),
+        DeclareLaunchArgument('use_sim_time', default_value='false',),
         pw_livox_node,
         patchworkpp_node
     ])

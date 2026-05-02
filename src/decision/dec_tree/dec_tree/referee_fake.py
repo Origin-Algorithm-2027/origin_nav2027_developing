@@ -47,15 +47,18 @@ class Panel_Publisher(Node):
         msg.state_now = 0
         msg.stage_remain_time = 420
         msg.game_progress = 0
-        msg.ally_1_robot_hp = 600
-        msg.ally_2_robot_hp = 600
-        msg.ally_3_robot_hp = 600
-        msg.ally_4_robot_hp = 600
         msg.ally_outpost_hp = 1000
         msg.ally_base_hp = 5000
         msg.rfid_status = 0
-        msg.event_type = 0
-        msg.return_fortress = 0
+        msg.event_data = 0
+        msg.defend_fortress = 0
+        msg.outpost_alive = 1
+        msg.catch_hero = 0
+        msg.catch_engineer = 0
+        msg.rush_home = 0
+        msg.bumpy_exist_enemy = 0
+        msg.enemy_base_flower = 0
+        msg.could_fire = 0
 
     def request_state_change_callback(self, msg: Int8):
         requested_state = int(msg.data)

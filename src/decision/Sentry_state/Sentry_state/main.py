@@ -56,6 +56,7 @@ class RefereeMPCNode(Node):
         self.is_aim_locked: bool = False
         self.enemy_distance: float = 0.0
         self.target_distance: float = 0.0
+        self.force_posture: int = 0  # 从外部话题接收的强制姿态控制值
 
         # -----------------------------
         # posture state machine
@@ -109,6 +110,14 @@ class RefereeMPCNode(Node):
             Path,
             "/plan",
             self.plan_callback,
+            10,
+        )
+
+        # 订阅外部强制姿态控制话题
+        self.force_posture_subscription = self.create_subscription(
+            Int8,
+            "/force_posture",
+            self.force_posture_callback,
             10,
         )
 
@@ -331,6 +340,14 @@ class RefereeMPCNode(Node):
             return 0.0
 
         return max(0.0, self.target_distance)
+
+    def force_posture_callback(self, msg: Int8) -> None:
+        if msg.data ==1:
+            self.force_posture = 3
+        else:
+            self.force_posture = 0
+            
+
     def referee_callback(self, msg: Referee) -> None:
         remain_hp = msg.remain_hp
         max_hp = msg.max_hp
@@ -341,7 +358,7 @@ class RefereeMPCNode(Node):
         stage_remain_time = msg.stage_remain_time
 
         enemy_visible = msg.health_state
-
+        
         # 服务器反馈的当前姿态
         feedback_posture = int(msg.state_now)
 
@@ -363,10 +380,12 @@ class RefereeMPCNode(Node):
             enemy_distance=max(0.0, self.enemy_distance),
             is_aim_locked=bool(self.is_aim_locked),
             target_distance=self.get_effective_target_distance(),
-            force_posture=0,
+            force_posture=self.force_posture,  # 使用从外部话题接收的动态值
             remaining_time=max(0.0, float(stage_remain_time)),
             energy_feedback=int(remain_energy) & 0xFF,
         )
+        
+        self.get_logger().info(f"remain_energy={obs.energy_feedback}")
 
         action, cost = self.mpc.solve(state, obs)
         action = int(action)

@@ -102,7 +102,6 @@ class RNode(Node):
         #     raise ValueError("CRC check failed")
         # 解析命令字
         cmd_id = message[2]
-        # print(message)
         if cmd_id == '18':
             # (起始位，终止位的后一位,ROS2_MSG中名称，中文名称)    
             fields = [
@@ -117,15 +116,18 @@ class RNode(Node):
                 (17, 18, '<B', 'state_now', '当前姿态'),
                 (18, 20, '<H', 'stage_remain_time', '比赛阶段剩余时间'),
                 (20, 21, '<B', 'game_progress', '比赛阶段'),
-                (21, 23, '<H', 'ally_1_robot_hp', '红4血量'),
-                (23, 25, '<H', 'ally_2_robot_hp', '红7血量'),
-                (25, 27, '<H', 'ally_3_robot_hp', '红7血量'),
-                (27, 29, '<H', 'ally_4_robot_hp', '红前哨血量'),
-                (29, 31, '<H', 'ally_outpost_hp', '红基地血量'),
-                (31, 33, '<H', 'ally_base_hp', '蓝1血量'),
-                (33, 37, '<I', 'rfid_status', 'rfid'),
-                (37, 41, '<I', 'event_type', '增益点占领状态'),
-                (41, 42, '<B', 'return_fortress', '是否回到堡垒'),
+                (21, 23, '<H', 'ally_outpost_hp', '前哨站血量'),
+                (23, 25, '<H', 'ally_base_hp', '基地血量'),
+                (25, 29, '<I', 'rfid_status', 'rifd'),
+                (29, 33, '<I', 'event_data', '事件'),
+                (33, 34, '<B', 'defend_fortress', '守堡垒'),
+                (34, 35, '<B', 'outpost_alive', '前哨活'),
+                (35, 36, '<B', 'catch_hero', '抓英雄'),
+                (36, 37, '<B', 'catch_engineer', '抓工程'),
+                (37, 38, '<B', 'rush_home', '冲家'),
+                (38, 39, '<B', 'bumpy_exist_enemy', '路段有人'),
+                (39, 40, '<B', 'enemy_base_flower', '对方基地开花'),
+                (40, 41, '<B', 'could_fire', '发射机构'),                
                 ]    
             referee_data = Referee()
             referee_data = self.pack_ros_message(fields, message, referee_data)

@@ -69,6 +69,8 @@ bt_navigator:
     # Built-in plugins are added automatically
     plugin_lib_names: 
       - nav2_escape_action_bt_node
+      - force_recovery_condition_bt_node      #
+      - nav2_bumpy_escape_action_bt_node      #
 
     error_code_names:
       - compute_path_error_code
@@ -204,13 +206,15 @@ recoveries_server:
     costmap_topic: local_costmap/costmap_raw
     footprint_topic: local_costmap/published_footprint
     cycle_frequency: 10.0
-    recovery_plugins: ["escape","backup"]
+    recovery_plugins: ["bumpyescape","escape","backup"]
     # spin:
     #   plugin: "nav2_recoveries/Spin"
     backup:
       plugin: "nav2_recoveries/BackUp"
     escape:
       plugin: "nav2_recoveries/Escape"
+    bumpyescape:
+      plugin: "nav2_recoveries/BumpyEscape"
     # wait:
     #   plugin: "nav2_recoveries/Wait"
     global_frame: odom
@@ -515,13 +519,15 @@ behavior_server:
     costmap_topic: local_costmap/costmap_raw
     footprint_topic: local_costmap/published_footprint
     cycle_frequency: 10.0
-    behavior_plugins: ["spin", "backup", "drive_on_heading", "assisted_teleop", "wait" , "escape"]
+    behavior_plugins: ["spin", "backup", "drive_on_heading", "assisted_teleop", "wait" , "escape","bumpy_escape"]
     spin:
       plugin: "nav2_behaviors::Spin"
     backup:
       plugin: "nav2_behaviors::BackUp"
     escape:
       plugin: "nav2_behaviors/Escape"
+    bumpy_escape:
+      plugin: "nav2_behaviors::BumpyEscape"
     drive_on_heading:
       plugin: "nav2_behaviors::DriveOnHeading"
     wait:
@@ -567,4 +573,3 @@ velocity_smoother:
     max_decel: [-100.0, -100.0, -100.0]
     odom_topic: "/odom"
     odom_duration: 0.1
-

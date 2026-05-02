@@ -1,0 +1,10 @@
+<class_libraries>
+  <library path="nav2_bumpy_escape_behavior">
+    <class type="nav2_behaviors::BumpyEscape" base_class_type="nav2_core::Behavior">
+      <description>
+        A bumpy escape behavior plugin that adds oscillating movement patterns to help 
+        robots escape from stuck situations with more dynamic motion.
+      </description>
+    </class>
+  </library>
+</class_libraries>

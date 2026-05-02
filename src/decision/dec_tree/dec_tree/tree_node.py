@@ -101,7 +101,7 @@ class UnpackReferee(py_trees.behaviour.Behaviour):
         self.blackboard.register_key('mid_occupy',py_trees.common.Access.WRITE)
     
     def update(self):
-        self.blackboard.mid_occupy = (self.blackboard.Referee.event_type>>23)&3
+        self.blackboard.mid_occupy = (self.blackboard.Referee.event_data>>23)&3
         print("mid_occupy: %d"%self.blackboard.mid_occupy)
         return Status.SUCCESS
     

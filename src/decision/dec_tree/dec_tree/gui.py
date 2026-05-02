@@ -3,14 +3,11 @@ import sys
 import time
 import rclpy
 
-from python_qt_binding.QtCore import QTimer, Qt
-from python_qt_binding.QtGui import QIntValidator
 from python_qt_binding.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QFormLayout,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -18,7 +15,6 @@ from python_qt_binding.QtWidgets import (
     QMainWindow,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -58,7 +54,7 @@ STATE_NOW_ITEMS = [
     ("RETREAT", 5),
 ]
 
-RETURN_FORTRESS_ITEMS = [
+FLAG_ITEMS = [
     ("False / 0", 0),
     ("True / 1", 1),
 ]
@@ -133,7 +129,7 @@ class ControlPanelGui(QMainWindow):
         # 3) 友方血量
         scroll_layout.addWidget(
             self._make_group_box(
-                "友方单位血量",
+                "友方建筑血量",
                 self._build_ally_group()
             )
         )
@@ -251,18 +247,6 @@ class ControlPanelGui(QMainWindow):
         layout = QFormLayout(w)
         layout.setLabelAlignment(Qt.AlignRight)
 
-        self.fields["ally_1_robot_hp"] = self._add_uint_line_edit(
-            layout, "ally_1_robot_hp", UINT16_MAX
-        )
-        self.fields["ally_2_robot_hp"] = self._add_uint_line_edit(
-            layout, "ally_2_robot_hp", UINT16_MAX
-        )
-        self.fields["ally_3_robot_hp"] = self._add_uint_line_edit(
-            layout, "ally_3_robot_hp", UINT16_MAX
-        )
-        self.fields["ally_4_robot_hp"] = self._add_uint_line_edit(
-            layout, "ally_4_robot_hp", UINT16_MAX
-        )
         self.fields["ally_outpost_hp"] = self._add_uint_line_edit(
             layout, "ally_outpost_hp", UINT16_MAX
         )
@@ -280,11 +264,32 @@ class ControlPanelGui(QMainWindow):
         self.fields["rfid_status"] = self._add_uint_line_edit(
             layout, "rfid_status", UINT32_MAX
         )
-        self.fields["event_type"] = self._add_uint_line_edit(
-            layout, "event_type", UINT32_MAX
+        self.fields["event_data"] = self._add_uint_line_edit(
+            layout, "event_data", UINT32_MAX
         )
-        self.combo_fields["return_fortress"] = self._add_combo(
-            layout, "return_fortress", RETURN_FORTRESS_ITEMS
+        self.combo_fields["defend_fortress"] = self._add_combo(
+            layout, "defend_fortress", FLAG_ITEMS
+        )
+        self.combo_fields["outpost_alive"] = self._add_combo(
+            layout, "outpost_alive", FLAG_ITEMS
+        )
+        self.combo_fields["catch_hero"] = self._add_combo(
+            layout, "catch_hero", FLAG_ITEMS
+        )
+        self.combo_fields["catch_engineer"] = self._add_combo(
+            layout, "catch_engineer", FLAG_ITEMS
+        )
+        self.combo_fields["rush_home"] = self._add_combo(
+            layout, "rush_home", FLAG_ITEMS
+        )
+        self.combo_fields["bumpy_exist_enemy"] = self._add_combo(
+            layout, "bumpy_exist_enemy", FLAG_ITEMS
+        )
+        self.combo_fields["enemy_base_flower"] = self._add_combo(
+            layout, "enemy_base_flower", FLAG_ITEMS
+        )
+        self.combo_fields["could_fire"] = self._add_combo(
+            layout, "could_fire", FLAG_ITEMS
         )
 
         return w
@@ -326,14 +331,10 @@ class ControlPanelGui(QMainWindow):
             "shooter_heat_limit": 200,
             "shooter_heat_now": 0,
             "remain_energy": 100,
-            "ally_1_robot_hp": 600,
-            "ally_2_robot_hp": 600,
-            "ally_3_robot_hp": 600,
-            "ally_4_robot_hp": 600,
             "ally_outpost_hp": 1000,
             "ally_base_hp": 5000,
             "rfid_status": 0,
-            "event_type": 0,
+            "event_data": 0,
         }
 
         for k, v in defaults.items():
@@ -343,7 +344,14 @@ class ControlPanelGui(QMainWindow):
         self._set_combo_value("game_progress", 0)
         self._set_combo_value("health_state", 0)
         self._set_combo_value("state_now", 0)
-        self._set_combo_value("return_fortress", 0)
+        self._set_combo_value("defend_fortress", 0)
+        self._set_combo_value("outpost_alive", 1)
+        self._set_combo_value("catch_hero", 0)
+        self._set_combo_value("catch_engineer", 0)
+        self._set_combo_value("rush_home", 0)
+        self._set_combo_value("bumpy_exist_enemy", 0)
+        self._set_combo_value("enemy_base_flower", 0)
+        self._set_combo_value("could_fire", 0)
 
         self.status_label.setText("状态：已恢复默认值")
 
@@ -395,7 +403,14 @@ class ControlPanelGui(QMainWindow):
             "health_state": UINT8_MAX,
             "state_now": UINT8_MAX,
             "game_progress": UINT8_MAX,
-            "return_fortress": UINT8_MAX,
+            "defend_fortress": UINT8_MAX,
+            "outpost_alive": UINT8_MAX,
+            "catch_hero": UINT8_MAX,
+            "catch_engineer": UINT8_MAX,
+            "rush_home": UINT8_MAX,
+            "bumpy_exist_enemy": UINT8_MAX,
+            "enemy_base_flower": UINT8_MAX,
+            "could_fire": UINT8_MAX,
 
             "remain_hp": UINT16_MAX,
             "max_hp": UINT16_MAX,
@@ -404,15 +419,11 @@ class ControlPanelGui(QMainWindow):
             "shooter_heat_limit": UINT16_MAX,
             "shooter_heat_now": UINT16_MAX,
             "stage_remain_time": UINT16_MAX,
-            "ally_1_robot_hp": UINT16_MAX,
-            "ally_2_robot_hp": UINT16_MAX,
-            "ally_3_robot_hp": UINT16_MAX,
-            "ally_4_robot_hp": UINT16_MAX,
             "ally_outpost_hp": UINT16_MAX,
             "ally_base_hp": UINT16_MAX,
 
             "rfid_status": UINT32_MAX,
-            "event_type": UINT32_MAX,
+            "event_data": UINT32_MAX,
         }
 
         max_value = field_max.get(field_name, UINT32_MAX)
@@ -447,15 +458,18 @@ class ControlPanelGui(QMainWindow):
             msg.health_state = self._get_combo_value("health_state")
             # msg.state_now = self._get_combo_value("state_now")
             msg.game_progress = self._get_combo_value("game_progress")
-            msg.ally_1_robot_hp = self._get_uint_value("ally_1_robot_hp")
-            msg.ally_2_robot_hp = self._get_uint_value("ally_2_robot_hp")
-            msg.ally_3_robot_hp = self._get_uint_value("ally_3_robot_hp")
-            msg.ally_4_robot_hp = self._get_uint_value("ally_4_robot_hp")
             msg.ally_outpost_hp = self._get_uint_value("ally_outpost_hp")
             msg.ally_base_hp = self._get_uint_value("ally_base_hp")
             msg.rfid_status = self._get_uint_value("rfid_status")
-            msg.event_type = self._get_uint_value("event_type")
-            msg.return_fortress = self._get_combo_value("return_fortress")
+            msg.event_data = self._get_uint_value("event_data")
+            msg.defend_fortress = self._get_combo_value("defend_fortress")
+            msg.outpost_alive = self._get_combo_value("outpost_alive")
+            msg.catch_hero = self._get_combo_value("catch_hero")
+            msg.catch_engineer = self._get_combo_value("catch_engineer")
+            msg.rush_home = self._get_combo_value("rush_home")
+            msg.bumpy_exist_enemy = self._get_combo_value("bumpy_exist_enemy")
+            msg.enemy_base_flower = self._get_combo_value("enemy_base_flower")
+            msg.could_fire = self._get_combo_value("could_fire")
 
             # 只有手动发布时才覆写倒计时
             if not silent:
@@ -483,14 +497,10 @@ class ControlPanelGui(QMainWindow):
                 "shooter_heat_now",
                 "remain_energy",
                 "stage_remain_time",
-                "ally_1_robot_hp",
-                "ally_2_robot_hp",
-                "ally_3_robot_hp",
-                "ally_4_robot_hp",
                 "ally_outpost_hp",
                 "ally_base_hp",
                 "rfid_status",
-                "event_type",
+                "event_data",
             ]
 
             for name in mapping_fields:
@@ -503,8 +513,22 @@ class ControlPanelGui(QMainWindow):
                 self._set_combo_value("health_state", msg.health_state)
             if hasattr(msg, "state_now"):
                 self._set_combo_value("state_now", msg.state_now)
-            if hasattr(msg, "return_fortress"):
-                self._set_combo_value("return_fortress", msg.return_fortress)
+            if hasattr(msg, "defend_fortress"):
+                self._set_combo_value("defend_fortress", msg.defend_fortress)
+            if hasattr(msg, "outpost_alive"):
+                self._set_combo_value("outpost_alive", msg.outpost_alive)
+            if hasattr(msg, "catch_hero"):
+                self._set_combo_value("catch_hero", msg.catch_hero)
+            if hasattr(msg, "catch_engineer"):
+                self._set_combo_value("catch_engineer", msg.catch_engineer)
+            if hasattr(msg, "rush_home"):
+                self._set_combo_value("rush_home", msg.rush_home)
+            if hasattr(msg, "bumpy_exist_enemy"):
+                self._set_combo_value("bumpy_exist_enemy", msg.bumpy_exist_enemy)
+            if hasattr(msg, "enemy_base_flower"):
+                self._set_combo_value("enemy_base_flower", msg.enemy_base_flower)
+            if hasattr(msg, "could_fire"):
+                self._set_combo_value("could_fire", msg.could_fire)
 
             self.status_label.setText("状态：已从当前消息回填")
             self._refresh_live_label()

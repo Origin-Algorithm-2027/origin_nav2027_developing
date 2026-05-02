@@ -17,8 +17,9 @@ imu.txt
 dbg.txt
 pos_log.txt
 
+pose.txt
+poses.txt
 
-*.txt
 *.png
 *cam
 

@@ -1,3 +1,4 @@
 int32 chassis_mode
 int32 pass_special_region
 float32 pass_region_angle
+float32 region_angle_in_map_frame
