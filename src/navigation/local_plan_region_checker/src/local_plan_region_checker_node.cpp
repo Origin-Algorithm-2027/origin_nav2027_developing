@@ -189,13 +189,15 @@ private:
                      for (size_t k = 0; k < response->region_ids.size(); ++k)
                      {
 
-                         if (response->region_ids[k] != -1)
+                         if (response->region_ids[k] == 1)
                          {
-                             RCLCPP_INFO(this->get_logger(), "Approaching Region ID: %d", response->region_ids[k]);
+                            RCLCPP_INFO(this->get_logger(), "Approaching Region ID: %d", response->region_ids[k]);
+                            robot_in_bumpy_region = true;
+
                          }
                      }
 
-                     force_posture_msg.data = robot_in_bumpy_region ? 1 : 0;
+                     force_posture_msg.data = robot_in_bumpy_region ? 3 : 0;
                      pub_force_posture_->publish(force_posture_msg);
                      success = true;
                      return;

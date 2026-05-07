@@ -143,6 +143,7 @@ namespace nav2_behavior_tree
   {
 
     callback_group_executor_.spin_some();
+    callback_group_executor_.spin_some();
     nav_msgs::msg::OccupancyGrid::SharedPtr costmap;
     {
       std::lock_guard<std::mutex> lock(costmap_mutex_);

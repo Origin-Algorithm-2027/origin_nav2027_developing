@@ -47,7 +47,7 @@ std::optional<double> BumpyEscapeAction::calculate_escape_angle(
     tf2::fromMsg(transform.transform.rotation, q_robot_to_map);
     const double base_yaw = tf2::getYaw(q_robot_to_map);
     auto dir_yaw = in_region_angle.region_angle_in_map_frame;
-    auto angle = dir_yaw + base_yaw;
+    auto angle = dir_yaw - base_yaw;
 
 
     angle += M_PI;
@@ -59,12 +59,12 @@ std::optional<double> BumpyEscapeAction::calculate_escape_angle(
         angle += 2.0 * M_PI;
     }
     angle -= M_PI;
-    auto escape_angle = angle * 180.0 / M_PI;
+    auto escape_angle = angle ;
     RCLCPP_INFO(node_->get_logger(), "dir_yaw = %f ",dir_yaw );
     RCLCPP_INFO(node_->get_logger(), "base_yaw = %f ",base_yaw);
     RCLCPP_INFO(node_->get_logger(), "escape_angle = %f ",escape_angle);
     
-    return base_yaw;
+    return escape_angle;
 
   }
   catch (const tf2::TransformException &e)
@@ -138,6 +138,11 @@ void BumpyEscapeAction::on_tick()
   // 2. Set goal_.target, goal_.speed, goal_.time_allowance
   // 3. Call increment_recovery_count() if this is a recovery action
   callback_group_executor_.spin_some();
+
+  // 我也不知道为舍么要这样写，不这样写第一次就收不到消息，来自2026/5/3日
+
+  callback_group_executor_.spin_some();
+
   rm_interfaces::msg::GimbalRegionCmd::SharedPtr in_region_angle;
   {
     std::lock_guard<std::mutex> lock(region_mutex_);

@@ -1,10 +1,19 @@
 #include "tf_shift_panel.h"
+#include <ament_index_cpp/get_package_share_directory.hpp>
 #include <pluginlib/class_list_macros.hpp>
+#include <yaml-cpp/yaml.h>
+
+#include <QFormLayout>
+
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <iostream>
+#include <string>
 
 namespace tf_shift_panel
 {
 
-    // DirectionalControlWidget implementation
     DirectionalControlWidget::DirectionalControlWidget(QWidget *parent)
         : QWidget(parent)
     {
@@ -13,10 +22,6 @@ namespace tf_shift_panel
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
         XYR_memory_list.setKey(QString::fromStdString("direction"));
-        if (!XYR_memory_list.attach())
-        {
-            std::cerr << "Failed to create shared memory: " << XYR_memory_list.errorString().toStdString() << std::endl;
-        }
     }
 
     DirectionalControlWidget::~DirectionalControlWidget()
@@ -44,7 +49,18 @@ namespace tf_shift_panel
             keyReleaseEvent(keyEvent);
             return true;
         }
-        return QWidget::eventFilter(obj, event); 
+        return QWidget::eventFilter(obj, event);
+    }
+
+    void DirectionalControlWidget::forcePublishValues(double x, double y, double yaw)
+    {
+        if (writeDirection(x, y, yaw))
+        {
+            emit directionChanged();
+            setFocus();
+            std::cout << "Force published TF params: X=" << x
+                      << " Y=" << y << " Rotation=" << yaw << std::endl;
+        }
     }
 
     void DirectionalControlWidget::paintEvent(QPaintEvent *event)
@@ -59,16 +75,14 @@ namespace tf_shift_panel
                            radius * 2, radius * 2);
         double arcHeight = radius / 2.0;
 
-        // Draw base circle
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor("#EAEAEA"));
         painter.drawEllipse(drawRect_);
 
-        // Draw directional sectors
-        transShaped[0] = gradientArc(45.0, 90.0, arcHeight);  // Up
-        transShaped[1] = gradientArc(225.0, 90.0, arcHeight); // Down
-        transShaped[2] = gradientArc(135.0, 90.0, arcHeight); // Left
-        transShaped[3] = gradientArc(315.0, 90.0, arcHeight); // Right
+        transShaped[0] = gradientArc(45.0, 90.0, arcHeight);
+        transShaped[1] = gradientArc(225.0, 90.0, arcHeight);
+        transShaped[2] = gradientArc(135.0, 90.0, arcHeight);
+        transShaped[3] = gradientArc(315.0, 90.0, arcHeight);
 
         painter.setBrush(QColor("#D0D0D0"));
         for (auto &path : transShaped)
@@ -76,48 +90,41 @@ namespace tf_shift_panel
             painter.drawPath(path);
         }
 
-        // Prepare rotation buttons
         double centerRadius = radius / 2.0;
         centerRect_ = QRectF(centerPoint.x() - centerRadius,
                              centerPoint.y() - centerRadius,
                              centerRadius * 2, centerRadius * 2);
 
-        // Create semi-circle paths
-        ccwPath_ = createSemiCircle(false); // Right half (CCW)
-        cwPath_ = createSemiCircle(true);   // Left half (CW)
+        ccwPath_ = createSemiCircle(false);
+        cwPath_ = createSemiCircle(true);
 
-        // Draw rotation buttons
         painter.setBrush((pressedBtn_ == PressBtnType::CCW) ? QColor(0, 0, 0, 63) : QColor("#D0D0D0"));
         painter.drawPath(ccwPath_);
 
         painter.setBrush((pressedBtn_ == PressBtnType::CW) ? QColor(0, 0, 0, 63) : QColor("#D0D0D0"));
         painter.drawPath(cwPath_);
 
-        // Draw symbols
         painter.setPen(QPen(Qt::black, 2));
         QFont font = painter.font();
         font.setPixelSize(16);
         painter.setFont(font);
 
-        // Direction arrows
         painter.drawText(QRectF(drawRect_.x(), centerRect_.y(), radius / 2, radius),
-                         Qt::AlignCenter, "〈");
+                         Qt::AlignCenter, "<");
         painter.drawText(QRectF(centerRect_.x(), drawRect_.y(), radius, radius / 2),
-                         Qt::AlignCenter, "︿");
+                         Qt::AlignCenter, "^");
         painter.drawText(QRectF(centerRect_.topRight().x(), centerRect_.topRight().y(),
                                 radius / 2, radius),
-                         Qt::AlignCenter, "〉");
+                         Qt::AlignCenter, ">");
         painter.drawText(QRectF(centerRect_.bottomLeft().x(),
                                 centerRect_.bottomLeft().y(), radius, radius / 2),
-                         Qt::AlignCenter, "﹀");
+                         Qt::AlignCenter, "v");
 
-        // Rotation arrows
         font.setPixelSize(24);
         painter.setFont(font);
         painter.drawText(cwPath_.boundingRect(), Qt::AlignCenter, "↻");
         painter.drawText(ccwPath_.boundingRect(), Qt::AlignCenter, "↺");
 
-        // Highlight pressed area
         if (pressedBtn_ != PressBtnType::None &&
             (pressedBtn_ != PressBtnType::CCW && pressedBtn_ != PressBtnType::CW))
         {
@@ -136,7 +143,6 @@ namespace tf_shift_panel
         {
             QPoint point = event->pos();
 
-            // Check rotation buttons first
             if (isPointInPath(point, ccwPath_))
             {
                 pressedBtn_ = PressBtnType::CCW;
@@ -191,32 +197,32 @@ namespace tf_shift_panel
     {
         switch (event->key())
         {
-        case Qt::Key_W: // Up
+        case Qt::Key_W:
             pressedBtn_ = PressBtnType::Up;
             createTwist(0, 0.05);
             emit directionChanged();
             break;
-        case Qt::Key_S: // Down
+        case Qt::Key_S:
             pressedBtn_ = PressBtnType::Down;
             createTwist(0, -0.05);
             emit directionChanged();
             break;
-        case Qt::Key_A: // Left
+        case Qt::Key_A:
             pressedBtn_ = PressBtnType::Left;
             createTwist(1, 0.05);
             emit directionChanged();
             break;
-        case Qt::Key_D: // Right
+        case Qt::Key_D:
             pressedBtn_ = PressBtnType::Right;
             createTwist(1, -0.05);
             emit directionChanged();
             break;
-        case Qt::Key_Q: // Rotate CCW
+        case Qt::Key_Q:
             pressedBtn_ = PressBtnType::CCW;
             createTwist(2, 0.017);
             emit directionChanged();
             break;
-        case Qt::Key_E: // Rotate CW
+        case Qt::Key_E:
             pressedBtn_ = PressBtnType::CW;
             createTwist(2, -0.017);
             emit directionChanged();
@@ -226,7 +232,7 @@ namespace tf_shift_panel
             return;
         }
 
-        update(); // 刷新按钮高亮
+        update();
     }
 
     void DirectionalControlWidget::mouseReleaseEvent(QMouseEvent *event)
@@ -245,6 +251,7 @@ namespace tf_shift_panel
         pressedBtn_ = PressBtnType::None;
         update();
     }
+
     bool DirectionalControlWidget::isPointInCircle(const QPoint &point, const QRect &rect)
     {
         QPoint center = rect.center();
@@ -291,7 +298,7 @@ namespace tf_shift_panel
 
     void DirectionalControlWidget::createTwist(int switchXYR, double delta)
     {
-        if (XYR_memory_list.isAttached())
+        if (ensureSharedMemoryAttached())
         {
 
             XYR_memory_list.lock();
@@ -299,7 +306,6 @@ namespace tf_shift_panel
             double *data = static_cast<double *>(XYR_memory_list.data());
             if (data)
             {
-                // 读取数组元素
                 data[switchXYR] += delta;
             }
             XYR_memory_list.unlock();
@@ -310,15 +316,104 @@ namespace tf_shift_panel
         }
     }
 
-    // Rviz2Panel implementation
+    bool DirectionalControlWidget::ensureSharedMemoryAttached()
+    {
+        if (XYR_memory_list.isAttached())
+        {
+            return true;
+        }
+
+        if (XYR_memory_list.attach())
+        {
+            return true;
+        }
+
+        if (XYR_memory_list.create(sizeof(double) * QSharedMemoryLen))
+        {
+            XYR_memory_list.lock();
+            double *data = static_cast<double *>(XYR_memory_list.data());
+            if (data)
+            {
+                data[0] = directionArray[0];
+                data[1] = directionArray[1];
+                data[2] = directionArray[2];
+            }
+            XYR_memory_list.unlock();
+            return true;
+        }
+
+        if (XYR_memory_list.error() == QSharedMemory::AlreadyExists && XYR_memory_list.attach())
+        {
+            return true;
+        }
+
+        std::cerr << "Failed to attach/create shared memory: "
+                  << XYR_memory_list.errorString().toStdString() << std::endl;
+        return false;
+    }
+
+    bool DirectionalControlWidget::writeDirection(double x, double y, double yaw)
+    {
+        if (!ensureSharedMemoryAttached())
+        {
+            return false;
+        }
+
+        XYR_memory_list.lock();
+        double *data = static_cast<double *>(XYR_memory_list.data());
+        if (!data)
+        {
+            XYR_memory_list.unlock();
+            std::cerr << "Shared memory data is null" << std::endl;
+            return false;
+        }
+
+        data[0] = x;
+        data[1] = y;
+        data[2] = yaw;
+        directionArray[0] = x;
+        directionArray[1] = y;
+        directionArray[2] = yaw;
+        XYR_memory_list.unlock();
+        return true;
+    }
+
     Rviz2Panel::Rviz2Panel(QWidget *parent)
         : rviz_common::Panel(parent)
     {
         QVBoxLayout *layout = new QVBoxLayout(this);
         controlWidget_ = new DirectionalControlWidget();
+        xSpinBox_ = new QDoubleSpinBox();
+        ySpinBox_ = new QDoubleSpinBox();
+        rotationSpinBox_ = new QDoubleSpinBox();
+        forceYamlButton_ = new QPushButton("强制发布");
+        forceYamlButton_->setToolTip("将当前输入的 X/Y/Rotation 写入 map->odom 发布参数");
+
+        for (QDoubleSpinBox *spin_box : {xSpinBox_, ySpinBox_, rotationSpinBox_})
+        {
+            spin_box->setRange(-10000.0, 10000.0);
+            spin_box->setDecimals(6);
+            spin_box->setSingleStep(0.05);
+        }
+        rotationSpinBox_->setSingleStep(0.017);
+
+        QFormLayout *inputLayout = new QFormLayout();
+        inputLayout->addRow("X", xSpinBox_);
+        inputLayout->addRow("Y", ySpinBox_);
+        inputLayout->addRow("Rotation", rotationSpinBox_);
+
         layout->addWidget(controlWidget_);
+        layout->addLayout(inputLayout);
+        layout->addWidget(forceYamlButton_);
         controlWidget_->installEventFilter(controlWidget_);
-        controlWidget_->setFocus(); // 主动获取焦点
+        controlWidget_->setFocus();
+        loadYamlConfigToInputs();
+        connect(forceYamlButton_, &QPushButton::clicked, this, [this]() {
+            controlWidget_->forcePublishValues(
+                xSpinBox_->value(),
+                ySpinBox_->value(),
+                rotationSpinBox_->value());
+        });
     }
 
     Rviz2Panel::~Rviz2Panel()
@@ -327,7 +422,58 @@ namespace tf_shift_panel
 
     void Rviz2Panel::onInitialize()
     {
-        // Initialization handled in constructor
+    }
+
+    bool Rviz2Panel::loadYamlConfig(double &x, double &y, double &yaw) const
+    {
+        try
+        {
+            const std::string config_path =
+                ament_index_cpp::get_package_share_directory("modify_map_to_odom") +
+                "/config/config.yaml";
+            const YAML::Node root = YAML::LoadFile(config_path);
+            YAML::Node params;
+
+            if (root["/**"])
+            {
+                params = root["/**"]["ros__parameters"];
+            }
+            else
+            {
+                params = root["ros__parameters"];
+            }
+
+            if (!params || !params["X"] || !params["Y"] || !params["Rotation"])
+            {
+                std::cerr << "Missing X/Y/Rotation in " << config_path << std::endl;
+                return false;
+            }
+
+            x = params["X"].as<double>();
+            y = params["Y"].as<double>();
+            yaw = params["Rotation"].as<double>();
+            return true;
+        }
+        catch (const std::exception &ex)
+        {
+            std::cerr << "Failed to load YAML TF params: " << ex.what() << std::endl;
+            return false;
+        }
+    }
+
+    void Rviz2Panel::loadYamlConfigToInputs()
+    {
+        double x = 0.0;
+        double y = 0.0;
+        double yaw = 0.0;
+        if (!loadYamlConfig(x, y, yaw))
+        {
+            return;
+        }
+
+        xSpinBox_->setValue(x);
+        ySpinBox_->setValue(y);
+        rotationSpinBox_->setValue(yaw);
     }
 
 } // namespace tf_shift_panel

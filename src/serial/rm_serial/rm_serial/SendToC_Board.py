@@ -1,6 +1,7 @@
 import struct
 import serial
 import time
+import random
 import rclpy
 from rclpy.node import Node
 from rm_interfaces.msg import GimbalCmd
@@ -91,7 +92,7 @@ def build_all_message(data):
 class SNode(Node):
     def __init__(self):
         super().__init__("send_c_node")
-        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
+        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
         self.publisher_timer = self.create_timer(0.0067,self.send_all)
 
         #导航
@@ -116,13 +117,19 @@ class SNode(Node):
         #-----------------------模式相关数据---------------------------#
         self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段
+        self.middle_hit_home =  0         # 中央高地冲家的云台模式
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
         self.rmul_occupy_middle = 0        # 是否为第一次抢中
+
         #-----------------------自瞄相关数据---------------------------#
         self.small_yaw_aim = 0.0            # 自瞄大yaw角
         self.big_yaw_aim = 0.0              # 自瞄小yaw角
         self.pitch_aim = 0.0                # 自瞄pitch角
+        self.small_yaw_target_speed = 0.0     # 小yaw目标速度
+        self.small_yaw_target_accel = 0.0     # 小yaw目标加速度
+        self.pitch_target_speed = 0.0            # pitch目标速度
+        self.pitch_target_accel = 0.0            # pitch目标加速度
         self.msg_fire = 0                   # 自瞄是否开火
         #-----------------------导航相关数据---------------------------#
         self.vx = 0.0                       # 导航速度x
@@ -151,6 +158,7 @@ class SNode(Node):
     def chassis_mode_callback(self,msg:GimbalRegionCmd):
         self.chassis_mode = msg.chassis_mode
         self.pass_bumpy_mode = msg.pass_special_region
+        #self.middle_hit_home = msg.middle_hit_home
         self.yaw_angle_follow_head =msg.pass_region_angle
         if self.chassis_mode == 2 and self.pass_bumpy_mode == 0 : # 离开颠簸路段
             self.in_region = False
@@ -175,12 +183,20 @@ class SNode(Node):
         self.big_yaw_aim = msg.big_yaw
         self.small_yaw_aim = msg.small_yaw
         self.pitch_aim = msg.pitch
+        self.small_yaw_target_speed = msg.yaw_vel_deg
+        self.small_yaw_target_accel = msg.yaw_acc_deg
+        self.pitch_target_speed = msg.pitch_vel_deg
+        self.pitch_target_accel = msg.pitch_acc_deg
 
     def goal_callback(self,msg):
         self.reach_hero=msg.data
 
     def request_state_change(self,msg):
         self.request_state = msg.data
+
+    def random_middle_hit_home(self):
+        return random.randint(0, 2)
+
     '''
     pack format:
     Format  Python
@@ -196,10 +212,16 @@ class SNode(Node):
     s       char[]
     '''
     def send_all(self):
+        self.middle_hit_home = self.random_middle_hit_home()
+        #self.small_yaw_target_speed = random.uniform(0.0, 50.0)
+        #self.small_yaw_target_accel = random.uniform(0.0, 50.0)
+        #self.pitch_target_speed = random.uniform(0.0, 50.0)
+        #self.pitch_target_accel = random.uniform(0.0, 50.0)
         field_values = [
             
             (self.chassis_mode,'B'),
             (self.pass_bumpy_mode,'B'),
+            (self.middle_hit_home,'B'),
             (self.pitch, 'B'),
             (self.request_state,'B'),
             (self.rmul_occupy_middle,'B'),
@@ -209,6 +231,10 @@ class SNode(Node):
 
 
             (self.pitch_aim, 'f'),
+            (self.small_yaw_target_speed, 'f'),
+            (self.small_yaw_target_accel, 'f'),
+            (self.pitch_target_speed, 'f'),
+            (self.pitch_target_accel, 'f'),
             (self.msg_fire, '?'),
 
             (self.vx, 'f'),

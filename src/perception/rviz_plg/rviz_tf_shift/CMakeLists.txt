@@ -10,6 +10,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rviz_common REQUIRED)
 find_package(Qt5 COMPONENTS Widgets Quick Qml QuickWidgets REQUIRED)
 find_package(ament_index_cpp REQUIRED)
+find_package(yaml-cpp REQUIRED)
 
 
 # MOC 文件（用于 QObject 继承类）
@@ -39,6 +40,7 @@ target_link_libraries(${PROJECT_NAME}
   Qt5::Quick
   Qt5::Qml
   Qt5::QuickWidgets
+  yaml-cpp
 )
 
 ament_target_dependencies(${PROJECT_NAME}

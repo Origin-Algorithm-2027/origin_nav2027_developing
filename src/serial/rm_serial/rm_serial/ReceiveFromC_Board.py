@@ -11,7 +11,15 @@ import rclpy
 import serial
 
 
-
+ENERGY_THRESHOLDS = [
+    (0, 125),  # bit0: 剩余能量 > 125%
+    (1, 100),  # bit1: 剩余能量 > 100%
+    (2, 50),   # bit2: 剩余能量 > 50%
+    (3, 30),   # bit3: 剩余能量 > 30%
+    (4, 15),   # bit4: 剩余能量 > 15%
+    (5, 5),    # bit5: 剩余能量 > 5%
+    (6, 1),    # bit6: 剩余能量 > 1%
+]
 
 # 连接串口
 ser=0
@@ -72,22 +80,30 @@ class RNode(Node):
                     print("Error:",str(e))
 
 
-    def pack_ros_message(self,fields, message, ros2_msg):
+    def pack_ros_message(self, fields, message, ros2_msg):
         """
-        通用解析函数，将 message 按 fields 解析并赋值到 ros2_msg 对象
-        :param fields: [(start, end, fmt, attr_name, comment), ...]
-        :param message: 原始 message 列表，每个元素为十六进制字符串
-        :param ros2_msg: ROS2 消息对象实例
-        :return: 已填充的 ros2_msg
+        通用解析函数，将 message 按 fields 解析并赋值到 ros2_msg 对象。
+        fields 支持两种格式：
+        普通字段：
+            (start, end, fmt, attr, comment)
+        需要二次解包的字段：
+            (start, end, fmt, attr, comment, decoder)
+        decoder:
+            一个函数，输入 struct.unpack 后得到的原始值，输出最终写入 ROS2 msg 的值。
         """
-        for start, end, fmt, attr, _ in fields:
-            # 如果是单字节，message[start:end] 可能只取一个元素
+        for field in fields:
+            start, end, fmt, attr, comment = field[:5]
+            decoder = None
+            if len(field) >= 6:
+                decoder = field[5]
             hex_str = ''.join(message[start:end])
-            # print(hex_str,_)
-            value = struct.unpack(fmt, bytes.fromhex(hex_str))[0]
+            raw_value = struct.unpack(fmt, bytes.fromhex(hex_str))[0]
+            if decoder is not None:
+                value = decoder(raw_value)
+            else:
+                value = raw_value
             setattr(ros2_msg, attr, value)
         return ros2_msg
-
     def parse_message(self,message):
         # 检查帧头4
         if message[0] != 'aa':
@@ -111,7 +127,7 @@ class RNode(Node):
                 (9, 11, '<H', 'bullet_cooling_speed', '热量冷却速率'),
                 (11, 13, '<H', 'shooter_heat_limit', '枪口热量上限'),
                 (13, 15, '<H', 'shooter_heat_now', '当前枪口热量'),
-                (15, 16, '<B', 'remain_energy', '剩余底盘能量'),
+                (15, 16, '<B', 'remain_energy', '剩余底盘能量百分比', self.decode_energy_percent),
                 (16, 17, '<B', 'health_state', '健康状态'),
                 (17, 18, '<B', 'state_now', '当前姿态'),
                 (18, 20, '<H', 'stage_remain_time', '比赛阶段剩余时间'),
@@ -168,6 +184,20 @@ class RNode(Node):
             # print(gimbal_msg)
             if gimbal_msg != None:
                 self.publish_gimbal.publish(gimbal_msg)
+        
+        
+    def decode_energy_percent(self,raw_value: int) -> int:
+        """
+        将裁判系统反馈的底盘剩余能量 bit mask 解包为 int 百分比。
+        """
+        mask = int(raw_value) & 0x7F  # 只取 bit0 ~ bit6
+        print(bin(mask))
+        energy_percent = 0
+        for bit, percent in ENERGY_THRESHOLDS:
+            if mask & (1 << bit):
+                energy_percent = max(energy_percent, percent)
+
+        return int(energy_percent)
 
 def main(args=None):
     rclpy.init(args=args)

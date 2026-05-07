@@ -5,6 +5,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QMouseEvent>
+#include <QDoubleSpinBox>
+#include <QPushButton>
 #include <QVBoxLayout>
 #include <rviz_common/panel.hpp>
 #include <geometry_msgs/msg/twist.hpp>
@@ -19,6 +21,10 @@ namespace tf_shift_panel
     public:
         explicit DirectionalControlWidget(QWidget *parent = nullptr);
         virtual ~DirectionalControlWidget();
+
+    public slots:
+        void forcePublishValues(double x, double y, double yaw);
+
     signals:
         void directionChanged();
 
@@ -53,6 +59,8 @@ namespace tf_shift_panel
         double directionArray[3] = {0.88, -0.816, 0.0}; // x y rot
         int QSharedMemoryLen = 3;
         QSharedMemory XYR_memory_list;
+        bool ensureSharedMemoryAttached();
+        bool writeDirection(double x, double y, double yaw);
         void createTwist(int switchXYR, double delta);
 
         bool isPointInCircle(const QPoint &point, const QRect &rect);
@@ -71,7 +79,14 @@ namespace tf_shift_panel
 
     private:
         DirectionalControlWidget *controlWidget_;
+        QDoubleSpinBox *xSpinBox_;
+        QDoubleSpinBox *ySpinBox_;
+        QDoubleSpinBox *rotationSpinBox_;
+        QPushButton *forceYamlButton_;
         rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmdVelPub_;
+
+        bool loadYamlConfig(double &x, double &y, double &yaw) const;
+        void loadYamlConfigToInputs();
     };
 
 } // namespace tf_shift_panel

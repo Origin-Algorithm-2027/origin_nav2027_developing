@@ -8,9 +8,9 @@ POSTURE_DEFENSE = 2
 POSTURE_MOVE = 3
 
 # Rule Constraints
-MAX_HP = 600.0          
-MAX_HEAT = 200.0        
-BASE_COOLING = 20.0     
+MAX_HP = 400.0          
+MAX_HEAT = 260.0        
+BASE_COOLING = 30.0     
 SWITCH_CD_LIMIT = 5.0   
 DEGRADE_TIME_LIMIT = 180.0 
 MATCH_DURATION = 420.0
@@ -58,7 +58,7 @@ class SentryObservation:
     # 距离越远 -> 机动需求越高
     target_distance: float  
     
-    # 强制姿态控制: 0=Auto, 1=Attack, 2=Defense, 3=Move
+    # 强制姿heat_de态控制: 0=Auto, 1=Attack, 2=Defense, 3=Move
     # 用于特殊路段强制切换
     force_posture: int = 0
 
@@ -66,7 +66,7 @@ class SentryObservation:
     remaining_time: float = MATCH_DURATION
 
     # 剩余能量反馈 (bitmask 或 0x80)
-    energy_feedback: int = 0x80
+    energy_feedback: float = 100.0
 
 @dataclass
 class PredictionInput:
@@ -121,30 +121,15 @@ class MPCConfig:
         self.mobility_eco_mult = mobility_eco_mult
 
 
-def decode_energy_feedback(value: int, default_ratio: float = 1.0) -> float:
-    if int(value) == 0x80:
-        return float(default_ratio)
-    ratio = 0.0
-    mask = int(value) & 0xFF
-    for bit, threshold in ENERGY_THRESHOLDS:
-        if mask & (1 << bit):
-            ratio = max(ratio, threshold)
-    return float(min(max(ratio, 0.0), 1.25))
-
-
-def encode_energy_feedback(energy_ratio: float) -> int:
-    ratio = max(0.0, float(energy_ratio))
-    if ratio >= 0.5:
-        return 0x80
-    bits = 0
-    for bit, threshold in ENERGY_THRESHOLDS:
-        if threshold < 0.5 and ratio >= threshold:
-            bits |= 1 << bit
-    return bits
 
 class SentryMPC:
     def __init__(self, config =  MPCConfig()):
         self.config = config
+        self.last_action_costs = {
+            POSTURE_ATTACK: 0.0,
+            POSTURE_DEFENSE: 0.0,
+            POSTURE_MOVE: 0.0,
+        }
         
     def predict_horizon_from_obs(self, obs: SentryObservation) -> List[PredictionInput]:
         """
@@ -154,12 +139,14 @@ class SentryMPC:
         # 1. 估算当前威胁度 (DPS)
         current_dps = 0.0
         if obs.enemy_visible:
-            if obs.enemy_distance < 3.0: # 近战
-                current_dps = 100.0
+            if obs.enemy_distance ==0.0:
+                current_dps = 4.0
+            elif obs.enemy_distance < 3.0 : # 近战
+                current_dps = 40.0
             elif obs.enemy_distance < 8.0: # 中距离
-                current_dps = 30.0
+                current_dps = 12.0
             else: # 远距离
-                current_dps = 10.0
+                current_dps = 4.0
         
         # 2. 估算开火需求 (Heat/s)
         current_heat_demand = 0.0
@@ -214,7 +201,7 @@ class SentryMPC:
                 0.0,
                 1.0,
             )
-        energy_ratio = decode_energy_feedback(energy_feedback, default_ratio=1.0)
+        energy_ratio = energy_feedback
         if energy_ratio >= time_ratio:
             return self.config.mobility_berserk_mult
         return self.config.mobility_eco_mult
@@ -257,11 +244,9 @@ class SentryMPC:
     def get_step_cost(self, state: SentryState, next_state: SentryState, 
                       disturbance: PredictionInput, actual_fire: float):
         cost = 0.0
-        
         hp_loss = state.hp - next_state.hp
         hp_factor = 1.0 + (self.config.max_hp / (state.hp + 1.0))
         cost += hp_loss * self.config.w_survival * hp_factor
-        
         desired_fire = disturbance.heat_demand * self.config.dt
         missed_fire = desired_fire - actual_fire
         if missed_fire > 0.1:
@@ -292,7 +277,6 @@ class SentryMPC:
                 return current_state.posture, 0.0
 
         # 1. 内部预测
-        print(current_obs)
         predictions = self.predict_horizon_from_obs(current_obs)
         # 2. 候选动作
         if current_state.switch_cd <= 0:
@@ -304,10 +288,14 @@ class SentryMPC:
         action_costs = {}
         best_cost = float("inf")
         best_action = current_state.posture
+        print("==========================================================")
 
         for action in candidates:
             temp_state = current_state.copy()
             total_cost = 0.0
+            first_step_posture = temp_state.posture
+            mobility_penalty_total = 0.0
+            mobility_penalty_steps = 0
 
             if action != current_state.posture:
                 total_cost += self.config.w_switch
@@ -316,6 +304,17 @@ class SentryMPC:
                 dist = predictions[t]
                 step_action = action if t == 0 else temp_state.posture
                 next_state, actual_fire = self.step(temp_state, step_action, dist)
+                if t == 0:
+                    first_step_posture = next_state.posture
+
+                if dist.mobility_demand > 0.05 and next_state.posture != POSTURE_MOVE:
+                    mobility_penalty_total += (
+                        dist.mobility_demand
+                        * self.config.w_mobility_risk
+                        * dist.mobility_bias
+                    )
+                    mobility_penalty_steps += 1
+
                 total_cost += self.get_step_cost(temp_state, next_state, dist, actual_fire)
                 temp_state = next_state
                 if temp_state.hp <= 0:
@@ -325,13 +324,15 @@ class SentryMPC:
 
             action_costs[action] = total_cost
             print(f"Action {action}: Total Cost = {total_cost:.2f}")
-
+            print(f"Action {action}: mobility_demand = {predictions[0].mobility_demand:.3f}")
             if total_cost < best_cost:
                 best_cost = total_cost
                 best_action = action
-
+            print(f"BestAction {best_action}: Best Cost = {best_cost:.2f}")
         # 4. 百分比差距不大时，默认优先选择 POSTURE_MOVE
-        prefer_action = POSTURE_MOVE
+        print("==========================================================")
+
+        prefer_action = POSTURE_DEFENSE
         prefer_threshold = 0.02   # 2%，你可以改成 0.03 / 0.05
 
         if prefer_action in action_costs:
@@ -339,11 +340,19 @@ class SentryMPC:
 
             if best_cost > 1e-6:
                 relative_gap = (prefer_cost - best_cost) / best_cost
-            else:
+            elif abs(prefer_cost-best_cost)< self.config.w_switch+1.0:
                 relative_gap = 0.0
+            else:
+                relative_gap = 100.0
 
             if relative_gap <= prefer_threshold:
                 best_action = prefer_action
                 best_cost = prefer_cost
+
+        self.last_action_costs = {
+            POSTURE_ATTACK: float(action_costs.get(POSTURE_ATTACK, 0.0)),
+            POSTURE_DEFENSE: float(action_costs.get(POSTURE_DEFENSE, 0.0)),
+            POSTURE_MOVE: float(action_costs.get(POSTURE_MOVE, 0.0)),
+        }
 
         return best_action, best_cost

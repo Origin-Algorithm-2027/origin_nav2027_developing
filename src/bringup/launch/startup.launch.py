@@ -78,18 +78,6 @@ def generate_launch_description():
     )
 
 
-    point_lio_rviz = Node(
-        package="rviz2",
-        executable="rviz2",
-        namespace='',
-        arguments=["-d", os.path.join(bringup_dir, 'rviz', 'loam_livox.rviz')],
-        output="screen",
-        remappings=[
-            ("/tf", "tf"),
-            ("/tf_static", "tf_static"),
-        ],
-    )
-
     start_nav2_rviz = Node(
         package="rviz2",
         executable="rviz2",
@@ -119,26 +107,6 @@ def generate_launch_description():
     )
     
 
-    dec_radical = Node(
-            package="dec_tree",
-            executable="root_radical",
-            namespace='',
-            output="both",
-            parameters=[{'self_color': self_color}]
-        )
-    
-    dec_simple = Node(
-            package="dec_tree",
-            executable="root_simple",
-            namespace='',
-            output="both",
-            parameters=[{'self_color': self_color}]
-        )
-    seg = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('linefit_ground_segmentation_ros')+"/launch/segmentation.launch.py"
-        )
-    )
 
     load_map_server = LoadComposableNodes(
         target_container='container',
@@ -147,8 +115,8 @@ def generate_launch_description():
                 package='nav2_map_server',
                 plugin='nav2_map_server::MapServer',
                 #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0417.yaml')}],
-                #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '00.yaml')}],
+                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0417.yaml')}],
+                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0507.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
                 # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
@@ -296,11 +264,12 @@ def generate_launch_description():
             region,
             plan_checker,
             # TimerAction(period=4.0, actions=[icp]),
-            # TimerAction(period=4.0, actions=[nav2]),
+            TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
             TimerAction(period=8.0, actions=[calculatepose]),
-            # TimerAction(period=8.0, actions=[origin_behavior]),
+            # TimerAction(period=8.0, actions=[state]),
+
         ]
     )
     

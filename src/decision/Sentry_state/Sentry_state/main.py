@@ -1,8 +1,12 @@
 from dataclasses import dataclass
 from typing import Optional, Tuple
 import math
+import threading
+
+import matplotlib
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import MultiThreadedExecutor
 
 from rm_interfaces.msg import GimbalCmd
 from referee_msg.msg import Referee
@@ -16,6 +20,7 @@ from Sentry_state.sentry_mpc import (
     SentryObservation,
     SentryState,
 )
+from Sentry_state.visualization_panel import SentryStatePanel
 
 
 # Referee fields we actually unpack.
@@ -84,10 +89,15 @@ class RefereeMPCNode(Node):
         self.switch_cd: float = 0.0
 
         # 等待服务器确认超时时间，可按实际链路调整
-        self.pending_timeout: float = 1.0
+        self.pending_timeout: float = 1.5
 
         # 避免重复连续发布同样的命令
         self.last_publish_action: Optional[int] = None
+        self.latest_game_progress: int = 0
+        self.latest_referee_state: int = 0
+        self.latest_best_action: int = 0
+
+        self.panel = SentryStatePanel(history_sec=60.0)
 
         # -----------------------------
         # ROS interfaces
@@ -159,7 +169,7 @@ class RefereeMPCNode(Node):
         if self.last_switch_time is None:
             self.switch_cd = 0.0
         else:
-            self.switch_cd = 5.0 - (now - self.last_switch_time)
+            self.switch_cd = max(5.0 - (now - self.last_switch_time),0.0)
 
     def request_posture_change(self, new_posture: int) -> None:
         """
@@ -252,7 +262,7 @@ class RefereeMPCNode(Node):
             self.clear_pending()
             return
 
-        # -----------------------------------------------------
+        # ----------heat_de-------------------------------------------
         # 情况2：当前存在 pending，但服务器仍未反馈到 pending_posture
         # 这时不能把它当成又一次切换
         # 只检查是否超时
@@ -342,10 +352,7 @@ class RefereeMPCNode(Node):
         return max(0.0, self.target_distance)
 
     def force_posture_callback(self, msg: Int8) -> None:
-        if msg.data ==1:
-            self.force_posture = 3
-        else:
-            self.force_posture = 0
+            self.force_posture = msg.data
             
 
     def referee_callback(self, msg: Referee) -> None:
@@ -358,9 +365,10 @@ class RefereeMPCNode(Node):
         stage_remain_time = msg.stage_remain_time
 
         enemy_visible = msg.health_state
-        
         # 服务器反馈的当前姿态
         feedback_posture = int(msg.state_now)
+        self.latest_game_progress = int(msg.game_progress)
+        self.latest_referee_state = feedback_posture
 
         # 先用反馈更新 confirmed/pending/计时
         self.update_posture_timers(feedback_posture)
@@ -382,13 +390,14 @@ class RefereeMPCNode(Node):
             target_distance=self.get_effective_target_distance(),
             force_posture=self.force_posture,  # 使用从外部话题接收的动态值
             remaining_time=max(0.0, float(stage_remain_time)),
-            energy_feedback=int(remain_energy) & 0xFF,
+            energy_feedback=float(min(max(remain_energy/100.0, 0.0), 1.25)),
         )
-        
-        self.get_logger().info(f"remain_energy={obs.energy_feedback}")
-
-        action, cost = self.mpc.solve(state, obs)
+        action = 3
+        cost = 0.0
+        if msg.game_progress == 4 :
+            action, cost = self.mpc.solve(state, obs)
         action = int(action)
+        self.latest_best_action = action
 
         # 如果正在等待某次切换确认，则锁住 action，避免出现第二次切换
         if self.pending_posture is not None:
@@ -396,22 +405,42 @@ class RefereeMPCNode(Node):
         else:
             final_action = action
 
-        self.get_logger().info(
-            f"feedback={feedback_posture}, "
-            f"confirmed={self.confirmed_posture}, "
-            f"pending={self.pending_posture}, "
-            f"effective={self.get_effective_posture()}, "
-            f"time_in_posture={self.time_in_posture:.3f}, "
-            f"switch_cd={self.switch_cd:.3f}, "
-            f"mpc_action={action}, final_action={final_action}, cost={cost}"
-        )
+        # self.get_logger().info(
+        #     f"feedback={feedback_posture}, "
+        #     f"confirmed={self.confirmed_posture}, "
+        #     f"pending={self.pending_posture}, "
+        #     f"effective={self.get_effective_posture()}, "
+        #     f"time_in_posture={self.time_in_posture:.3f}, "
+        #     f"switch_cd={self.switch_cd:.3f}, "
+        #     f"mpc_action={action}, final_action={final_action}, cost={cost}"
+        # )
 
         self.request_posture_change(final_action)
 
+        now = self.now_sec()
+        self.panel.update_game_progress(self.latest_game_progress)
+        self.panel.add_state_sample(
+            t_sec=now,
+            referee_state_now=self.latest_referee_state,
+            request_state_change=final_action,
+            best_action=self.latest_best_action,
+        )
+        self.panel.add_cost_sample(self.mpc.last_action_costs)
+
 
 def main(args=None):
+    matplotlib.use("TkAgg")
     rclpy.init(args=args)
     referee_mpc_node = RefereeMPCNode()
-    rclpy.spin(referee_mpc_node)
-    referee_mpc_node.destroy_node()
-    rclpy.shutdown()
+    executor = MultiThreadedExecutor()
+    executor.add_node(referee_mpc_node)
+
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    spin_thread.start()
+
+    try:
+        referee_mpc_node.panel.show()
+    finally:
+        executor.shutdown()
+        referee_mpc_node.destroy_node()
+        rclpy.shutdown()
