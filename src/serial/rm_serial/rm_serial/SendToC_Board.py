@@ -118,7 +118,7 @@ class SNode(Node):
         self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段
         self.middle_hit_home =  0         # 中央高地冲家的云台模式
-        self.pitch = 0                      # pitch为打人模式还是前哨模式
+        self.pitch = 1                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
         self.rmul_occupy_middle = 0        # 是否为第一次抢中
 
@@ -144,7 +144,7 @@ class SNode(Node):
         if msg.data == True:
             self.pitch = 1
         else:
-            self.pitch = 0
+            self.pitch = 1
 
     
     def super_cap_callback(self,msg:Bool):

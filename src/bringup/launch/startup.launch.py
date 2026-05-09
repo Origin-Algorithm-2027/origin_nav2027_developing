@@ -19,7 +19,27 @@ def generate_launch_description():
     with open(globol_config,'r') as f:
         global_params = yaml.safe_load(f)
     use_fake_referee_yaml = global_params.get('use_fake_referee',True)
-    self_color_yaml = global_params.get('self_color','red')
+    self_color_yaml = str(global_params.get('self_color','red')).lower()
+    map_cfg = global_params.get('map', {})
+
+    map_red_name = map_cfg.get('red')
+    map_blue_name = map_cfg.get('blue')
+    map_red_path = os.path.join(bringup_dir, 'map', map_red_name)
+    map_blue_path = os.path.join(bringup_dir, 'map', map_blue_name)
+
+    pcd_map_config = global_params.get('pcd_map', {})
+    pcd_map_red_name = pcd_map_config.get('red')
+    pcd_map_blue_name = pcd_map_config.get('blue')
+    pcd_map_red_path = os.path.join(bringup_dir, 'pcd_map', pcd_map_red_name)
+    pcd_map_blue_path = os.path.join(bringup_dir, 'pcd_map', pcd_map_blue_name)
+
+    rviz_cfg = global_params.get('rviz', {})
+    rviz_red_name = rviz_cfg.get('red', 'nav2_red.rviz')
+    rviz_blue_name = rviz_cfg.get('blue', 'nav2_blue.rviz')
+    rviz_red_path = os.path.join(bringup_dir, 'rviz', rviz_red_name)
+    rviz_blue_path = os.path.join(bringup_dir, 'rviz', rviz_blue_name)
+
+
 
     use_fake_referee = LaunchConfiguration('use_fake_referee', default='false')
     use_fake_referee_cmd = DeclareLaunchArgument(
@@ -78,17 +98,44 @@ def generate_launch_description():
     )
 
 
-    start_nav2_rviz = Node(
+    point_lio_rviz = Node(
         package="rviz2",
         executable="rviz2",
         namespace='',
-        arguments=["-d", os.path.join(bringup_dir, 'rviz', 'nav2_default_view.rviz')],
+        arguments=["-d", os.path.join(bringup_dir, 'rviz', 'loam_livox.rviz')],
         output="screen",
         remappings=[
             ("/tf", "tf"),
             ("/tf_static", "tf_static"),
         ],
     )
+
+    start_nav2_rviz_red = Node(
+        package="rviz2",
+        executable="rviz2",
+        namespace='',
+        arguments=["-d", rviz_red_path],
+        output="screen",
+        condition=IfCondition(PythonExpression(["'", self_color, "' == 'red'"])),
+        remappings=[
+            ("/tf", "tf"),
+            ("/tf_static", "tf_static"),
+        ],
+    )
+
+    start_nav2_rviz_blue = Node(
+        package="rviz2",
+        executable="rviz2",
+        namespace='',
+        arguments=["-d", rviz_blue_path],
+        output="screen",
+        condition=IfCondition(PythonExpression(["'", self_color, "' == 'blue'"])),
+        remappings=[
+            ("/tf", "tf"),
+            ("/tf_static", "tf_static"),
+        ],
+    )
+
 
     referee_fake = Node(
             package="dec_tree",
@@ -106,30 +153,84 @@ def generate_launch_description():
             parameters=[{'self_color': self_color}]
     )
     
-
-
-    load_map_server = LoadComposableNodes(
-        target_container='container',
-        composable_node_descriptions=[
-            ComposableNode(
-                package='nav2_map_server',
-                plugin='nav2_map_server::MapServer',
-                #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0417.yaml')}],
-                parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0507.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
-                # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
-                name='map_server',),
-            ComposableNode(
-                package='nav2_lifecycle_manager',
-                plugin='nav2_lifecycle_manager::LifecycleManager',
-                name='lifecycle_manager_localization',
-                parameters=[{'autostart': True,
-                             'node_names': ['map_server']}]),
-         ],
+    dec_radical = Node(
+            package="dec_tree",
+            executable="root_radical",
+            namespace='',
+            output="both",
+            parameters=[{'self_color': self_color}]
+        )
+    
+    dec_simple = Node(
+            package="dec_tree",
+            executable="root_simple",
+            namespace='',
+            output="both",
+            parameters=[{'self_color': self_color}]
+        )
+    
+    seg = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            get_package_share_directory('linefit_ground_segmentation_ros')+"/launch/segmentation.launch.py"
+        )
     )
+
+    # load_map_server = LoadComposableNodes(
+    #     target_container='container',
+    #     composable_node_descriptions=[
+    #         ComposableNode(
+    #             package='nav2_map_server',
+    #             plugin='nav2_map_server::MapServer',
+    #             #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
+    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0417.yaml')}],
+    #             parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0507.yaml')}],
+    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
+    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
+    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
+    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
+    #             name='map_server',),
+    #         ComposableNode(
+    #             package='nav2_lifecycle_manager',
+    #             plugin='nav2_lifecycle_manager::LifecycleManager',
+    #             name='lifecycle_manager_localization',
+    #             parameters=[{'autostart': True,
+    #                          'node_names': ['map_server']}]),
+    #      ],
+    # )
+
+    def make_map_server_loader(map_path, condition_expr):
+        return LoadComposableNodes(
+            target_container='container',
+            condition=IfCondition(PythonExpression(condition_expr)),
+            composable_node_descriptions=[
+                ComposableNode(
+                    package='nav2_map_server',
+                    plugin='nav2_map_server::MapServer',
+                    parameters=[{'yaml_filename': map_path}],
+                    name='map_server',
+                ),
+                ComposableNode(
+                    package='nav2_lifecycle_manager',
+                    plugin='nav2_lifecycle_manager::LifecycleManager',
+                    name='lifecycle_manager_localization',
+                    parameters=[{
+                        'autostart': True,
+                        'node_names': ['map_server']
+                    }],
+                ),
+            ],
+        )
+
+    load_map_server_red = make_map_server_loader(
+        map_red_path,
+        ["'", self_color, "' == 'red'"]
+    )
+
+    load_map_server_blue = make_map_server_loader(
+        map_blue_path,
+        ["'", self_color, "' == 'blue'"]
+    )
+
 
     nav2 = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -139,10 +240,23 @@ def generate_launch_description():
 
 
 
+    selected_pcd_map_path = (
+        pcd_map_red_path if self_color_yaml == 'red' else pcd_map_blue_path
+    )
+
+    # ===== ORIGINAL SC_LAUNCH START =====
+    # sc_loc = IncludeLaunchDescription(
+    #     PythonLaunchDescriptionSource(
+    #         get_package_share_directory('sc_relocalization')+"/launch/run.launch.py"
+    #     )
+    # )
+    # ===== ORIGINAL SC_LAUNCH END =====
+
     sc_loc = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            get_package_share_directory('sc_relocalization')+"/launch/run.launch.py"        
-        )
+            get_package_share_directory('sc_relocalization')+"/launch/run.launch.py"
+        ),
+        launch_arguments={'map_path': selected_pcd_map_path}.items()
     )
 
     fake_baselink = IncludeLaunchDescription(
@@ -233,6 +347,7 @@ def generate_launch_description():
         executable="region_behavior_node",
         namespace='',
         output="screen",
+        parameters=[{'self_color': self_color}]
     )
 
 
@@ -254,17 +369,19 @@ def generate_launch_description():
             container,
             referee_fake,
             tf,
-            start_nav2_rviz,
+            start_nav2_rviz_red,
+            start_nav2_rviz_blue,
             # seg,
             pw,
-            load_map_server,
+            load_map_server_red,
+            load_map_server_blue,
             p_to_l,
             fake_baselink,
             # cmd_vel_speed_test,
             region,
             plan_checker,
             # TimerAction(period=4.0, actions=[icp]),
-            TimerAction(period=4.0, actions=[nav2]),
+            # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
             TimerAction(period=8.0, actions=[calculatepose]),

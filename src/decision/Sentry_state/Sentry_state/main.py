@@ -54,7 +54,7 @@ class RefereeMPCNode(Node):
         self.mpc = SentryMPC()
         self.target_distance: float = 0.0
         self.last_plan_time: Optional[float] = None
-        self.plan_timeout: float = 1.5  
+        self.plan_timeout: float = 2.0
         # -----------------------------
         # external observations
         # -----------------------------
@@ -323,8 +323,8 @@ class RefereeMPCNode(Node):
         self.enemy_distance = float(msg.target_distance)
         # print(f"Auto-aim update: is_aim_locked={self.is_aim_locked}, enemy_distance={self.enemy_distance:.2f}")
     def plan_callback(self, msg: Path) -> None:
+        print(11111)
         self.last_plan_time = self.now_sec()
-
         poses = msg.poses
         if len(poses) < 2:
             self.target_distance = 0.0
@@ -342,17 +342,17 @@ class RefereeMPCNode(Node):
 
     def get_effective_target_distance(self) -> float:
         now = self.now_sec()
-
         if self.last_plan_time is None:
             return 0.0
+        print(now,self.last_plan_time,now-self.last_plan_time)
 
         if (now - self.last_plan_time) > self.plan_timeout:
             return 0.0
-
+        print(self.target_distance)
         return max(0.0, self.target_distance)
 
     def force_posture_callback(self, msg: Int8) -> None:
-            self.force_posture = msg.data
+        self.force_posture = msg.data        
             
 
     def referee_callback(self, msg: Referee) -> None:

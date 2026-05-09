@@ -36,7 +36,7 @@
               <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}" />
               <ClearEntireCostmap name="ClearLocalCostmap-Context"
                 service_name="local_costmap/clear_entirely_local_costmap" />
-            </Sequence>
+            </Sequence> 
           </RecoveryNode>
         </PipelineSequence>
 
@@ -60,10 +60,8 @@
               <ClearEntireCostmap name="ClearGlobalCostmap-Subtree"
                 service_name="global_costmap/clear_entirely_global_costmap" />
             </Sequence>
-            <!-- <Escape robot_frame="base_link_fake" looking_radius="0.5" backup_dist="0.20"
-              backup_speed="0.1" /> -->
-              <BumpyEscape robot_frame="base_link_fake" map_frame ="map" looking_radius="0.5"
-              backup_dist="0.2" backup_speed="0.5" />
+            <Escape robot_frame="base_link_fake" looking_radius="0.5" backup_dist="0.20"
+              backup_speed="0.1" />
           </RoundRobin>
         </ReactiveFallback>
       </Sequence>

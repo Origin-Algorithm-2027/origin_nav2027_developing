@@ -10,6 +10,8 @@ class SentryStatePanel:
     def __init__(self, history_sec: float = 60.0) -> None:
         self.history_sec = history_sec
         self.lock = Lock()
+        self.state_line_offset = 0.03
+        self.cost_line_offset = 0.05
 
         self.times: Deque[float] = deque()
         self.state_now: Deque[float] = deque()
@@ -148,17 +150,24 @@ class SentryStatePanel:
             x0 = x[0]
             x = [v - x0 for v in x]
 
-        self.line_state_now.set_data(x, y_state_now)
-        self.line_request_state.set_data(x, y_request)
-        self.line_best_action.set_data(x, y_best)
+        y_request_plot = [v - self.state_line_offset for v in y_request]
+        y_best_plot = [v + self.state_line_offset for v in y_best]
 
-        self.line_cost_1.set_data(x, y_cost_1)
-        self.line_cost_2.set_data(x, y_cost_2)
-        self.line_cost_3.set_data(x, y_cost_3)
+        y_cost_1_plot = [v - self.cost_line_offset for v in y_cost_1]
+        y_cost_2_plot = y_cost_2
+        y_cost_3_plot = [v + self.cost_line_offset for v in y_cost_3]
+
+        self.line_state_now.set_data(x, y_state_now)
+        self.line_request_state.set_data(x, y_request_plot)
+        self.line_best_action.set_data(x, y_best_plot)
+
+        self.line_cost_1.set_data(x, y_cost_1_plot)
+        self.line_cost_2.set_data(x, y_cost_2_plot)
+        self.line_cost_3.set_data(x, y_cost_3_plot)
 
         if x:
             self.ax_top.set_xlim(max(0.0, x[-1] - self.history_sec), x[-1] + 0.5)
-            all_costs = y_cost_1 + y_cost_2 + y_cost_3
+            all_costs = y_cost_1_plot + y_cost_2_plot + y_cost_3_plot
             max_cost = max(all_costs) if all_costs else 1.0
             min_cost = min(all_costs) if all_costs else 0.0
             pad = max(0.5, 0.1 * (max_cost - min_cost + 1.0))

@@ -112,12 +112,13 @@ def create_dec(node,nav,qos_profile):
     )
 
     def condition_home(patrol):
+        # return False
         is_hp_full = (patrol.blackboard.Referee.remain_hp >= 400)
         is_hp_low = (patrol.blackboard.Referee.remain_hp < patrol.yaml.blood_limit)
         is_bullet_low = (patrol.blackboard.Referee.bullet_remaining_num_17mm < 75)
         is_bullet_empty = (patrol.blackboard.Referee.bullet_remaining_num_17mm <= 0)
         is_final_minute = (patrol.blackboard.Referee.stage_remain_time <=62)
-        # patrol.got_bullet = ((patrol.blackboard.Referee.bullet_remaining_num_17mm - patrol.bullet_remain_last > 50) and patrol.blackboard.home_occupy != 0) #在家里这一刻拿到弹了
+        patrol.got_bullet = False #在家里这一刻拿到弹了
         # print(f"got_bullet_in_final_minute:{patrol.got_bullet_in_final_minute},{patrol.got_bullet}")
         '''
         #     需要回家需要满足的条件：
@@ -133,26 +134,33 @@ def create_dec(node,nav,qos_profile):
 
 
         # if is_final_minute:
-        #     if patrol.got_bullet:
-        #         patrol.got_bullet_in_final_minute  = True
+        #     patrol.got_bullet = (patrol.blackboard.Referee.bullet_remaining_num_17mm - patrol.bullet_remain_last > 50) 
+                
             
-        # # Case 1: 进入最后一分钟且未拿到过弹，且血低或弹尽，直到血回满并且拿到弹再走
-        #     if not patrol.got_bullet_in_final_minute :
-        #         # 若 血量低且弹量为空继续发点
-        #         if is_hp_low or is_bullet_empty :
-        #             return True
-        #         # 若 血量没有回满且弹量low继续发点
-        #         elif ((not is_hp_full) or is_bullet_low) and patrol.blackboard.dec_now == 'goto_home': 
-        #             return True
-        # # Case 2: 最后一分钟并且拿到过弹后，仅血量不足回家,血回满再走
-        #     else :
-        #         if is_hp_low:
-        #             return True
-        #         elif (not is_hp_full) and patrol.blackboard.dec_now == 'goto_home':
-        #             return True
-            
+        # # # Case 1: 进入最后一分钟且未拿到过弹，且血低或弹尽，直到血回满并且拿到弹再走
+        # #     if not patrol.got_bullet_in_final_minute :
+        # #         # 若 血量低且弹量为空继续发点
+        # #         if is_hp_low or is_bullet_empty :
+        # #             return True
+        # #         # 若 血量没有回满且弹量low继续发点
+        # #         elif ((not is_hp_full) or is_bullet_low) and patrol.blackboard.dec_now == 'goto_home': 
+        # #             return True
+        # # # Case 2: 最后一分钟并且拿到过弹后，仅血量不足回家,血回满再走
+        # #     else :
+        # #         if is_hp_low:
+        # #             return True
+        # #         elif (not is_hp_full) and patrol.blackboard.dec_now == 'goto_home':
+        # #             return True
+
+
+        # if patrol.got_bullet :      #最后一分钟拿到弹后只有没血回家
+        #     if is_hp_low or is_bullet_empty :
+        #         return True
+        #     # 若 血量没有回满且弹量low继续发点
+        #     elif (not is_hp_full) and patrol.blackboard.dec_now == 'goto_home': 
+        #         return True
         
-        # else: #比赛前六分钟
+        # else:                                       #比赛前六分钟回家补血补弹，补充满再走
 
         if is_hp_low or is_bullet_empty: #没血或者没弹
             return True

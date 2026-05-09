@@ -24,7 +24,6 @@ ShouldForceRecovery::ShouldForceRecovery(
     "/region_int",
     rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
     [this](const std_msgs::msg::Int32::SharedPtr msg) {
-      RCLCPP_INFO(node_->get_logger(),"ShouldForceRecovery???? : %d",msg->data);
 
       region_data_.store(msg->data);
       
@@ -115,7 +114,6 @@ BT::NodeStatus ShouldForceRecovery::tick()
 
   const double moved_distance = std::hypot(current_x - baseline_x_, current_y - baseline_y_);
   const auto elapsed = now - baseline_time_;
-  RCLCPP_INFO(node_->get_logger(),"ShouldForceRecovery : %2f",moved_distance);
   // Similar to SimpleProgressChecker: if enough movement is made, refresh baseline.
   if (moved_distance >= required_movement_radius_) {
     baseline_x_ = current_x;

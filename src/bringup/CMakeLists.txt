@@ -30,4 +30,5 @@ ament_auto_package(
   rviz
   params
   map
+  pcd_map
 )

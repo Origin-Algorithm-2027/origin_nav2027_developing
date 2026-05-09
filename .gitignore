@@ -21,6 +21,8 @@ pose.txt
 poses.txt
 
 *.png
+.sisyphus/
 *cam
-
+*.zip
+.vscode/
 AGENTS.md
