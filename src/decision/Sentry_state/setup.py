@@ -25,6 +25,8 @@ setup(
     entry_points={
         'console_scripts': [
             'sentry_state = Sentry_state.main:main',
+            'record_sentry_state_bag = Sentry_state.record_sentry_state_bag:main',
+            'mock_referee_server = Sentry_state.mock_referee_server:main',
         ],
     },
 )

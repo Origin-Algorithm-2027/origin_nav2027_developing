@@ -58,7 +58,7 @@ void DecideShootAndPose::inquire_enemy_status(geometry_msgs::msg::Point enemy_po
     {
         RCLCPP_WARN(this->get_logger(), "Service /get_region not available.");
         gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
-        return ;
+        return;
     }
     auto request = std::make_shared<region_behavior::srv::GetRegion::Request>();
     std::vector<geometry_msgs::msg::Point> enemy_pos_vec;
@@ -67,7 +67,6 @@ void DecideShootAndPose::inquire_enemy_status(geometry_msgs::msg::Point enemy_po
 
     using ServiceResponseFuture =
         rclcpp::Client<region_behavior::srv::GetRegion>::SharedFuture;
-
 
     // 设 response == 3 为 自己是红方的时候敌人进入了特殊区域
     // 设 response == 4 为 自己是蓝方的时候敌人进入了特殊区域
@@ -93,16 +92,21 @@ void DecideShootAndPose::inquire_enemy_status(geometry_msgs::msg::Point enemy_po
             }
             else
             {
-                gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+                if (gimbal_cmd_msg_.enemy_id == 6 || gimbal_cmd_msg_.enemy_id == 2)
+                {
+                    gimbal_cmd_msg_.pitch = 0.0;
+                    gimbal_cmd_msg_.big_yaw = 0.0;
+                    gimbal_cmd_msg_.small_yaw = 0.0;
 
+                    gimbal_cmd_msg_.fire_advice = false;
+                }
+                gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
             }
         }
-
     };
 
     client_get_region_->async_send_request(request, response_callback);
 }
-
 
 void DecideShootAndPose::send_enemy_area()
 {
@@ -114,7 +118,7 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
     gimbal_cmd_msg_ = *msg;
 
     // 没瞄到原样发出
-    if (fabs(msg->pitch) < 1e-7 && fabs(msg->big_yaw) < 1e-7 && fabs(msg->small_yaw) < 1e-7) 
+    if (fabs(msg->pitch) < 1e-7 && fabs(msg->big_yaw) < 1e-7 && fabs(msg->small_yaw) < 1e-7)
     {
         gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
         return;
@@ -123,10 +127,8 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
     if (msg->target_distance == 0)
     {
         gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
-        return;     
+        return;
     }
-
-
 
     try
     {
@@ -137,7 +139,7 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
             robot_position_y = map_to_base.transform.translation.y;
 
             float yaw_diff = -normalize_angle(gimbal_msg_.big_yaw - msg->big_yaw);
-            RCLCPP_INFO(this->get_logger(),"%f",yaw_diff);
+            RCLCPP_INFO(this->get_logger(), "%f", yaw_diff);
             // get enemy position
             geometry_msgs::msg::PointStamped enemy_pos_in_baselink;
             enemy_pos_in_baselink.header.frame_id = base_link_frame_id;
@@ -145,9 +147,9 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
             enemy_pos_in_baselink.point.x = msg->target_distance * cos(yaw_diff / 180.0 * M_PI) * cos(msg->pitch / 180.0 * M_PI);
 
             enemy_pos_in_baselink.point.y = msg->target_distance * sin(yaw_diff / 180.0 * M_PI) * cos(msg->pitch / 180.0 * M_PI);
-            // 
+            //
 
-            enemy_pos_in_baselink.point.z = msg->target_distance * sin(msg->pitch / 180.0  * M_PI);
+            enemy_pos_in_baselink.point.z = msg->target_distance * sin(msg->pitch / 180.0 * M_PI);
             /// sin(gimbal_cmd_msg_.pitch_diff / 180.0 * 3.14);
             geometry_msgs::msg::PointStamped enemy_pos_in_map;
             tf2::doTransform(enemy_pos_in_baselink, enemy_pos_in_map, map_to_base);
@@ -158,7 +160,6 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
                 publish_enemy_marker(enemy_pos_in_map.point);
             }
         }
-        
     }
     catch (const std::exception &ex)
     {
@@ -180,10 +181,8 @@ float DecideShootAndPose::normalize_angle(float angle)
     return angle;
 }
 
-
 void DecideShootAndPose::publish_enemy_marker(
-    const geometry_msgs::msg::Point &position
-)
+    const geometry_msgs::msg::Point &position)
 {
     visualization_msgs::msg::MarkerArray marker_array;
 

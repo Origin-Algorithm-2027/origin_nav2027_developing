@@ -266,8 +266,8 @@ controller_server:
       model_dt: 0.05  #稍微放大步长，配合time_steps延长预测时域
       batch_size: 2000 #控制器的采样数。
 
-      vx_std: 0.3 #增大采样多样性，让MPPI能采到更多减速/停止轨迹
-      vy_std: 0.3 
+      vx_std: 0.4 #增大采样多样性，让MPPI能采到更多减速/停止轨迹
+      vy_std: 0.4 
       wz_std: 0.2
 
       vx_max: 2.5
@@ -287,7 +287,7 @@ controller_server:
       az_min: -10.0
 
       iteration_count: 1
-      prune_distance: 4.2 #高速下提前剪枝已通过的路径点
+      prune_distance: 3.5 #高速下提前剪枝已通过的路径点
       transform_tolerance: 0.1
       temperature: 0.25 #大幅降低：让 MPPI 更果断选最优轨迹，不在次优之间摇摆
       gamma: 0.03 #稍微提高正则化，减少激进抖动
@@ -319,7 +319,7 @@ controller_server:
         critical_weight: 20.0 #近距离障碍物惩罚
         consider_footprint: false #用圆形近似，omni机器人更高效
         collision_cost: 10000.0
-        collision_margin_distance: 0.2 #碰撞边界余量
+        collision_margin_distance: 0.25 #碰撞边界余量
         near_goal_distance: 0.5
 
       CostCritic: #通过 costmap 梯度引导避障
@@ -335,8 +335,8 @@ controller_server:
       PathFollowCritic: #必须开启，这是防止乱跑的核心
         enabled: true
         cost_power: 1
-        cost_weight: 20.0
-        offset_from_furthest: 5 #关注路径前方更远的点
+        cost_weight: 28.0
+        offset_from_furthest: 10 #关注路径前方更远的点
         threshold_to_consider: 2.0 #2.0 #放大关闭距离，让GoalCritic在近目标区域主导，防止画弧
 
       PathAlignCritic: #让轨迹方向与路径对齐，高速下更平滑
@@ -345,7 +345,7 @@ controller_server:
         cost_weight: 18.0
         max_path_occupancy_ratio: 0.05
         trajectory_point_step: 4
-        threshold_to_consider: 1.2 #1.4 #放大关闭距离，与PathFollowCritic同步，减少近目标干扰
+        threshold_to_consider: 1.6 #1.4 #放大关闭距离，与PathFollowCritic同步，减少近目标干扰
         offset_from_furthest: 20
         use_path_orientations: false #omni机器人用运动方向而非朝向
       
@@ -394,8 +394,8 @@ local_costmap:
       height: 10
       resolution: 0.05
       robot_radius: 0.15 #0.15
-      plugins: ["static_layer", "obstacle_layer","inflation_layer"]
-      # plugins: ["static_layer", "obstacle_layer"]
+      # plugins: ["static_layer", "obstacle_layer","inflation_layer"]
+      plugins: ["static_layer", "obstacle_layer"]
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -436,8 +436,8 @@ global_costmap:
       robot_radius: 0.1
       resolution: 0.05
       track_unknown_space: true
-      plugins: ["static_layer", "obstacle_layer","inflation_layer"]
-      # plugins: ["static_layer","inflation_layer"]
+      # plugins: ["static_layer", "obstacle_layer","inflation_layer"]
+      plugins: ["static_layer","inflation_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -462,7 +462,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0  # 系数越小,从机器人半径减小的斜率越小,外围代价越大
-        inflation_radius: 0.55  #0.55
+        inflation_radius: 0.25  #0.55
       always_send_full_costmap: True
 
 

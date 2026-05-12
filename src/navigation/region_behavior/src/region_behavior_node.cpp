@@ -22,7 +22,7 @@ RegionBehaviorNode::RegionBehaviorNode() : Node("region_behavior_node")
     }
     else
     {
-        default_path = pkg_dir + "/config/0417reg.yaml";
+        default_path = pkg_dir + "/config/tju_rmuc_01.yaml";
     }
 
     this->declare_parameter("yaml_path", default_path);

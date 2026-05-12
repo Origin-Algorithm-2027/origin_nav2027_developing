@@ -87,12 +87,12 @@ w_degrade: 姿态弱化惩罚（维持同姿态超过 180s 的罚分）。数值
 class MPCConfig:
     def __init__(
         self,
-        dt: float = 0.5,
-        horizon: int = 5,
+        dt: float = 0.1,
+        horizon: int = 25,
         
         w_survival: float = 8.1,
         w_missed_fire: float = 8.0,
-        w_mobility_risk: float = 80.0,
+        w_mobility_risk: float = 8.0,
         w_switch: float = 1.34,
         w_degrade: float = 500.0,
         max_hp: float = MAX_HP,
@@ -103,6 +103,14 @@ class MPCConfig:
         match_duration: float = MATCH_DURATION,
         mobility_berserk_mult: float = 1.48,
         mobility_eco_mult: float = 0.27,
+
+
+        # 热量需求滤波参数
+        heat_locked_demand: float = 100.0,
+        heat_visible_demand: float = 45.0,
+        heat_recent_lock_demand: float = 80.0,
+        heat_lock_hold_time: float = 2.0,
+        heat_decay_tau: float = 2.0,
     ):
         self.dt = dt
         self.horizon = horizon
@@ -121,6 +129,13 @@ class MPCConfig:
         self.mobility_eco_mult = mobility_eco_mult
 
 
+        self.heat_locked_demand = heat_locked_demand
+        self.heat_visible_demand = heat_visible_demand
+        self.heat_recent_lock_demand = heat_recent_lock_demand
+        self.heat_lock_hold_time = heat_lock_hold_time
+        self.heat_decay_tau = heat_decay_tau
+
+
 
 class SentryMPC:
     def __init__(self, config =  MPCConfig()):
@@ -130,7 +145,9 @@ class SentryMPC:
             POSTURE_DEFENSE: 0.0,
             POSTURE_MOVE: 0.0,
         }
-        
+                # 新增：热量需求记忆
+        self.heat_demand_memory = 0.0
+        self.lock_hold_timer = 0.0
     def predict_horizon_from_obs(self, obs: SentryObservation) -> List[PredictionInput]:
         """
         核心预测器：将当前瞬时观测转换为未来N步的预测序列
@@ -149,17 +166,11 @@ class SentryMPC:
                 current_dps = 4.0
         
         # 2. 估算开火需求 (Heat/s)
-        current_heat_demand = 0.0
-        if obs.is_aim_locked:
-            print("Aim locked! High heat demand.")
-            current_heat_demand = 100.0 # 假设高射速
-        elif obs.enemy_visible:
-            current_heat_demand = 25.0 # 偶尔点射
-            
+        current_heat_demand = self._update_heat_demand(obs)
+                    
         # 3. 估算机动需求 (0-1) 基于目标距离
         # 距离越远，需求越高。假设 20m 以外为满需求。
         current_mob_demand = np.clip(obs.target_distance / 20.0, 0.0, 1.0)
-        print(current_mob_demand)
         # 4. 基于能量反馈与剩余时间的机动偏好
         current_mob_bias = self._mobility_bias(obs.remaining_time, obs.energy_feedback)
             
@@ -206,6 +217,46 @@ class SentryMPC:
             return self.config.mobility_berserk_mult
         return self.config.mobility_eco_mult
 
+    def _update_heat_demand(self, obs: SentryObservation) -> float:
+        dt = self.config.dt
+
+        # 1. 先根据当前观测得到原始 heat demand
+        if obs.is_aim_locked:
+            raw_heat_demand = self.config.heat_locked_demand
+            self.lock_hold_timer = self.config.heat_lock_hold_time
+
+        elif obs.enemy_visible:
+            raw_heat_demand = self.config.heat_visible_demand
+  
+            # 如果刚刚锁过，即使当前 lock false，也认为仍有较高攻击需求
+            if self.lock_hold_timer > 0.0:
+                raw_heat_demand = max(
+                    raw_heat_demand,
+                    self.config.heat_recent_lock_demand
+                )
+                self.lock_hold_timer = max(0.0, self.lock_hold_timer - dt)
+
+        else:
+            raw_heat_demand = 0.0
+
+            # 敌人短暂不可见，但刚刚锁过，仍然保持攻击热量需求
+            if self.lock_hold_timer > 0.0:
+                raw_heat_demand = self.config.heat_recent_lock_demand
+                self.lock_hold_timer = max(0.0, self.lock_hold_timer - dt)
+                print("heat lock",self.lock_hold_timer) 
+
+
+        # 2. 上升快，下降慢
+        if raw_heat_demand >= self.heat_demand_memory:
+            self.heat_demand_memory = raw_heat_demand
+        else:
+            alpha = dt / (self.config.heat_decay_tau + dt)
+            self.heat_demand_memory = (
+                (1.0 - alpha) * self.heat_demand_memory
+                + alpha * raw_heat_demand
+            )
+
+        return self.heat_demand_memory
     def step(self, state: SentryState, action: int, disturbance: PredictionInput):
         next_state = state.copy()
         dt = self.config.dt
@@ -288,7 +339,7 @@ class SentryMPC:
         action_costs = {}
         best_cost = float("inf")
         best_action = current_state.posture
-        print("==========================================================")
+        # print("==========================================================")
 
         for action in candidates:
             temp_state = current_state.copy()
@@ -323,14 +374,14 @@ class SentryMPC:
                     break
 
             action_costs[action] = total_cost
-            print(f"Action {action}: Total Cost = {total_cost:.2f}")
-            print(f"Action {action}: mobility_demand = {predictions[0].mobility_demand:.3f}")
+            # print(f"Action {action}: Total Cost = {total_cost:.2f}")
+            # print(f"Action {action}: mobility_demand = {predictions[0].mobility_demand:.3f}")
             if total_cost < best_cost:
                 best_cost = total_cost
                 best_action = action
-            print(f"BestAction {best_action}: Best Cost = {best_cost:.2f}")
+            # print(f"BestAction {best_action}: Best Cost = {best_cost:.2f}")
         # 4. 百分比差距不大时，默认优先选择 POSTURE_MOVE
-        print("==========================================================")
+        # print("==========================================================")
 
         prefer_action = POSTURE_DEFENSE
         prefer_threshold = 0.02   # 2%，你可以改成 0.03 / 0.05

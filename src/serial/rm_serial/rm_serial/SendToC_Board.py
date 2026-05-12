@@ -92,7 +92,7 @@ def build_all_message(data):
 class SNode(Node):
     def __init__(self):
         super().__init__("send_c_node")
-        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
+        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
         self.publisher_timer = self.create_timer(0.0067,self.send_all)
 
         #导航
@@ -118,7 +118,7 @@ class SNode(Node):
         self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段
         self.middle_hit_home =  0         # 中央高地冲家的云台模式
-        self.pitch = 1                      # pitch为打人模式还是前哨模式
+        self.pitch = 0                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
         self.rmul_occupy_middle = 0        # 是否为第一次抢中
 
@@ -144,7 +144,7 @@ class SNode(Node):
         if msg.data == True:
             self.pitch = 1
         else:
-            self.pitch = 1
+            self.pitch = 0
 
     
     def super_cap_callback(self,msg:Bool):
