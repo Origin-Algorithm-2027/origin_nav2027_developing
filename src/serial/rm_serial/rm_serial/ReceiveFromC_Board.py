@@ -137,7 +137,7 @@ class RNode(Node):
                 (25, 29, '<I', 'rfid_status', 'rifd'),
                 (29, 33, '<I', 'event_data', '事件'),
                 (33, 34, '<B', 'defend_fortress', '守堡垒'),
-                (34, 35, '<B', 'outpost_alive', '前哨活'),
+                (34, 35, '<B', 'enemy_outpost_alive', '前哨活'),
                 (35, 36, '<B', 'catch_hero', '抓英雄'),
                 (36, 37, '<B', 'catch_engineer', '抓工程'),
                 (37, 38, '<B', 'rush_home', '冲家'),

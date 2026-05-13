@@ -14,7 +14,7 @@ uint16 ally_base_hp
 uint32 rfid_status
 uint32 event_data
 uint8 defend_fortress
-uint8 outpost_alive
+uint8 enemy_outpost_alive
 uint8 catch_hero
 uint8 catch_engineer
 uint8 rush_home

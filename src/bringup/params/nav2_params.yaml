@@ -566,7 +566,7 @@ velocity_smoother:
     use_sim_time: False
     smoothing_frequency: 80.0 #5.0
     scale_velocities: False
-    feedback: " OPEN_LOOP"
+    feedback: "OPEN_LOOP"
     max_velocity: [15.0, 15.0, 2.5]
     min_velocity: [-15.0, -15.0, -2.5]
     max_accel: [5.0, 5.0, 5.0]
