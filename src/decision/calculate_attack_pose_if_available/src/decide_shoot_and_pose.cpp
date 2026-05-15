@@ -42,14 +42,21 @@ DecideShootAndPose::DecideShootAndPose()
     gimbal_sub_ = this->create_subscription<rm_interfaces::msg::Gimbal>(
         "/serial/gimbal_status", rclcpp::SensorDataQoS(),
         std::bind(&DecideShootAndPose::gimbal_callback, this, std::placeholders::_1));
+    lob_base_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+        "request_lob_base", rclcpp::QoS(rclcpp::KeepLast(10)),
+        std::bind(&DecideShootAndPose::lob_base_callback, this, std::placeholders::_1),
+        sub_opts);
 
     gimbal_cmd_pub_ = this->create_publisher<rm_interfaces::msg::GimbalCmd>(
         "/serial/process_gimbal_aft_inv", rclcpp::SensorDataQoS());
+    lob_base_pub_ = this->create_publisher<std_msgs::msg::Bool>(
+        "/serial/lob_base_status_req", rclcpp::QoS(rclcpp::KeepLast(10)));
     enemy_area_pub_ = this->create_publisher<std_msgs::msg::Bool>(
         "/tree/enemy_area", rclcpp::QoS(rclcpp::KeepLast(10)));
     send_enemy_area_timer_ = this->create_wall_timer(
         std::chrono::milliseconds(100), std::bind(&DecideShootAndPose::send_enemy_area, this));
     marker_array_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>("enemy_markers", 10);
+    has_auto_aim_start_time_ = this->now();
 }
 
 void DecideShootAndPose::inquire_enemy_status(geometry_msgs::msg::Point enemy_pos)
@@ -92,14 +99,6 @@ void DecideShootAndPose::inquire_enemy_status(geometry_msgs::msg::Point enemy_po
             }
             else
             {
-                if (gimbal_cmd_msg_.enemy_id == 6 || gimbal_cmd_msg_.enemy_id == 2)
-                {
-                    gimbal_cmd_msg_.pitch = 0.0;
-                    gimbal_cmd_msg_.big_yaw = 0.0;
-                    gimbal_cmd_msg_.small_yaw = 0.0;
-
-                    gimbal_cmd_msg_.fire_advice = false;
-                }
                 gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
             }
         }
@@ -116,13 +115,50 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
 {
     enemy_area_msg.data = false;
     gimbal_cmd_msg_ = *msg;
+    lob_base_status_msg_.data = false;
 
     // 没瞄到原样发出
     if (fabs(msg->pitch) < 1e-7 && fabs(msg->big_yaw) < 1e-7 && fabs(msg->small_yaw) < 1e-7)
     {
+        // 当离开自瞄状态超过一定时间下，进入特殊逻辑
+        if (this->now() - has_auto_aim_start_time_ > rclcpp::Duration(0.2, 0))
+        {
+            if (request_lob_base)
+            {
+                try
+                {
+                    geometry_msgs::msg::TransformStamped base_to_enemy_base =
+                        tf2_buffer->lookupTransform("base_link", "enemy_base", rclcpp::Time(0));
+
+                    const double enemy_base_x = base_to_enemy_base.transform.translation.x;
+                    const double enemy_base_y = base_to_enemy_base.transform.translation.y;
+                    const double enemy_base_yaw_in_base = (std::atan2(enemy_base_y, enemy_base_x) * 180.0 / M_PI) + 180.0;
+
+                    lob_base_big_yaw = static_cast<double>(
+                        normalize_angle(static_cast<float>(gimbal_msg_.big_yaw + enemy_base_yaw_in_base)));
+                    gimbal_cmd_msg_.big_yaw = lob_base_big_yaw;
+                    gimbal_cmd_msg_.pitch = 0.0;
+                    gimbal_cmd_msg_.small_yaw = 0.0;
+                    gimbal_cmd_msg_.fire_advice = false;
+                    lob_base_status_msg_.data = true;
+                }
+                catch (const tf2::TransformException &ex)
+                {
+                    RCLCPP_WARN(this->get_logger(), "Could not transform %s to enemy_base: %s",
+                                base_link_frame_id.c_str(), ex.what());
+                }
+            }
+        }
         gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+        lob_base_pub_->publish(lob_base_status_msg_);
+
         return;
     }
+
+    // 进入自瞄时间刻
+    has_auto_aim_start_time_ = this->now();
+    lob_base_pub_->publish(lob_base_status_msg_);
+
     // 全向感知原样输出
     if (msg->target_distance == 0)
     {
@@ -172,6 +208,10 @@ void DecideShootAndPose::gimbal_callback(const rm_interfaces::msg::Gimbal::Share
     gimbal_msg_ = *msg;
 }
 
+void DecideShootAndPose::lob_base_callback(const std_msgs::msg::Bool::SharedPtr msg)
+{
+    request_lob_base = msg->data;
+}
 float DecideShootAndPose::normalize_angle(float angle)
 {
     while (angle > 180.0)

@@ -26,3 +26,5 @@ poses.txt
 *.zip
 .vscode/
 AGENTS.md
+
+Sentrystate_*/

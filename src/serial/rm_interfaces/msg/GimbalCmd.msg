@@ -12,4 +12,3 @@ float64 yaw_acc_deg
 float64 pitch_acc_deg
 float64 target_distance
 
-

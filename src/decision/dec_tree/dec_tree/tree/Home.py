@@ -4,7 +4,7 @@ from py_trees.common import Status
 from nav2_simple_commander.robot_navigator import BasicNavigator
 import time
 from .parameter import NAV_STATUS
-
+import uuid
 
 
 class Home(py_trees.behaviour.Behaviour):
@@ -17,7 +17,8 @@ class Home(py_trees.behaviour.Behaviour):
         interrupt为1可以打断running状态强制发送点位
     '''
     def __init__(self, node:Node, nav: BasicNavigator, condition_func, name="home"):
-        super().__init__("home")
+        unique_name = f"{name}_{str(uuid.uuid4())[:8]}"
+        super().__init__(unique_name)
         self.yaml = self.attach_blackboard_client(namespace="yaml")
         self.yaml.register_key('home',py_trees.common.Access.READ)
         self.blackboard = self.attach_blackboard_client()
@@ -32,7 +33,7 @@ class Home(py_trees.behaviour.Behaviour):
         self.points = []
         self.name = "home"
         self.len = 0
-        self.point_now = 0
+        self.point_pos_now = 0
         self.condition_func = condition_func
         self.node = node
         self.blackboard.dec_now = None
@@ -53,7 +54,7 @@ class Home(py_trees.behaviour.Behaviour):
         self.len = len(self.points)
     def init_dec(self):
         self.blackboard.dec_now = self.name
-        self.point_now = self.points[0]     
+        self.point_pos_now = self.points[0]     
         self.wait_begin = False
         while not self.nav.isTaskComplete():
             self.nav.cancelTask()
@@ -84,8 +85,8 @@ class Home(py_trees.behaviour.Behaviour):
         # ---------------- START 若当前决策树不是本节点，则初始化本节点 ----------------
         if self.blackboard.dec_now != self.name:
             self.init_dec()
-            self.blackboard.goal = self.point_now
-            self.node.get_logger().info("%s: send goal x:%f y:%f"%("goto_home",self.point_now['x'],self.point_now['y']))
+            self.blackboard.goal = self.point_pos_now
+            self.node.get_logger().info("%s: send goal x:%f y:%f"%("goto_home",self.point_pos_now['x'],self.point_pos_now['y']))
 
 
             return Status.SUCCESS
@@ -147,8 +148,8 @@ class Home(py_trees.behaviour.Behaviour):
             if time.time() > self.wait_until:
               
                 self.waiting_for = None
-                self.blackboard.goal = self.point_now
-                self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_now['x'], self.point_now['y']))
+                self.blackboard.goal = self.point_pos_now
+                self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_pos_now['x'], self.point_pos_now['y']))
                 return Status.SUCCESS
             else:
                 self.node.get_logger().info("waiting for %s..." % self.waiting_for)
@@ -172,7 +173,7 @@ class Home(py_trees.behaviour.Behaviour):
     
         # 默认情况：发送当前目标点
         else:
-            self.blackboard.goal = self.point_now
-            self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_now['x'], self.point_now['y']))
+            self.blackboard.goal = self.point_pos_now
+            self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_pos_now['x'], self.point_pos_now['y']))
 
         return Status.SUCCESS

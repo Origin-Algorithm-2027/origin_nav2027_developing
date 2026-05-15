@@ -54,7 +54,7 @@ class Patrol(py_trees.behaviour.Behaviour):
             self._load_points()
         self.blackboard.dec_now = self.name
         if  self.random == 2 :
-            enemy_pos_attr = f"enemy_{self.points_key}_pos"
+            enemy_pos_attr = f"catch_{self.points_key}"
             enemy_pos = int(getattr(self.blackboard.Referee, enemy_pos_attr))
             self.point_pos_now = self.points[enemy_pos - 1] 
         else :

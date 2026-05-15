@@ -104,7 +104,7 @@ class SNode(Node):
         self.sub_super_cap = self.create_subscription(Bool,'/serial/super_cap',self.super_cap_callback,10)
         self.sub_reach_goal = self.create_subscription(Bool,"/reach_hero",self.goal_callback,10)
         self.sub_state = self.create_subscription(Int8, '/serial/request_state_change', self.request_state_change,10)
-
+        self.lob_base = self.create_subscription(Bool,'/serial/lob_base_status_req',self.lob_base_status_callback,10)
 
         self.publish_gimbal = self.create_subscription(Gimbal,"/serial/gimbal_status",self.yaw_C_board_callback,10)
 
@@ -158,7 +158,6 @@ class SNode(Node):
     def chassis_mode_callback(self,msg:GimbalRegionCmd):
         self.chassis_mode = msg.chassis_mode
         self.pass_bumpy_mode = msg.pass_special_region
-        #self.middle_hit_home = msg.middle_hit_home
         self.yaw_angle_follow_head =msg.pass_region_angle
         if self.chassis_mode == 2 and self.pass_bumpy_mode == 0 : # 离开颠簸路段
             self.in_region = False
@@ -191,11 +190,12 @@ class SNode(Node):
     def goal_callback(self,msg):
         self.reach_hero=msg.data
 
+    def lob_base_status_callback(self,msg):
+        self.middle_hit_home = msg.data
+
     def request_state_change(self,msg):
         self.request_state = msg.data
 
-    def random_middle_hit_home(self):
-        return random.randint(0, 2)
 
     '''
     pack format:
@@ -212,7 +212,6 @@ class SNode(Node):
     s       char[]
     '''
     def send_all(self):
-        self.middle_hit_home = self.random_middle_hit_home()
         #self.small_yaw_target_speed = random.uniform(0.0, 50.0)
         #self.small_yaw_target_accel = random.uniform(0.0, 50.0)
         #self.pitch_target_speed = random.uniform(0.0, 50.0)

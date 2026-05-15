@@ -53,10 +53,14 @@ private:
     rclcpp::Publisher<rm_interfaces::msg::GimbalCmd>::SharedPtr gimbal_cmd_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_array_pub_;
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr enemy_area_pub_;
+    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr lob_base_pub_;
     rclcpp::Subscription<rm_interfaces::msg::GimbalCmd>::SharedPtr gimbal_cmd_sub_;
     rclcpp::Subscription<rm_interfaces::msg::Gimbal>::SharedPtr gimbal_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr lob_base_sub_;
 
     rclcpp::TimerBase::SharedPtr send_enemy_area_timer_;
+
+    rclcpp::Time has_auto_aim_start_time_;
 
     std::unique_ptr<tf2_ros::Buffer> tf2_buffer;
     std::unique_ptr<tf2_ros::TransformListener> tf2_listener;
@@ -64,6 +68,7 @@ private:
 
     void gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd::SharedPtr msg);
     void gimbal_callback(const rm_interfaces::msg::Gimbal::SharedPtr msg);
+    void lob_base_callback(const std_msgs::msg::Bool::SharedPtr msg);
 
     void publish_enemy_marker(const geometry_msgs::msg::Point &position);
     void send_enemy_area();
@@ -77,6 +82,10 @@ private:
 
     geometry_msgs::msg::PointStamped enemy_pos_in_map;
     std_msgs::msg::Bool enemy_area_msg;
+    std_msgs::msg::Bool lob_base_status_msg_;
+    bool request_lob_base = false;
+    double lob_base_big_yaw = 0.0;
+
 
     bool chase_ready = false;
     std::string base_link_frame_id;

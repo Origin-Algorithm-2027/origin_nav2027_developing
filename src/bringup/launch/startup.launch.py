@@ -39,6 +39,14 @@ def generate_launch_description():
     rviz_red_path = os.path.join(bringup_dir, 'rviz', rviz_red_name)
     rviz_blue_path = os.path.join(bringup_dir, 'rviz', rviz_blue_name)
 
+    lob_base_cfg = global_params.get('lob_base', {})
+    lob_base_red = lob_base_cfg.get('red',{})
+    lob_base_blue = lob_base_cfg.get('blue',{})
+    lob_base_red_x = lob_base_red.get('x',0.0)
+    lob_base_red_y = lob_base_red.get('y',0.0)
+    lob_base_blue_x = lob_base_blue.get('x',0.0)
+    lob_base_blue_y = lob_base_blue.get('y',0.0)
+
 
 
     use_fake_referee = LaunchConfiguration('use_fake_referee', default='false')
@@ -67,7 +75,11 @@ def generate_launch_description():
     tf = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('bringup')+"/launch/tf.launch.py"
-        )
+        ),
+        launch_arguments = {
+            'enemy_base_x': str(lob_base_red_x) if self_color_yaml == 'red' else str(lob_base_blue_x),
+            'enemy_base_y': str(lob_base_red_y) if self_color_yaml == 'red' else str(lob_base_blue_y),
+        }.items()
     )
 
     livox_ros_driver2 = IncludeLaunchDescription(
@@ -384,7 +396,7 @@ def generate_launch_description():
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
-            TimerAction(period=8.0, actions=[calculatepose]),
+            #TimerAction(period=8.0, actions=[calculatepose]),
             # TimerAction(period=8.0, actions=[state]),
 
         ]

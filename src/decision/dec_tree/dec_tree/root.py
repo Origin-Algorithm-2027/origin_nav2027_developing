@@ -11,7 +11,8 @@ from .tree.GetDataFromYaml import GetDataFromYaml
 from .tree.PubGoal import PubGoal
 from .tree.BasicBehaviour import Condition, IfThenElse, Patrol, Switch
 from .tree.Home import Home
-
+from std_msgs.msg import Bool, Int32, Float32
+from geometry_msgs.msg import Twist
 
 
 
@@ -211,6 +212,7 @@ def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
         points_key="outpost",
     )
 
+    pitch = create_pitch_publish_sequence(node, qos_profile, pitch_value=True)
 
     goto_wait_point = Patrol(
         name="attack_outpost_bumpy_wait",
@@ -219,6 +221,12 @@ def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
         random=0,
         points_key="bunpy_wait",
     )
+
+    goto_outpost_and_pitch = py_trees.composites.Sequence(
+        name="goto_outpost_and_pitch",
+        memory=False,
+    )
+    goto_outpost_and_pitch.add_children([goto_outpost, pitch])
 
 
     # 如果在自己家并且颠簸路段上面有人，去等待点
@@ -231,7 +239,7 @@ def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
             condition_func= lambda values: values["Referee"].bumpy_exist_enemy == 1 and values["region_area"] == 0,
         ),
         then_child=goto_wait_point,
-        else_child=goto_outpost
+        else_child=goto_outpost_and_pitch
     )
 
     # 检测对面前哨站点是否存活，且比赛时间到达一定时间，说明无人机和英雄并没有能打掉对面前哨站，此时需要哨兵补刀
@@ -369,7 +377,6 @@ def create_no_energy_at_enemy_tree(node, qos_profile, nav):
 
 
 def create_attack_outpost_tree_no_energy_in_mid(node,qos_profile,nav):
-    
     if_enemy_outpost_alive = py_trees.composites.Sequence(
         name="if_enemy_outpost_alive",
         memory=False,
@@ -393,8 +400,13 @@ def create_attack_outpost_tree_no_energy_in_mid(node,qos_profile,nav):
         condition_func=lambda value: value["Referee"].enemy_outpost_alive == 1 and value["Referee"].stage_remain_time <=360
     )
 
+    pitch = create_pitch_publish_sequence(node, qos_profile, pitch_value=True)
+
     if_enemy_outpost_alive.add_children([enemy_outpost_alive_condition, 
-                                         goto_outpost])
+                                         goto_outpost,
+                                         pitch
+                                         ])
+                                        
 
     return if_enemy_outpost_alive
 
@@ -402,14 +414,14 @@ def create_attack_outpost_tree_no_energy_in_mid(node,qos_profile,nav):
 
 # ------------ START SUBTREE  回家 ----------------
 def condition_home(patrol):
-        return False
+        # return False
         is_hp_full = (patrol.blackboard.Referee.remain_hp >= 399)
         is_hp_low = (patrol.blackboard.Referee.remain_hp < patrol.yaml.blood_limit)
         is_bullet_low = (patrol.blackboard.Referee.bullet_remaining_num_17mm < 75)
         is_bullet_empty = (patrol.blackboard.Referee.bullet_remaining_num_17mm <= 0)
         is_final_minute = (patrol.blackboard.Referee.stage_remain_time <=62)
-        patrol.got_bullet = ((patrol.blackboard.Referee.bullet_remaining_num_17mm - patrol.bullet_remain_last > 50) and patrol.blackboard.home_occupy != 0) #在家里这一刻拿到弹了
-        print(f"got_bullet_in_final_minute:{patrol.got_bullet_in_final_minute},{patrol.got_bullet}")
+        patrol.got_bullet = False #在家里这一刻拿到弹了
+        # print(f"got_bullet_in_final_minute:{patrol.got_bullet_in_final_minute},{patrol.got_bullet}")
         '''
         #     需要回家需要满足的条件：
         #     case1： 比赛前六分钟没血或没弹就回家，直到血量满且子弹足
@@ -423,27 +435,61 @@ def condition_home(patrol):
 
         '''
         if is_final_minute:
-            if patrol.got_bullet:
-                patrol.got_bullet_in_final_minute  = True
+            patrol.got_bullet =(patrol.blackboard.Referee.bullet_remaining_num_17mm - patrol.bullet_remain_last > 50) 
             
         #  最后一分钟并且拿到过弹后，仅血量不足回家,血回满再走
         if  patrol.got_bullet_in_final_minute :
             if is_hp_low:
                 return True
-            elif (not is_hp_full) and patrol.blackboard.dec_now == 'goto_home':
+            elif (not is_hp_full) and patrol.blackboard.dec_now == 'home':
                 return True
         else: #其他情况 没血或者没弹回家，补充满再走
             if is_hp_low or is_bullet_empty: 
                 return True
             # elif patrol.waiting_for == "home_phase_12s":
             #     return True
-            elif ((not is_hp_full) or is_bullet_low) and patrol.blackboard.dec_now == 'goto_home': #血量没回满或者子弹不足，继续在家呆着
+            elif ((not is_hp_full) or is_bullet_low) and patrol.blackboard.dec_now == 'home': #血量没回满或者子弹不足，继续在家呆着
                 return True
         return False
 
 # ---------------- END  回家 ----------------
 
+# ------------ START SUBTREE  打前哨模式 ----------------
+def create_pitch_publish_sequence(node, qos_profile, pitch_value=True):
+    from .tree.parameter import NAV_STATUS
 
+    pitch = py_trees.composites.Sequence(
+        name="pitch",
+        memory=False,
+    )
+
+    pitch_dec = Condition(
+        name="pitch_dec",
+        node=node,
+        keys=["nav_status"],
+        condition_func=lambda values: values["nav_status"] == NAV_STATUS.SUCCEEDED,
+    )
+
+    set_pitch = py_trees.behaviours.SetBlackboardVariable(
+        name="set_pitch",
+        variable_name="pitch",
+        variable_value=bool(pitch_value),
+        overwrite=True,
+    )
+
+    send_pitch = py_trees_ros.publishers.FromBlackboard(
+        name="send_pitch",
+        topic_name="/serial/nav_pitch",
+        topic_type=Bool,
+        qos_profile=qos_profile,
+        blackboard_variable="pitch",
+    )
+    send_pitch.setup(node=node)
+
+    pitch.add_children([pitch_dec, set_pitch, send_pitch])
+    return pitch
+
+# ------------ END SUBTREE  打前哨模式 ----------------
 # ------------ START SUBTREE 云台手cmd 冲家/高地 Switch----------------
 def create_rush_home_attack_subtree(node,qos_profile,nav):
     """
@@ -535,7 +581,30 @@ def create_rush_home_attack_enemy_mid_subtree(node,qos_profile,nav):
         nav=nav,
         random=1,
     )
-    attack_mid_layer.add_children([create_check_ready_to_attack(node),attack_mid])
+
+    lob_base = py_trees.composites.Sequence(
+        name="lob_base",
+        memory=False
+    )
+
+    set_lob_base = py_trees.behaviours.SetBlackboardVariable(
+        name="set_lob_base",
+        variable_name="lob_base",
+        variable_value=Bool(data=True),
+        overwrite=True,
+    )
+    
+    send_lob_base = py_trees_ros.publishers.FromBlackboard(
+        name="send_lob_base",
+        topic_name="lob_base",
+        topic_type=Bool,
+        qos_profile=qos_profile,
+        blackboard_variable="lob_base",
+    )
+    send_lob_base.setup(node=node)
+    
+    lob_base.add_children([set_lob_base, send_lob_base])
+    attack_mid_layer.add_children([create_check_ready_to_attack(node), attack_mid])
 
     return attack_mid_layer
 
@@ -677,7 +746,7 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
         name="catch_hero_condition",
         node=node,
         keys=["Referee"],
-        condition_func= lambda values: values["Referee"].enemy_hero_pos != 0,
+        condition_func= lambda values: values["Referee"].catch_hero != 0,
     )
     # 前往打击英雄的点位，打击英雄的点位由雷达发出，所以random等于2
     goto_enemy_hero = Patrol(
@@ -701,7 +770,7 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
         name="catch_engineer_condition",
         node=node,
         keys=["Referee"],
-        condition_func= lambda values: values["Referee"].enemy_engineer_pos != 0,
+        condition_func= lambda values: values["Referee"].catch_engineer != 0,
     )
 
     # 前往打击工程的点位，打击工程的点位由雷达发出，所以random等于2
