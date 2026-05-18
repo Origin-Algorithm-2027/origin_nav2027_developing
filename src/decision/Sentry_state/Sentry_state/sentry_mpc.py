@@ -159,9 +159,9 @@ class SentryMPC:
             if obs.enemy_distance ==0.0:
                 current_dps = 4.0
             elif obs.enemy_distance < 3.0 : # 近战
-                current_dps = 40.0
+                current_dps = 30.0
             elif obs.enemy_distance < 8.0: # 中距离
-                current_dps = 12.0
+                current_dps = 15.0
             else: # 远距离
                 current_dps = 4.0
         
@@ -275,7 +275,6 @@ class SentryMPC:
         )
         
         damage = disturbance.incoming_dps * def_mult * dt
-        # print(f"Posture {next_state.posture}: Incoming DPS = {disturbance.incoming_dps:.1f}, Defense Mult = {def_mult:.2f}, Damage = {damage:.1f}")
         next_state.hp = max(0.0, state.hp - damage)
         
 

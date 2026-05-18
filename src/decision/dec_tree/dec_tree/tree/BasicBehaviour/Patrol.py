@@ -17,14 +17,13 @@ class Patrol(py_trees.behaviour.Behaviour):
         self.yaml = self.attach_blackboard_client(namespace="yaml")
         self.points_key = points_key if points_key is not None else name
         self.yaml.register_key(self.points_key,py_trees.common.Access.READ)
-        # self.yaml.register_key("our_outpost",py_trees.common.Access.READ)
-        # self.yaml.register_key("our_color",py_trees.common.Access.READ)Unpack
-        # self.yaml.register_key("their_outpost",py_trees.common.Access.READ)
+
         self.blackboard = self.attach_blackboard_client()
         self.yaml.register_key('blood_limit',py_trees.common.Access.READ)
         self.yaml.register_key('blood_limit',py_trees.common.Access.WRITE)
         self.blackboard.register_key("goal",py_trees.common.Access.WRITE)
         self.blackboard.register_key("dec_now",py_trees.common.Access.WRITE)
+        self.blackboard.register_key("reach_now",py_trees.common.Access.WRITE)
         self.blackboard.register_key("nav_status",py_trees.common.Access.READ)
         self.blackboard.register_key("nav_status",py_trees.common.Access.WRITE)
         self.blackboard.register_key("Referee",py_trees.common.Access.READ)
@@ -53,6 +52,7 @@ class Patrol(py_trees.behaviour.Behaviour):
         if not self.points:
             self._load_points()
         self.blackboard.dec_now = self.name
+        self.blackboard.reach_now = ""
         if  self.random == 2 :
             enemy_pos_attr = f"catch_{self.points_key}"
             enemy_pos = int(getattr(self.blackboard.Referee, enemy_pos_attr))
@@ -119,6 +119,7 @@ class Patrol(py_trees.behaviour.Behaviour):
 
 
         self.first_time_init  = False
+        self.blackboard.reach_now = self.name
 
 
 
@@ -145,7 +146,7 @@ class Patrol(py_trees.behaviour.Behaviour):
         # 正常到达目标后等待unique_name
         elif self.blackboard.nav_status == NAV_STATUS.SUCCEEDED :
             self.waiting = True
-            tmp = 0.1
+            tmp = 7.0
             self.wait_until = time.time() + tmp
     
         # 默认情况：发送当前目标点

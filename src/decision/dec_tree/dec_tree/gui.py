@@ -1,16 +1,16 @@
 import signal
 import sys
 import time
+
 import rclpy
 
-from python_qt_binding.QtCore import QTimer, Qt
-from python_qt_binding.QtGui import QIntValidator
+from python_qt_binding.QtCore import QTimer, Qt, QRegularExpression
+from python_qt_binding.QtGui import QIntValidator, QRegularExpressionValidator
 from python_qt_binding.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QFormLayout,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -18,14 +18,11 @@ from python_qt_binding.QtWidgets import (
     QMainWindow,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from dec_tree.referee_fake import Panel_Publisher
-from python_qt_binding.QtCore import QTimer, Qt, QRegularExpression
-from python_qt_binding.QtGui import QIntValidator, QRegularExpressionValidator
 
 
 UINT8_MAX = 255
@@ -58,7 +55,7 @@ STATE_NOW_ITEMS = [
     ("RETREAT", 5),
 ]
 
-RETURN_FORTRESS_ITEMS = [
+BOOL_ITEMS = [
     ("False / 0", 0),
     ("True / 1", 1),
 ]
@@ -100,6 +97,7 @@ class ControlPanelGui(QMainWindow):
         self.live_label.setStyleSheet("color: #666666;")
         self.live_label.setWordWrap(True)
         root_layout.addWidget(self.live_label)
+
         self.state_now_live_label = QLabel("当前 state_now：0")
         self.state_now_live_label.setStyleSheet("color: #444444;")
         root_layout.addWidget(self.state_now_live_label)
@@ -110,11 +108,11 @@ class ControlPanelGui(QMainWindow):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+
         scroll_content = QWidget()
         scroll_layout = QVBoxLayout(scroll_content)
         scroll_layout.setSpacing(12)
 
-        # 1) 战斗核心状态
         scroll_layout.addWidget(
             self._make_group_box(
                 "核心状态",
@@ -122,7 +120,6 @@ class ControlPanelGui(QMainWindow):
             )
         )
 
-        # 2) 枪口 / 热量 / 能量
         scroll_layout.addWidget(
             self._make_group_box(
                 "武器与能量",
@@ -130,7 +127,6 @@ class ControlPanelGui(QMainWindow):
             )
         )
 
-        # 3) 友方血量
         scroll_layout.addWidget(
             self._make_group_box(
                 "友方单位血量",
@@ -138,11 +134,17 @@ class ControlPanelGui(QMainWindow):
             )
         )
 
-        # 4) 事件状态
         scroll_layout.addWidget(
             self._make_group_box(
-                "事件与标志位",
+                "事件数据",
                 self._build_event_group()
+            )
+        )
+
+        scroll_layout.addWidget(
+            self._make_group_box(
+                "行为标志位",
+                self._build_flag_group()
             )
         )
 
@@ -175,6 +177,7 @@ class ControlPanelGui(QMainWindow):
         auto_layout.addWidget(self.auto_publish_checkbox)
 
         auto_layout.addWidget(QLabel("周期(ms):"))
+
         self.auto_pub_interval = QLineEdit()
         self.auto_pub_interval.setFixedWidth(80)
         self.auto_pub_interval.setValidator(QIntValidator(20, 5000, self))
@@ -205,18 +208,23 @@ class ControlPanelGui(QMainWindow):
         self.combo_fields["game_progress"] = self._add_combo(
             layout, "game_progress", GAME_PROGRESS_ITEMS
         )
+
         self.fields["stage_remain_time"] = self._add_uint_line_edit(
             layout, "stage_remain_time", UINT16_MAX
         )
+
         self.fields["remain_hp"] = self._add_uint_line_edit(
             layout, "remain_hp", UINT16_MAX
         )
+
         self.fields["max_hp"] = self._add_uint_line_edit(
             layout, "max_hp", UINT16_MAX
         )
+
         self.combo_fields["health_state"] = self._add_combo(
             layout, "health_state", HEALTH_STATE_ITEMS
         )
+
         self.combo_fields["state_now"] = self._add_combo(
             layout, "state_now", STATE_NOW_ITEMS
         )
@@ -231,15 +239,19 @@ class ControlPanelGui(QMainWindow):
         self.fields["bullet_remaining_num_17mm"] = self._add_uint_line_edit(
             layout, "bullet_remaining_num_17mm", UINT16_MAX
         )
+
         self.fields["bullet_cooling_speed"] = self._add_uint_line_edit(
             layout, "bullet_cooling_speed", UINT16_MAX
         )
+
         self.fields["shooter_heat_limit"] = self._add_uint_line_edit(
             layout, "shooter_heat_limit", UINT16_MAX
         )
+
         self.fields["shooter_heat_now"] = self._add_uint_line_edit(
             layout, "shooter_heat_now", UINT16_MAX
         )
+
         self.fields["remain_energy"] = self._add_uint_line_edit(
             layout, "remain_energy", UINT8_MAX
         )
@@ -251,21 +263,10 @@ class ControlPanelGui(QMainWindow):
         layout = QFormLayout(w)
         layout.setLabelAlignment(Qt.AlignRight)
 
-        self.fields["ally_1_robot_hp"] = self._add_uint_line_edit(
-            layout, "ally_1_robot_hp", UINT16_MAX
-        )
-        self.fields["ally_2_robot_hp"] = self._add_uint_line_edit(
-            layout, "ally_2_robot_hp", UINT16_MAX
-        )
-        self.fields["ally_3_robot_hp"] = self._add_uint_line_edit(
-            layout, "ally_3_robot_hp", UINT16_MAX
-        )
-        self.fields["ally_4_robot_hp"] = self._add_uint_line_edit(
-            layout, "ally_4_robot_hp", UINT16_MAX
-        )
         self.fields["ally_outpost_hp"] = self._add_uint_line_edit(
             layout, "ally_outpost_hp", UINT16_MAX
         )
+
         self.fields["ally_base_hp"] = self._add_uint_line_edit(
             layout, "ally_base_hp", UINT16_MAX
         )
@@ -280,25 +281,68 @@ class ControlPanelGui(QMainWindow):
         self.fields["rfid_status"] = self._add_uint_line_edit(
             layout, "rfid_status", UINT32_MAX
         )
-        self.fields["event_type"] = self._add_uint_line_edit(
-            layout, "event_type", UINT32_MAX
-        )
-        self.combo_fields["return_fortress"] = self._add_combo(
-            layout, "return_fortress", RETURN_FORTRESS_ITEMS
+
+        self.fields["event_data"] = self._add_uint_line_edit(
+            layout, "event_data", UINT32_MAX
         )
 
         return w
 
-    def _add_uint_line_edit(self, layout: QFormLayout, name: str, max_value: int) -> QLineEdit:
+    def _build_flag_group(self) -> QWidget:
+        w = QWidget()
+        layout = QFormLayout(w)
+        layout.setLabelAlignment(Qt.AlignRight)
+
+        self.combo_fields["defend_fortress"] = self._add_combo(
+            layout, "defend_fortress", BOOL_ITEMS
+        )
+
+        self.combo_fields["enemy_outpost_alive"] = self._add_combo(
+            layout, "enemy_outpost_alive", BOOL_ITEMS
+        )
+
+        self.combo_fields["catch_hero"] = self._add_combo(
+            layout, "catch_hero", BOOL_ITEMS
+        )
+
+        self.combo_fields["catch_engineer"] = self._add_combo(
+            layout, "catch_engineer", BOOL_ITEMS
+        )
+
+        self.combo_fields["rush_home"] = self._add_combo(
+            layout, "rush_home", BOOL_ITEMS
+        )
+
+        self.combo_fields["bumpy_exist_enemy"] = self._add_combo(
+            layout, "bumpy_exist_enemy", BOOL_ITEMS
+        )
+
+        self.combo_fields["enemy_base_flower"] = self._add_combo(
+            layout, "enemy_base_flower", BOOL_ITEMS
+        )
+
+        self.combo_fields["could_fire"] = self._add_combo(
+            layout, "could_fire", BOOL_ITEMS
+        )
+
+        return w
+
+    def _add_uint_line_edit(
+        self,
+        layout: QFormLayout,
+        name: str,
+        max_value: int
+    ) -> QLineEdit:
         edit = QLineEdit()
         edit.setMinimumWidth(160)
         edit.setPlaceholderText(f"0 ~ {max_value}")
 
-        # QIntValidator 只能处理 32 位有符号整数
+        # QIntValidator 只能处理 32 位有符号整数。
+        # uint32 最大值超过 int32，所以 uint32 用正则先限制数字位数，
+        # 最终范围在发布前手动检查。
         if max_value <= 2147483647:
             edit.setValidator(QIntValidator(0, max_value, self))
         else:
-            # 对 uint32 字段，只限制输入为数字，具体范围发布前再检查
             regex = QRegularExpression(r"^\d{0,10}$")
             edit.setValidator(QRegularExpressionValidator(regex, self))
 
@@ -307,8 +351,10 @@ class ControlPanelGui(QMainWindow):
 
     def _add_combo(self, layout: QFormLayout, name: str, items) -> QComboBox:
         combo = QComboBox()
+
         for text, value in items:
             combo.addItem(f"{text} ({value})", value)
+
         combo.setMinimumWidth(220)
         layout.addRow(QLabel(name), combo)
         return combo
@@ -319,21 +365,22 @@ class ControlPanelGui(QMainWindow):
     def _load_defaults(self):
         defaults = {
             "stage_remain_time": 420,
+
             "remain_hp": 600,
             "max_hp": 600,
+
             "bullet_remaining_num_17mm": 400,
             "bullet_cooling_speed": 40,
             "shooter_heat_limit": 200,
             "shooter_heat_now": 0,
+
             "remain_energy": 100,
-            "ally_1_robot_hp": 600,
-            "ally_2_robot_hp": 600,
-            "ally_3_robot_hp": 600,
-            "ally_4_robot_hp": 600,
+
             "ally_outpost_hp": 1000,
             "ally_base_hp": 5000,
+
             "rfid_status": 0,
-            "event_type": 0,
+            "event_data": 0,
         }
 
         for k, v in defaults.items():
@@ -343,7 +390,15 @@ class ControlPanelGui(QMainWindow):
         self._set_combo_value("game_progress", 0)
         self._set_combo_value("health_state", 0)
         self._set_combo_value("state_now", 0)
-        self._set_combo_value("return_fortress", 0)
+
+        self._set_combo_value("defend_fortress", 0)
+        self._set_combo_value("enemy_outpost_alive", 1)
+        self._set_combo_value("catch_hero", 0)
+        self._set_combo_value("catch_engineer", 0)
+        self._set_combo_value("rush_home", 0)
+        self._set_combo_value("bumpy_exist_enemy", 0)
+        self._set_combo_value("enemy_base_flower", 0)
+        self._set_combo_value("could_fire", 1)
 
         self.status_label.setText("状态：已恢复默认值")
 
@@ -356,7 +411,7 @@ class ControlPanelGui(QMainWindow):
         self.ros_timer.timeout.connect(self._spin_ros_once)
         self.ros_timer.start(30)
 
-        # 自动发布定时器
+        # GUI 自动发布定时器
         self.publish_timer = QTimer(self)
         self.publish_timer.timeout.connect(self._auto_publish_tick)
         self.publish_timer.start(int(self.auto_pub_interval.text()))
@@ -365,6 +420,7 @@ class ControlPanelGui(QMainWindow):
         text = self.auto_pub_interval.text().strip()
         interval = int(text) if text else 100
         interval = max(20, interval)
+
         self.publish_timer.start(interval)
         self.status_label.setText(f"状态：自动发布周期已设置为 {interval} ms")
 
@@ -385,18 +441,17 @@ class ControlPanelGui(QMainWindow):
     # ---------------------------
     def _get_uint_value(self, field_name: str) -> int:
         text = self.fields[field_name].text().strip()
+
         if text == "":
             return 0
 
         value = int(text)
 
         field_max = {
+            # uint8
             "remain_energy": UINT8_MAX,
-            "health_state": UINT8_MAX,
-            "state_now": UINT8_MAX,
-            "game_progress": UINT8_MAX,
-            "return_fortress": UINT8_MAX,
 
+            # uint16
             "remain_hp": UINT16_MAX,
             "max_hp": UINT16_MAX,
             "bullet_remaining_num_17mm": UINT16_MAX,
@@ -404,27 +459,29 @@ class ControlPanelGui(QMainWindow):
             "shooter_heat_limit": UINT16_MAX,
             "shooter_heat_now": UINT16_MAX,
             "stage_remain_time": UINT16_MAX,
-            "ally_1_robot_hp": UINT16_MAX,
-            "ally_2_robot_hp": UINT16_MAX,
-            "ally_3_robot_hp": UINT16_MAX,
-            "ally_4_robot_hp": UINT16_MAX,
             "ally_outpost_hp": UINT16_MAX,
             "ally_base_hp": UINT16_MAX,
 
+            # uint32
             "rfid_status": UINT32_MAX,
-            "event_type": UINT32_MAX,
+            "event_data": UINT32_MAX,
         }
 
         max_value = field_max.get(field_name, UINT32_MAX)
+
         if not (0 <= value <= max_value):
-            raise ValueError(f"{field_name} 超出范围: {value}, 应为 0 ~ {max_value}")
+            raise ValueError(
+                f"{field_name} 超出范围: {value}, 应为 0 ~ {max_value}"
+            )
 
         return value
+
     def _get_combo_value(self, field_name: str) -> int:
         return int(self.combo_fields[field_name].currentData())
 
     def _set_combo_value(self, field_name: str, value: int):
         combo = self.combo_fields[field_name]
+
         for i in range(combo.count()):
             if int(combo.itemData(i)) == int(value):
                 combo.setCurrentIndex(i)
@@ -437,29 +494,58 @@ class ControlPanelGui(QMainWindow):
         try:
             msg = self.publisher.game_state
 
+            # 核心状态
             msg.remain_hp = self._get_uint_value("remain_hp")
             msg.max_hp = self._get_uint_value("max_hp")
-            msg.bullet_remaining_num_17mm = self._get_uint_value("bullet_remaining_num_17mm")
-            msg.bullet_cooling_speed = self._get_uint_value("bullet_cooling_speed")
-            msg.shooter_heat_limit = self._get_uint_value("shooter_heat_limit")
-            msg.shooter_heat_now = self._get_uint_value("shooter_heat_now")
-            msg.remain_energy = self._get_uint_value("remain_energy")
             msg.health_state = self._get_combo_value("health_state")
-            # msg.state_now = self._get_combo_value("state_now")
             msg.game_progress = self._get_combo_value("game_progress")
-            msg.ally_1_robot_hp = self._get_uint_value("ally_1_robot_hp")
-            msg.ally_2_robot_hp = self._get_uint_value("ally_2_robot_hp")
-            msg.ally_3_robot_hp = self._get_uint_value("ally_3_robot_hp")
-            msg.ally_4_robot_hp = self._get_uint_value("ally_4_robot_hp")
-            msg.ally_outpost_hp = self._get_uint_value("ally_outpost_hp")
-            msg.ally_base_hp = self._get_uint_value("ally_base_hp")
-            msg.rfid_status = self._get_uint_value("rfid_status")
-            msg.event_type = self._get_uint_value("event_type")
-            msg.return_fortress = self._get_combo_value("return_fortress")
+
+            # 注意：
+            # state_now 不在这里直接覆盖。
+            # 你的 state_now 是通过 /serial/request_state_change 延迟切换的。
+            # 如果这里自动发布时持续覆盖 state_now，会破坏延迟切换逻辑。
+            #
+            # 如果你希望 GUI 下拉框直接强制修改 state_now，
+            # 可以取消下面这一行注释：
+            #
+            # msg.state_now = self._get_combo_value("state_now")
 
             # 只有手动发布时才覆写倒计时
             if not silent:
                 msg.stage_remain_time = self._get_uint_value("stage_remain_time")
+
+            # 武器与能量
+            msg.bullet_remaining_num_17mm = self._get_uint_value(
+                "bullet_remaining_num_17mm"
+            )
+            msg.bullet_cooling_speed = self._get_uint_value(
+                "bullet_cooling_speed"
+            )
+            msg.shooter_heat_limit = self._get_uint_value(
+                "shooter_heat_limit"
+            )
+            msg.shooter_heat_now = self._get_uint_value(
+                "shooter_heat_now"
+            )
+            msg.remain_energy = self._get_uint_value("remain_energy")
+
+            # 友方单位
+            msg.ally_outpost_hp = self._get_uint_value("ally_outpost_hp")
+            msg.ally_base_hp = self._get_uint_value("ally_base_hp")
+
+            # 事件数据
+            msg.rfid_status = self._get_uint_value("rfid_status")
+            msg.event_data = self._get_uint_value("event_data")
+
+            # 行为标志位
+            msg.defend_fortress = self._get_combo_value("defend_fortress")
+            msg.enemy_outpost_alive = self._get_combo_value("enemy_outpost_alive")
+            msg.catch_hero = self._get_combo_value("catch_hero")
+            msg.catch_engineer = self._get_combo_value("catch_engineer")
+            msg.rush_home = self._get_combo_value("rush_home")
+            msg.bumpy_exist_enemy = self._get_combo_value("bumpy_exist_enemy")
+            msg.enemy_base_flower = self._get_combo_value("enemy_base_flower")
+            msg.could_fire = self._get_combo_value("could_fire")
 
             self.publisher.game_state_publisher_.publish(msg)
 
@@ -470,6 +556,7 @@ class ControlPanelGui(QMainWindow):
 
         except Exception as e:
             self.status_label.setText(f"状态：发布失败：{e}")
+
     def sync_from_message(self):
         try:
             msg = self.publisher.game_state
@@ -483,28 +570,33 @@ class ControlPanelGui(QMainWindow):
                 "shooter_heat_now",
                 "remain_energy",
                 "stage_remain_time",
-                "ally_1_robot_hp",
-                "ally_2_robot_hp",
-                "ally_3_robot_hp",
-                "ally_4_robot_hp",
                 "ally_outpost_hp",
                 "ally_base_hp",
                 "rfid_status",
-                "event_type",
+                "event_data",
             ]
 
             for name in mapping_fields:
                 if hasattr(msg, name) and name in self.fields:
                     self.fields[name].setText(str(getattr(msg, name)))
 
-            if hasattr(msg, "game_progress"):
-                self._set_combo_value("game_progress", msg.game_progress)
-            if hasattr(msg, "health_state"):
-                self._set_combo_value("health_state", msg.health_state)
-            if hasattr(msg, "state_now"):
-                self._set_combo_value("state_now", msg.state_now)
-            if hasattr(msg, "return_fortress"):
-                self._set_combo_value("return_fortress", msg.return_fortress)
+            combo_mapping_fields = [
+                "game_progress",
+                "health_state",
+                "state_now",
+                "defend_fortress",
+                "enemy_outpost_alive",
+                "catch_hero",
+                "catch_engineer",
+                "rush_home",
+                "bumpy_exist_enemy",
+                "enemy_base_flower",
+                "could_fire",
+            ]
+
+            for name in combo_mapping_fields:
+                if hasattr(msg, name) and name in self.combo_fields:
+                    self._set_combo_value(name, getattr(msg, name))
 
             self.status_label.setText("状态：已从当前消息回填")
             self._refresh_live_label()
@@ -516,21 +608,24 @@ class ControlPanelGui(QMainWindow):
     def _refresh_live_label(self):
         try:
             msg = self.publisher.game_state
+
             self.live_label.setText(
                 "当前消息："
                 f"stage_remain_time={getattr(msg, 'stage_remain_time', 0)}, "
                 f"game_progress={getattr(msg, 'game_progress', 0)}, "
                 f"remain_hp={getattr(msg, 'remain_hp', 0)}, "
                 f"heat={getattr(msg, 'shooter_heat_now', 0)}, "
-                f"energy={getattr(msg, 'remain_energy', 0)}"
+                f"energy={getattr(msg, 'remain_energy', 0)}, "
+                f"defend_fortress={getattr(msg, 'defend_fortress', 0)}, "
+                f"could_fire={getattr(msg, 'could_fire', 0)}"
             )
 
             self.state_now_live_label.setText(
                 f"当前 state_now：{getattr(msg, 'state_now', 0)}"
             )
 
-            pending = getattr(self.publisher, 'pending_state_now', None)
-            apply_time = getattr(self.publisher, 'pending_apply_time', None)
+            pending = getattr(self.publisher, "pending_state_now", None)
+            apply_time = getattr(self.publisher, "pending_apply_time", None)
 
             if pending is None or apply_time is None:
                 self.pending_state_label.setText("待切换 state_now：无")
@@ -539,8 +634,10 @@ class ControlPanelGui(QMainWindow):
                 self.pending_state_label.setText(
                     f"待切换 state_now：{pending}，剩余延迟 {remain:.2f}s"
                 )
+
         except Exception:
             pass
+
     # ---------------------------
     # 关闭
     # ---------------------------
@@ -554,11 +651,13 @@ def main():
     rclpy.init()
 
     app = QApplication(sys.argv)
+
     panel_pub = Panel_Publisher()
     panel = ControlPanelGui("Control Panel", panel_pub)
     panel.show()
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+
     ret = app.exec_()
 
     try:

@@ -18,11 +18,11 @@ RegionBehaviorNode::RegionBehaviorNode() : Node("region_behavior_node")
     std::string default_path;
     if (self_color == "red")
     {
-        default_path = pkg_dir + "/config/0417reg.yaml";
+        default_path = pkg_dir + "/config/0409reg.yaml";
     }
     else
     {
-        default_path = pkg_dir + "/config/tju_rmuc_01.yaml";
+        default_path = pkg_dir + "/config/0409reg.yaml";
     }
 
     this->declare_parameter("yaml_path", default_path);
@@ -277,11 +277,10 @@ void RegionBehaviorNode::finish_bumpy_session()
             tf.transform.rotation.w);
         double roll, pitch, robot_yaw;
         tf2::Matrix3x3(q).getRPY(roll, pitch, robot_yaw);
-
-
+        
         if (current_bumpy_region_area_ == "ourside")
         {
-            if (abs(robot_yaw)< 90.0)
+            if (abs(robot_yaw)< M_PI/2.0)
             { // 向中央高地
                 area_pub_msg_.area_type = rm_interfaces::msg::RegionArea::MID;
             }
@@ -293,7 +292,7 @@ void RegionBehaviorNode::finish_bumpy_session()
         }
         else if ( current_bumpy_region_area_ == "theirside")
         {
-            if (abs(robot_yaw)< 90.0)
+            if (abs(robot_yaw)< M_PI/2.0)
             { // 向敌方基地
                 area_pub_msg_.area_type = rm_interfaces::msg::RegionArea::THEIR;
             }

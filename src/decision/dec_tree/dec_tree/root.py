@@ -10,6 +10,7 @@ from .tree.CheckNavState import CheckNavState
 from .tree.GetDataFromYaml import GetDataFromYaml
 from .tree.PubGoal import PubGoal
 from .tree.BasicBehaviour import Condition, IfThenElse, Patrol, Switch
+from .tree.PitchDec import PitchDec
 from .tree.Home import Home
 from std_msgs.msg import Bool, Int32, Float32
 from geometry_msgs.msg import Twist
@@ -205,28 +206,20 @@ def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
 
     #前往前哨站的打击点位，在敌方前哨前的位置，
     goto_outpost = Patrol(
-        name="attack_outpost_has_energy",
+        name="attack_outpost",
         node=node,
         nav=nav,
         random=0,
         points_key="outpost",
     )
 
-    pitch = create_pitch_publish_sequence(node, qos_profile, pitch_value=True)
-
     goto_wait_point = Patrol(
-        name="attack_outpost_bumpy_wait",
+        name="bumpy_wait",
         node=node,
         nav=nav,
         random=0,
         points_key="bunpy_wait",
     )
-
-    goto_outpost_and_pitch = py_trees.composites.Sequence(
-        name="goto_outpost_and_pitch",
-        memory=False,
-    )
-    goto_outpost_and_pitch.add_children([goto_outpost, pitch])
 
 
     # 如果在自己家并且颠簸路段上面有人，去等待点
@@ -239,7 +232,7 @@ def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
             condition_func= lambda values: values["Referee"].bumpy_exist_enemy == 1 and values["region_area"] == 0,
         ),
         then_child=goto_wait_point,
-        else_child=goto_outpost_and_pitch
+        else_child=goto_outpost
     )
 
     # 检测对面前哨站点是否存活，且比赛时间到达一定时间，说明无人机和英雄并没有能打掉对面前哨站，此时需要哨兵补刀
@@ -266,7 +259,7 @@ def create_has_energy_mid_attack_tree(node, qos_profile, nav):
 
     # 颠簸路段后有人时停留在一级台阶前的等待点
     goto_wait_point = Patrol(
-        name="mid_attack_bumpy_wait",
+        name="bumpy_wait",
         node=node,
         nav=nav,
         random=0,
@@ -316,6 +309,7 @@ def create_no_energy_at_home_tree(node, qos_profile, nav):
         node=node,
         nav=nav,
         random=1,
+        points_key="somewhere_in_home"
     )
 
     # 堡垒回防
@@ -363,7 +357,7 @@ def create_no_energy_at_enemy_tree(node, qos_profile, nav):
 
     # 堵住台阶或者狗洞，在enemy_outlet中一个或者多个点，开始巡逻
     block_their_way = Patrol(
-        name="enemy_outlet_patrol",
+        name="enemy_outlet",
         node=node,
         nav=nav,
         random=0,
@@ -384,7 +378,7 @@ def create_attack_outpost_tree_no_energy_in_mid(node,qos_profile,nav):
 
     #前往前前哨站的打击点位，在地方前哨前的位置，
     goto_outpost = Patrol(
-        name="attack_outpost_no_energy_mid",
+        name="attack_outpost",
         node=node,
         nav=nav,
         random=0,
@@ -400,11 +394,9 @@ def create_attack_outpost_tree_no_energy_in_mid(node,qos_profile,nav):
         condition_func=lambda value: value["Referee"].enemy_outpost_alive == 1 and value["Referee"].stage_remain_time <=360
     )
 
-    pitch = create_pitch_publish_sequence(node, qos_profile, pitch_value=True)
 
     if_enemy_outpost_alive.add_children([enemy_outpost_alive_condition, 
                                          goto_outpost,
-                                         pitch
                                          ])
                                         
 
@@ -454,42 +446,6 @@ def condition_home(patrol):
 
 # ---------------- END  回家 ----------------
 
-# ------------ START SUBTREE  打前哨模式 ----------------
-def create_pitch_publish_sequence(node, qos_profile, pitch_value=True):
-    from .tree.parameter import NAV_STATUS
-
-    pitch = py_trees.composites.Sequence(
-        name="pitch",
-        memory=False,
-    )
-
-    pitch_dec = Condition(
-        name="pitch_dec",
-        node=node,
-        keys=["nav_status"],
-        condition_func=lambda values: values["nav_status"] == NAV_STATUS.SUCCEEDED,
-    )
-
-    set_pitch = py_trees.behaviours.SetBlackboardVariable(
-        name="set_pitch",
-        variable_name="pitch",
-        variable_value=bool(pitch_value),
-        overwrite=True,
-    )
-
-    send_pitch = py_trees_ros.publishers.FromBlackboard(
-        name="send_pitch",
-        topic_name="/serial/nav_pitch",
-        topic_type=Bool,
-        qos_profile=qos_profile,
-        blackboard_variable="pitch",
-    )
-    send_pitch.setup(node=node)
-
-    pitch.add_children([pitch_dec, set_pitch, send_pitch])
-    return pitch
-
-# ------------ END SUBTREE  打前哨模式 ----------------
 # ------------ START SUBTREE 云台手cmd 冲家/高地 Switch----------------
 def create_rush_home_attack_subtree(node,qos_profile,nav):
     """
@@ -544,10 +500,11 @@ def create_rush_home_attack_enemy_base_subtree(node,qos_profile,nav):
     )
     
     attack_enemy_base = Patrol(
-        name="attack_base_in_their_home",
+        name="attack_base",
         node=node,
         nav=nav,
         random=0,
+        points_key="enemy_base",
     )
     attack_enemy_base_layer.add_children([create_check_ready_to_attack(node),attack_enemy_base])
 
@@ -576,10 +533,12 @@ def create_rush_home_attack_enemy_mid_subtree(node,qos_profile,nav):
     )
 
     attack_mid = Patrol(
-        name="attack_base_in_mid",
+        name="attack_mid",
         node=node,
         nav=nav,
         random=1,
+        points_key="attack_mid",
+
     )
 
     lob_base = py_trees.composites.Sequence(
@@ -626,14 +585,14 @@ def create_subtree_energy_return_fortress_tree(node, qos_profile, nav):
         condition_func=lambda value: value["Referee"].defend_fortress == 1
     )
     goto_fortress_home = Patrol(
-        name="energy_fortress_patrol_home",
+        name="goto_fortress",
         node=node,
         nav=nav,
         random=0,
         points_key="fortress_when_at_home"
     )
     goto_fortress_mid = Patrol(
-        name="energy_fortress_patrol_mid",
+        name="goto_fortress",
         node=node,
         nav=nav,
         random=0,
@@ -666,7 +625,7 @@ def create_subtree_no_energy_home_return_fortress_tree(node, qos_profile, nav):
         condition_func=lambda value: value["Referee"].defend_fortress == 1
     )
     goto_fortress_home = Patrol(
-        name="no_energy_fortress_patrol_home",
+        name="goto_fortress",
         node=node,
         nav=nav,
         random=0,
@@ -689,7 +648,7 @@ def create_subtree_no_energy_mid_return_fortress_tree(node, qos_profile, nav):
         condition_func=lambda value: value["Referee"].defend_fortress == 1
     )
     goto_fortress_mid = Patrol(
-        name="no_energy_fortress_patrol_mid",
+        name="goto_fortress",
         node=node,
         nav=nav,
         random=0,
@@ -720,6 +679,7 @@ def create_subtree_back_to_base_tree(node, qos_profile, nav):
         node=node,
         nav=nav,
         random= 0,
+        points_key="ally_base"
     )
 
     back_to_base_tree.add_children([condition_back_to_base, 
@@ -754,6 +714,7 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
         node=node,
         nav=nav,
         random=2,
+        points_key="hero"
     )
 
     catch_hero.add_children([condition_catch_hero_node, 
@@ -779,6 +740,7 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
         node=node,
         nav=nav,
         random=2,
+        points_key="engineer"
     )
 
     catch_engineer.add_children([condition_catch_engineer_node, 
@@ -790,7 +752,8 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
         name= "mid",
         node=node,
         nav=nav,
-        random=1
+        random=1,
+        points_key="mid"
     )
     catch_and_patrol_tree.add_children([catch_hero,
                                         catch_engineer,
@@ -817,8 +780,13 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
         nav=nav
     )
 
+    nav_pitch = PitchDec(
+        name="pitch_dec",
+        node=node,
+    )
 
-    pub_goal_and_behaviour.add_children([pub_goal])
+
+    pub_goal_and_behaviour.add_children([nav_pitch,pub_goal])
 
     return pub_goal_and_behaviour
 

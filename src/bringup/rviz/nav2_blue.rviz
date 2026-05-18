@@ -504,8 +504,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.499707579612732
-        Min Value: -0.8149975538253784
+        Max Value: 1.4999563694000244
+        Min Value: -0.4524816572666168
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -685,7 +685,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 17.95408821105957
+      Distance: 18.30763816833496
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1

@@ -99,6 +99,7 @@ class RNode(Node):
             hex_str = ''.join(message[start:end])
             raw_value = struct.unpack(fmt, bytes.fromhex(hex_str))[0]
             if decoder is not None:
+                print(f"Decoding field '{attr}': raw value = {raw_value}")
                 value = decoder(raw_value)
             else:
                 value = raw_value
@@ -152,7 +153,6 @@ class RNode(Node):
                     
 
 
-            # print(referee_data)
         if cmd_id == '14':
             fields = [
                 (3, 7, '<f', 'pitch', '俯仰角 float32'),
@@ -191,7 +191,6 @@ class RNode(Node):
         将裁判系统反馈的底盘剩余能量 bit mask 解包为 int 百分比。
         """
         mask = int(raw_value) & 0x7F  # 只取 bit0 ~ bit6
-        print(bin(mask))
         energy_percent = 0
         for bit, percent in ENERGY_THRESHOLDS:
             if mask & (1 << bit):

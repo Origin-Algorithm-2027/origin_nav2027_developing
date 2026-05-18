@@ -18,6 +18,7 @@ dbg.txt
 pos_log.txt
 
 pose.txt
+*.pcd_db/
 poses.txt
 
 *.png

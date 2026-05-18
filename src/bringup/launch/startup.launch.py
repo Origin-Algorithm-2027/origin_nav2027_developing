@@ -396,7 +396,7 @@ def generate_launch_description():
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
-            #TimerAction(period=8.0, actions=[calculatepose]),
+            TimerAction(period=8.0, actions=[calculatepose]),
             # TimerAction(period=8.0, actions=[state]),
 
         ]

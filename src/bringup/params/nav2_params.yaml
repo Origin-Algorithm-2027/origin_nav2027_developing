@@ -394,8 +394,8 @@ local_costmap:
       height: 10
       resolution: 0.05
       robot_radius: 0.15 #0.15
-      # plugins: ["static_layer", "obstacle_layer","inflation_layer"]
-      plugins: ["static_layer", "obstacle_layer"]
+      plugins: ["static_layer", "obstacle_layer","inflation_layer"]
+      # plugins: ["static_layer", "obstacle_layer"]
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -436,8 +436,8 @@ global_costmap:
       robot_radius: 0.1
       resolution: 0.05
       track_unknown_space: true
-      # plugins: ["static_layer", "obstacle_layer","inflation_layer"]
-      plugins: ["static_layer","inflation_layer"]
+      plugins: ["static_layer", "obstacle_layer","inflation_layer"]
+      # plugins: ["static_layer","inflation_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true

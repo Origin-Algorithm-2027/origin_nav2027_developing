@@ -1,6 +1,6 @@
 # Global configuration parameters for the robot system
 self_color: blue
-use_fake_referee: true
+use_fake_referee: True
 
 rviz:
   red: nav2_red.rviz
@@ -12,7 +12,7 @@ map:
 
 pcd_map:
   red: tju_rmuc_01.pcd_db
-  blue: tju_rmuc_01.pcd_db
+  blue: shandong.pcd_db
 
 lob_base:
   red:
