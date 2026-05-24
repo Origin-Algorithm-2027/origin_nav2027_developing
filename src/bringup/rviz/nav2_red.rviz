@@ -504,8 +504,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.4980008602142334
-        Min Value: -0.9451724290847778
+        Max Value: 1.498031497001648
+        Min Value: -0.5167191028594971
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -703,7 +703,7 @@ Visualization Manager:
       Pitch: 1.5697963237762451
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 3.0894956588745117
+      Yaw: 3.0944957733154297
     Saved: ~
 Window Geometry:
   Displays:

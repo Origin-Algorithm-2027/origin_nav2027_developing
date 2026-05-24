@@ -34,7 +34,7 @@ class Home(py_trees.behaviour.Behaviour):
 
         self.blackboard.register_key("first_reach_home",py_trees.common.Access.WRITE)
         self.blackboard.first_reach_home = False
-        
+
         self.points = []
         self.len = 0
         self.point_pos_now = 0
@@ -107,6 +107,7 @@ class Home(py_trees.behaviour.Behaviour):
 
 
         # ---------------- START 到点决策 ----------------
+        self.blackboard.first_reach_home  = True
 
         # 分成4种情况
         # 1. 到达点位，reach_goal为true，则开启wait_begin;
