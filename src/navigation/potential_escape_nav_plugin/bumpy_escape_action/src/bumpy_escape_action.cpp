@@ -23,6 +23,18 @@
 namespace nav2_behavior_tree
 {
 
+void BumpyEscapeAction::publishInEscape(bool in_escape)
+{
+  if (!in_escape_pub_)
+  {
+    return;
+  }
+
+  std_msgs::msg::Bool msg;
+  msg.data = in_escape;
+  in_escape_pub_->publish(msg);
+}
+
 
 std::optional<double> BumpyEscapeAction::calculate_escape_angle(
   const rm_interfaces::msg::GimbalRegionCmd & in_region_angle,
@@ -83,6 +95,8 @@ BumpyEscapeAction::BumpyEscapeAction(
 {
 
     RCLCPP_INFO(node_->get_logger(), "Initializing EscapeAction");
+    in_escape_pub_ = node_->create_publisher<std_msgs::msg::Bool>("/in_escape", 10);
+    publishInEscape(false);
     // 初始化TF相关
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -125,6 +139,7 @@ BumpyEscapeAction::~BumpyEscapeAction()
 {
   // TODO: Cleanup resources
   RCLCPP_INFO(node_->get_logger(), "Stopping BumpyEscapeAction");
+  publishInEscape(false);
 }
 
 void BumpyEscapeAction::on_tick()
@@ -181,6 +196,31 @@ void BumpyEscapeAction::on_tick()
   RCLCPP_INFO(node_->get_logger(), "BumpyEscapeAction Publishing goal: x = %.2f, y = %.2f, z = %.2f",
               goal_.target.x, goal_.target.y, goal_.target.z);
   increment_recovery_count();
+}
+
+void BumpyEscapeAction::on_wait_for_result(
+  std::shared_ptr<const nav2_msgs::action::BackUp::Feedback> feedback)
+{
+  (void)feedback;
+  publishInEscape(true);
+}
+
+BT::NodeStatus BumpyEscapeAction::on_success()
+{
+  publishInEscape(false);
+  return BT::NodeStatus::SUCCESS;
+}
+
+BT::NodeStatus BumpyEscapeAction::on_aborted()
+{
+  publishInEscape(false);
+  return BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus BumpyEscapeAction::on_cancelled()
+{
+  publishInEscape(false);
+  return BT::NodeStatus::SUCCESS;
 }
 
 

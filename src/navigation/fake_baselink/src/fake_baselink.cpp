@@ -3,11 +3,12 @@
 #include <builtin_interfaces/msg/time.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/twist.hpp>
-
+#include "nav2_msgs/msg/speed_limit.hpp"
+#include <std_msgs/msg/bool.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
-
+#include <cmath>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/transform_listener.h>
@@ -50,9 +51,12 @@ public:
         cmd_vel_sub = this->create_subscription<geometry_msgs::msg::Twist>(
             cmd_vel_topic_name,1,std::bind(&FakeBaselink::cmd_vel_callback,this,std::placeholders::_1)
         );
-        // local_plan_sub = this->create_subscription<nav_msgs::msg::Path>(
-        //     "/local_plan",1,std::bind(&FakeBaselink::local_plan_callback,this,std::placeholders::_1)
-        // );
+        speed_limit_sub = this->create_subscription<nav2_msgs::msg::SpeedLimit>(
+            "/speed_limit",1,std::bind(&FakeBaselink::speed_limit_callback,this,std::placeholders::_1)
+        );
+        in_escape_sub = this->create_subscription<std_msgs::msg::Bool>(
+            "/in_escape", 10, std::bind(&FakeBaselink::in_escape_callback, this, std::placeholders::_1)
+        );
 
         cmd_vel_after_pub = this->create_publisher<geometry_msgs::msg::Twist>(
             cmd_vel_after_topic_name,10
@@ -110,7 +114,11 @@ public:
         tf2_broadcaster->sendTransform(fake_trans);
         ready = 1;
     }
-
+    
+    void speed_limit_callback(const nav2_msgs::msg::SpeedLimit::SharedPtr speed_limit)
+    {
+        speed_limit_speed = speed_limit->speed_limit;
+    }
     void cmd_vel_callback(const geometry_msgs::msg::Twist::SharedPtr cmd_vel)
     {
         // if (local_plan_last.empty())
@@ -157,7 +165,15 @@ public:
         // RCLCPP_INFO(this->get_logger(),log);
 
         //fake_q = local_plan_last[index].pose.orientation;
-
+        if (speed_limit_speed < 2.0 && !in_escape_)
+        {
+            double speed = std::hypot(cmd_vel->linear.x, cmd_vel->linear.y);
+            if (speed > 1e-5)
+            {
+                cmd_vel->linear.x = cmd_vel->linear.x / speed * speed_limit_speed;
+                cmd_vel->linear.y = cmd_vel->linear.y / speed * speed_limit_speed;
+            }
+        }
         double base_link_angle = tf2::getYaw(odom_to_base_link.transform.rotation);
         double angle_diff =   base_link_angle- tf2::getYaw(fake_q) ;
 
@@ -220,6 +236,11 @@ public:
         cmd_vel_marker_pub_->publish(marker_array);
     }
 
+    void in_escape_callback(const std_msgs::msg::Bool::SharedPtr msg)
+    {
+        in_escape_ = msg->data;
+    }
+
     // void local_plan_callback(const nav_msgs::msg::Path::SharedPtr local_plan)
     // {
     //     if (local_plan->poses.empty())
@@ -279,7 +300,8 @@ private:
 
     float forward_distance;
     double cmd_vel_marker_scale_ = 100.0;
-
+    double speed_limit_speed = 10.0;
+    bool in_escape_ = false;
     geometry_msgs::msg::Quaternion fake_q;
     geometry_msgs::msg::Vector3 base_link_translation;
 
@@ -289,6 +311,9 @@ private:
 
     rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr local_plan_sub;
+    rclcpp::Subscription<nav2_msgs::msg::SpeedLimit>::SharedPtr speed_limit_sub;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr in_escape_sub;
+
 
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_after_pub;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr cmd_vel_marker_pub_;

@@ -1,0 +1,11 @@
+livox_custom_downsample_node_1:
+  ros__parameters:
+    input_topic: /livox/lidar_192_168_1_163
+    output_topic: /livox/lidar_192_168_1_163_downsample
+    downsample_step: 2
+
+livox_custom_downsample_node_2:
+  ros__parameters:
+    input_topic: /livox/lidar_192_168_1_160
+    output_topic: /livox/lidar_192_168_1_160_downsample
+    downsample_step: 1

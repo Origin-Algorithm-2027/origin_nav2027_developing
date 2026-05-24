@@ -22,6 +22,18 @@
 namespace nav2_behavior_tree
 {
 
+  void EscapeAction::publishInEscape(bool in_escape)
+  {
+    if (!in_escape_pub_)
+    {
+      return;
+    }
+
+    std_msgs::msg::Bool msg;
+    msg.data = in_escape;
+    in_escape_pub_->publish(msg);
+  }
+
   std::optional<double> EscapeAction::calculate_escape_angle(
       const nav_msgs::msg::OccupancyGrid &costmap,
       double radius,
@@ -103,6 +115,8 @@ namespace nav2_behavior_tree
       : BtActionNode<nav2_msgs::action::BackUp>(xml_tag_name, action_name, conf)
   {
     RCLCPP_INFO(node_->get_logger(), "Initializing EscapeAction");
+    in_escape_pub_ = node_->create_publisher<std_msgs::msg::Bool>("/in_escape", 10);
+    publishInEscape(false);
     // 初始化TF相关
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -137,6 +151,7 @@ namespace nav2_behavior_tree
   EscapeAction::~EscapeAction()
   {
     RCLCPP_INFO(node_->get_logger(), "Stop EscapeAction");
+    publishInEscape(false);
     costmap_sub_on.reset();
   }
   void EscapeAction::on_tick()
@@ -175,6 +190,31 @@ namespace nav2_behavior_tree
     RCLCPP_INFO(node_->get_logger(), "Publishing goal: x = %.2f, y = %.2f, z = %.2f",
                 goal_.target.x, goal_.target.y, goal_.target.z);
     increment_recovery_count();
+  }
+
+  void EscapeAction::on_wait_for_result(
+      std::shared_ptr<const nav2_msgs::action::BackUp::Feedback> feedback)
+  {
+    (void)feedback;
+    publishInEscape(true);
+  }
+
+  BT::NodeStatus EscapeAction::on_success()
+  {
+    publishInEscape(false);
+    return BT::NodeStatus::SUCCESS;
+  }
+
+  BT::NodeStatus EscapeAction::on_aborted()
+  {
+    publishInEscape(false);
+    return BT::NodeStatus::FAILURE;
+  }
+
+  BT::NodeStatus EscapeAction::on_cancelled()
+  {
+    publishInEscape(false);
+    return BT::NodeStatus::SUCCESS;
   }
 
 } // namespace nav2_behavior_tree

@@ -10,7 +10,8 @@ from .tree.CheckNavState import CheckNavState
 from .tree.GetDataFromYaml import GetDataFromYaml
 from .tree.PubGoal import PubGoal
 from .tree.BasicBehaviour import Condition, IfThenElse, Patrol, Switch
-from .tree.PitchDec import PitchDec
+from .tree.ReachGoalDec import ReachGoalDec
+from .tree.GimbalDec import GimbalDec
 from .tree.Home import Home
 from std_msgs.msg import Bool, Int32, Float32
 from geometry_msgs.msg import Twist
@@ -127,8 +128,12 @@ def create_energy_tree(node, qos_profile, nav):
         name="home",
         node=node,
         nav=nav,
-        condition_func = condition_home
+        condition_func = condition_home,
+        points_key="home"
     )
+
+    #打前哨站
+    attack_outpost = create_attack_outpost_tree_has_energy(node,qos_profile,nav)
 
     # 冲家
     rush_home_attack  = create_rush_home_attack_subtree(node,qos_profile,nav)
@@ -140,9 +145,6 @@ def create_energy_tree(node, qos_profile, nav):
     #基地回防
     back_to_base = create_subtree_back_to_base_tree(node,qos_profile,nav)
 
-    #打前哨站
-    attack_outpost = create_attack_outpost_tree_has_energy(node,qos_profile,nav)
-
     #高地打人
     mid_attack_enemy = create_has_energy_mid_attack_tree(node,qos_profile,nav)
 
@@ -153,6 +155,9 @@ def create_energy_tree(node, qos_profile, nav):
         # 回家
         goto_home,
 
+        # 打前哨站
+        attack_outpost,
+
         # 冲家
         rush_home_attack,
 
@@ -161,9 +166,6 @@ def create_energy_tree(node, qos_profile, nav):
 
         # 基地回防
         back_to_base,
-
-        # 打前哨站
-        attack_outpost,
 
         # 高地打人
         mid_attack_enemy
@@ -214,7 +216,7 @@ def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
     )
 
     goto_wait_point = Patrol(
-        name="bumpy_wait",
+        name="bumpy_wait_has_energy",
         node=node,
         nav=nav,
         random=0,
@@ -259,7 +261,7 @@ def create_has_energy_mid_attack_tree(node, qos_profile, nav):
 
     # 颠簸路段后有人时停留在一级台阶前的等待点
     goto_wait_point = Patrol(
-        name="bumpy_wait",
+        name="bumpy_wait_attack",
         node=node,
         nav=nav,
         random=0,
@@ -300,7 +302,8 @@ def create_no_energy_at_home_tree(node, qos_profile, nav):
         name="home",
         node=node,
         nav=nav,
-        condition_func = condition_home
+        condition_func = condition_home,
+        points_key="home"
     )
 
     # 在家里遛弯
@@ -344,10 +347,12 @@ def create_no_energy_at_mid_tree(node, qos_profile, nav):
     # 高地打人:
     catch_and_patrol_tree = create_catch_and_patrol_tree(node,qos_profile,nav)
 
-    at_mid_tree.add_children([rush_home_attack,
-                              attack_outpost_tree_in_mid,
-                              back_to_fortress,
-                              catch_and_patrol_tree])
+    at_mid_tree.add_children([
+        attack_outpost_tree_in_mid,
+        rush_home_attack,
+        back_to_fortress,
+        catch_and_patrol_tree
+                              ])
     return at_mid_tree
 # ---------------- END 第三层 没能量-自己在自己家情况 Selector ----------------
 
@@ -420,7 +425,7 @@ def condition_home(patrol):
 
         #     case2： 进入最后一分钟，没有在最后一分钟拿到弹，且血低或弹尽，直到血回满并且拿到弹再走
 
-        #     case3： 最后一分钟并且在最后一分钟拿到过弹后，仅血量不足回家,血回满再走
+        #     case3： 最后一分钟并且在最后一分钟拿到过弹后，仅血量不足回家,血回满再走人
 
         #     都需要进行的：判断当前在补给区，并且距离下一波发弹的时间小于10s,则等待12s
 
@@ -433,14 +438,14 @@ def condition_home(patrol):
         if  patrol.got_bullet_in_final_minute :
             if is_hp_low:
                 return True
-            elif (not is_hp_full) and patrol.blackboard.dec_now == 'home':
+            elif (not is_hp_full) and patrol.blackboard.dec_now.rsplit("_", 1)[0] == "home":
                 return True
         else: #其他情况 没血或者没弹回家，补充满再走
             if is_hp_low or is_bullet_empty: 
                 return True
             # elif patrol.waiting_for == "home_phase_12s":
             #     return True
-            elif ((not is_hp_full) or is_bullet_low) and patrol.blackboard.dec_now == 'home': #血量没回满或者子弹不足，继续在家呆着
+            elif ((not is_hp_full) or is_bullet_low) and patrol.blackboard.dec_now.rsplit("_", 1)[0] == "home"  : #血量没回满或者子弹不足，继续在家呆着
                 return True
         return False
 
@@ -504,7 +509,7 @@ def create_rush_home_attack_enemy_base_subtree(node,qos_profile,nav):
         node=node,
         nav=nav,
         random=0,
-        points_key="enemy_base",
+        points_key="fortress_when_at_mid",
     )
     attack_enemy_base_layer.add_children([create_check_ready_to_attack(node),attack_enemy_base])
 
@@ -520,7 +525,7 @@ def create_rush_home_attack_enemy_mid_subtree(node,qos_profile,nav):
             node=node,
             keys=["Referee"],
             condition_func=lambda values: (
-                values["Referee"].remain_hp >= 1
+                values["Referee"].remain_hp >= 50
                 and values["Referee"].bullet_remaining_num_17mm >= 50
                 and values["Referee"].rush_home == 1
 
@@ -731,7 +736,7 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
         name="catch_engineer_condition",
         node=node,
         keys=["Referee"],
-        condition_func= lambda values: values["Referee"].catch_engineer != 0,
+        condition_func= lambda values: values["Referee"].catch_engineer == 2,
     )
 
     # 前往打击工程的点位，打击工程的点位由雷达发出，所以random等于2
@@ -779,14 +784,30 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
         name="pub_goal",
         nav=nav
     )
+    nav_pitch = ReachGoalDec(
+        name="PitchDec",
+        node=node,
+        topic_name="/serial/nav_pitch",
+        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "attack_outpost" # 不提取uuid！
+    )
 
-    nav_pitch = PitchDec(
-        name="pitch_dec",
+
+    lob_base_dec = ReachGoalDec(
+        name="RequestLobBaseDec",
+        node=node,
+        topic_name="/request_lob_base",
+        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "attack_mid" # 不提取uuid！
+    )
+
+
+
+    nav_gimbal = GimbalDec(
+        name="gimbal_dec",
         node=node,
     )
 
 
-    pub_goal_and_behaviour.add_children([nav_pitch,pub_goal])
+    pub_goal_and_behaviour.add_children([nav_gimbal, nav_pitch, pub_goal,lob_base_dec])
 
     return pub_goal_and_behaviour
 

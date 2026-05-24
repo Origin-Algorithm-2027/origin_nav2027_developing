@@ -99,7 +99,6 @@ namespace nav2_behaviors
       return ResultStatus{Status::SUCCEEDED, BumpyEscapeActionResult::NONE};
     }
 
-
     return ResultStatus{Status::RUNNING, BumpyEscapeActionResult::NONE};
   }
 }

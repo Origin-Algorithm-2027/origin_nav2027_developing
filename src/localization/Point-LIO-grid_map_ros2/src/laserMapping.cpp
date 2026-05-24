@@ -1,5 +1,6 @@
 // #include <so3_math.h>
 #include <malloc.h>
+#include <pcl/filters/passthrough.h>
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/io/pcd_io.h>
 #include <pcl/point_cloud.h>
@@ -37,6 +38,7 @@ PointCloudXYZI::Ptr init_feats_world(new PointCloudXYZI());
 std::deque<PointCloudXYZI::Ptr> depth_feats_world;
 pcl::VoxelGrid<PointType> downSizeFilterSurf;
 pcl::VoxelGrid<PointType> downSizeFilterMap;
+pcl::VoxelGrid<PointType> downSizeFilterPub;
 
 V3D euler_cur;
 
@@ -168,8 +170,31 @@ void publish_frame_world(
   const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr & pubLaserCloudFullRes)
 {
   if (scan_pub_en) {
+    int pub_size = feats_undistort->points.size();
+    PointCloudXYZI::Ptr cloud_registered_world(new PointCloudXYZI(pub_size, 1));
+    for (int i = 0; i < pub_size; i++) {
+      pointBodyToWorld(&feats_undistort->points[i], &cloud_registered_world->points[i]);
+    }
+
+    if (cloud_registered_leaf_size > 0.0) {
+      PointCloudXYZI::Ptr cloud_registered_downsampled(new PointCloudXYZI());
+      downSizeFilterPub.setInputCloud(cloud_registered_world);
+      downSizeFilterPub.filter(*cloud_registered_downsampled);
+      cloud_registered_world = cloud_registered_downsampled;
+    }
+
+    if (cloud_registered_z_filter_en) {
+      PointCloudXYZI::Ptr cloud_registered_z_filtered(new PointCloudXYZI());
+      pcl::PassThrough<PointType> pass;
+      pass.setInputCloud(cloud_registered_world);
+      pass.setFilterFieldName("z");
+      pass.setFilterLimits(cloud_registered_z_min, cloud_registered_z_max);
+      pass.filter(*cloud_registered_z_filtered);
+      cloud_registered_world = cloud_registered_z_filtered;
+    }
+
     sensor_msgs::msg::PointCloud2 laserCloudmsg;
-    pcl::toROSMsg(*feats_down_world, laserCloudmsg);
+    pcl::toROSMsg(*cloud_registered_world, laserCloudmsg);
 
     laserCloudmsg.header.stamp = get_ros_time(lidar_end_time);
     laserCloudmsg.header.frame_id = "odom";
@@ -307,6 +332,10 @@ int main(int argc, char ** argv)
   memset(point_selected_surf, true, sizeof(point_selected_surf));
   downSizeFilterSurf.setLeafSize(filter_size_surf_min, filter_size_surf_min, filter_size_surf_min);
   downSizeFilterMap.setLeafSize(filter_size_map_min, filter_size_map_min, filter_size_map_min);
+  if (cloud_registered_leaf_size > 0.0) {
+    downSizeFilterPub.setLeafSize(
+      cloud_registered_leaf_size, cloud_registered_leaf_size, cloud_registered_leaf_size);
+  }
 
   Lidar_T_wrt_IMU << VEC_FROM_ARRAY(extrinT);
   Lidar_R_wrt_IMU << MAT_FROM_ARRAY(extrinR);
@@ -356,7 +385,7 @@ int main(int argc, char ** argv)
   auto sub_imu =
     nh->create_subscription<sensor_msgs::msg::Imu>(imu_topic, rclcpp::SensorDataQoS(), imu_cbk);
   auto pub_laser_cloud_full_res =
-    nh->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_registered", 1000);
+    nh->create_publisher<sensor_msgs::msg::PointCloud2>("/livox/scan", 1000);
   auto pub_laser_cloud_full_res_body =
     nh->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_registered_body", 1000);
   auto pub_laser_cloud_effect =

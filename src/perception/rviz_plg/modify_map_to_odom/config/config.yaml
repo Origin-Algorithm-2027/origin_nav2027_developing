@@ -2,6 +2,9 @@
   ros__parameters:
     parent_frame : map
     target_frame : odom
-    X : 0.4 #1.7
-    Y : -2.4 #6.7
+    X : 0.0 #1.7
+    Y : 0.0 #6.7
+    # X : 3.1 #1.7
+    # Y : 2.0 #6.7
     Rotation : 0.0 #0.0
+    use_sim_time : True

@@ -99,7 +99,6 @@ class RNode(Node):
             hex_str = ''.join(message[start:end])
             raw_value = struct.unpack(fmt, bytes.fromhex(hex_str))[0]
             if decoder is not None:
-                print(f"Decoding field '{attr}': raw value = {raw_value}")
                 value = decoder(raw_value)
             else:
                 value = raw_value

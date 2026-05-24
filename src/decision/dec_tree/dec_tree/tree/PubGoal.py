@@ -6,8 +6,6 @@ from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from .parameter import *
 from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import Bool
-
-
 class PubGoal(py_trees.behaviour.Behaviour):
     '''
         发布目标点
@@ -18,13 +16,13 @@ class PubGoal(py_trees.behaviour.Behaviour):
         self.yaml = self.attach_blackboard_client(namespace="yaml")
         self.blackboard.register_key("Referee",py_trees.common.Access.READ)
         self.blackboard.register_key("goal",py_trees.common.Access.READ)
-        self.blackboard.register_key("nav_status",py_trees.common.Access.READ)
-        self.blackboard.register_key("nav_status",py_trees.common.Access.WRITE)
+        self.blackboard.register_key("running",py_trees.common.Access.WRITE)
+        self.blackboard.register_key("running",py_trees.common.Access.READ)
         self.nav = nav
 
     def update(self):
-        
-        if self.blackboard.nav_status == NAV_STATUS.RUNNING:
+     
+        if self.blackboard.running.data == True:
             return Status.SUCCESS
         
         goal_msg = PoseStamped()
@@ -35,6 +33,7 @@ class PubGoal(py_trees.behaviour.Behaviour):
         goal_msg.pose.position.y = float(self.blackboard.goal['y'])
 
         if self.nav.goToPose(goal_msg):
-            self.blackboard.nav_status = NAV_STATUS.RUNNING
+            self.blackboard.running = Bool()
+            self.blackboard.running.data = True
 
         return Status.SUCCESS

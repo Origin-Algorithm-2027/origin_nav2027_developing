@@ -67,6 +67,10 @@
       scan_line: 6
       timestamp_unit: 1
     publish:
+      cloud_registered_leaf_size: 0.2
+      cloud_registered_z_filter_en: true
+      cloud_registered_z_max: 2.0
+      cloud_registered_z_min: -2.0
       path_en: true
       scan_bodyframe_pub_en: false
       scan_publish_en: true

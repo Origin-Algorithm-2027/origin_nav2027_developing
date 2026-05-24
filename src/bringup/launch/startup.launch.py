@@ -13,6 +13,7 @@ import os
 
 def generate_launch_description():
     bringup_dir = get_package_share_directory('bringup')
+    region_behavior_dir = get_package_share_directory('region_behavior')
     nav_params_file = os.path.join(bringup_dir, 'params', 'nav2_params.yaml')
     globol_config = os.path.join(bringup_dir, 'params', 'global_config.yaml')
 
@@ -32,6 +33,12 @@ def generate_launch_description():
     pcd_map_blue_name = pcd_map_config.get('blue')
     pcd_map_red_path = os.path.join(bringup_dir, 'pcd_map', pcd_map_red_name)
     pcd_map_blue_path = os.path.join(bringup_dir, 'pcd_map', pcd_map_blue_name)
+
+    region_map_config = global_params.get('region_map', {})
+    region_map_red_name = region_map_config.get('red')
+    region_map_blue_name = region_map_config.get('blue')
+    region_map_red_path = os.path.join(region_behavior_dir, 'config', region_map_red_name)
+    region_map_blue_path = os.path.join(region_behavior_dir, 'config', region_map_blue_name)
 
     rviz_cfg = global_params.get('rviz', {})
     rviz_red_name = rviz_cfg.get('red', 'nav2_red.rviz')
@@ -256,13 +263,10 @@ def generate_launch_description():
         pcd_map_red_path if self_color_yaml == 'red' else pcd_map_blue_path
     )
 
-    # ===== ORIGINAL SC_LAUNCH START =====
-    # sc_loc = IncludeLaunchDescription(
-    #     PythonLaunchDescriptionSource(
-    #         get_package_share_directory('sc_relocalization')+"/launch/run.launch.py"
-    #     )
-    # )
-    # ===== ORIGINAL SC_LAUNCH END =====
+    selected_region_map_path = (
+        region_map_red_path if self_color_yaml == 'red' else region_map_blue_path
+    )
+
 
     sc_loc = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -290,8 +294,8 @@ def generate_launch_description():
         parameters=[{
             'target_frame': 'base_link',
             'transform_tolerance': 0.1,
-            'min_height': 0.2,
-            'max_height': 1.0,
+            'min_height': 0.63,
+            'max_height': 0.8,
             'angle_min': -3.14159,  # -M_PI/2
             'angle_max': 3.14159,  # M_PI/2
             'angle_increment': 0.0043,  # M_PI/360.0
@@ -359,7 +363,10 @@ def generate_launch_description():
         executable="region_behavior_node",
         namespace='',
         output="screen",
-        parameters=[{'self_color': self_color}]
+        parameters=[
+            {'self_color': self_color},
+            {'yaml_path': selected_region_map_path},
+        ]
     )
 
 
@@ -370,7 +377,7 @@ def generate_launch_description():
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
             modify,
-            #sc_loc,
+            # sc_loc,
             livox_ros_driver2,
             # icp,
             # gicp,
@@ -397,7 +404,7 @@ def generate_launch_description():
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
             TimerAction(period=8.0, actions=[calculatepose]),
-            # TimerAction(period=8.0, actions=[state]),
+            TimerAction(period=8.0, actions=[state]),
 
         ]
     )

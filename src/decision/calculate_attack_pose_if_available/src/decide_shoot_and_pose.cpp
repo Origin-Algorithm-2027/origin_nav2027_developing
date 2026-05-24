@@ -135,7 +135,7 @@ void DecideShootAndPose::gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd
                     const double enemy_base_yaw_in_base = (std::atan2(enemy_base_y, enemy_base_x) * 180.0 / M_PI) + 180.0;
 
                     lob_base_big_yaw = static_cast<double>(
-                        normalize_angle(static_cast<float>(gimbal_msg_.big_yaw + enemy_base_yaw_in_base)));
+                        normalize_angle(static_cast<float>(enemy_base_yaw_in_base + gimbal_msg_.big_yaw)));
                     gimbal_cmd_msg_.big_yaw = lob_base_big_yaw;
                     gimbal_cmd_msg_.pitch = 0.0;
                     gimbal_cmd_msg_.small_yaw = 0.0;

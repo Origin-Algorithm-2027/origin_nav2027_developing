@@ -5,7 +5,6 @@ from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 import time
 import random
 import uuid
-from ..parameter import NAV_STATUS
 
 
 
@@ -23,15 +22,13 @@ class Patrol(py_trees.behaviour.Behaviour):
         self.yaml.register_key('blood_limit',py_trees.common.Access.WRITE)
         self.blackboard.register_key("goal",py_trees.common.Access.WRITE)
         self.blackboard.register_key("dec_now",py_trees.common.Access.WRITE)
-        self.blackboard.register_key("reach_now",py_trees.common.Access.WRITE)
-        self.blackboard.register_key("nav_status",py_trees.common.Access.READ)
-        self.blackboard.register_key("nav_status",py_trees.common.Access.WRITE)
+        self.blackboard.register_key("running",py_trees.common.Access.READ)
+        self.blackboard.register_key("reach_goal",py_trees.common.Access.READ)
         self.blackboard.register_key("Referee",py_trees.common.Access.READ)
 
 
 
         self.points = []
-        self.name = name
         self.len = 0
         self.point_pos_now = 0
         self.node = node
@@ -52,7 +49,6 @@ class Patrol(py_trees.behaviour.Behaviour):
         if not self.points:
             self._load_points()
         self.blackboard.dec_now = self.name
-        self.blackboard.reach_now = ""
         if  self.random == 2 :
             enemy_pos_attr = f"catch_{self.points_key}"
             enemy_pos = int(getattr(self.blackboard.Referee, enemy_pos_attr))
@@ -64,7 +60,6 @@ class Patrol(py_trees.behaviour.Behaviour):
         random.seed(time.time())
         while not self.nav.isTaskComplete():
             self.nav.cancelTask()
-            self.blackboard.nav_status = NAV_STATUS.CANCELED
 
 
     def go_to_next(self):
@@ -96,11 +91,6 @@ class Patrol(py_trees.behaviour.Behaviour):
             self.blackboard.goal = self.point_pos_now
             self.node.get_logger().info("%s: send goal x:%f y:%f"%(self.name,self.point_pos_now['x'],self.point_pos_now['y']))
 
-            if self.blackboard.dec_now == 'goto_outpost' or self.blackboard.dec_now == 'goto_mid':
-                self.yaml.blood_limit = 201
-            else :
-                self.yaml.blood_limit = 201
-
             return Status.SUCCESS
         # ---------------- END 若当前决策树不是本节点，则初始化本节点 ----------------
         
@@ -108,7 +98,7 @@ class Patrol(py_trees.behaviour.Behaviour):
 
 
         # ---------------- START 若正在发布本节点导航点，继续导航 ----------------
-        if self.blackboard.nav_status == NAV_STATUS.RUNNING:
+        if self.blackboard.running.data == True:
             self.node.get_logger().info(f"{self.name}: running")
             return Status.SUCCESS
         # ---------------- END 若正在发布本节点导航点，继续导航 ----------------
@@ -119,7 +109,6 @@ class Patrol(py_trees.behaviour.Behaviour):
 
 
         self.first_time_init  = False
-        self.blackboard.reach_now = self.name
 
 
 
@@ -144,9 +133,9 @@ class Patrol(py_trees.behaviour.Behaviour):
             else:
                 self.node.get_logger().info("waiting ...")
         # 正常到达目标后等待unique_name
-        elif self.blackboard.nav_status == NAV_STATUS.SUCCEEDED :
+        elif self.blackboard.reach_goal:
             self.waiting = True
-            tmp = 7.0
+            tmp = 8.0
             self.wait_until = time.time() + tmp
     
         # 默认情况：发送当前目标点

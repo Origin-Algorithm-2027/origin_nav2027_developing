@@ -31,6 +31,9 @@ int lidar_type, pcd_save_interval;
 std::vector<double> gravity_init, gravity;
 bool runtime_pos_log, pcd_save_en, path_en, extrinsic_est_en = true;
 bool scan_pub_en, scan_body_pub_en, tf_send_en;
+bool cloud_registered_z_filter_en = true;
+double cloud_registered_leaf_size = 0.2;
+double cloud_registered_z_min = -2.0, cloud_registered_z_max = 2.0;
 shared_ptr<Preprocess> p_pre;
 shared_ptr<ImuProcess> p_imu;
 double time_update_last = 0.0, time_current = 0.0, time_predict_last_const = 0.0, t_last = 0.0;
@@ -198,6 +201,18 @@ void readParameters(std::shared_ptr<rclcpp::Node> & nh)
     nh->declare_parameter<bool>("publish.tf_send_en", true);
     nh->get_parameter("publish.tf_send_en", tf_send_en);
 
+    nh->declare_parameter<bool>("publish.cloud_registered_z_filter_en", true);
+    nh->get_parameter("publish.cloud_registered_z_filter_en", cloud_registered_z_filter_en);
+
+    nh->declare_parameter<double>("publish.cloud_registered_leaf_size", 0.2);
+    nh->get_parameter("publish.cloud_registered_leaf_size", cloud_registered_leaf_size);
+
+    nh->declare_parameter<double>("publish.cloud_registered_z_min", -2.0);
+    nh->get_parameter("publish.cloud_registered_z_min", cloud_registered_z_min);
+
+    nh->declare_parameter<double>("publish.cloud_registered_z_max", 2.0);
+    nh->get_parameter("publish.cloud_registered_z_max", cloud_registered_z_max);
+
     nh->declare_parameter<bool>("runtime_pos_log_enable", false);
     nh->get_parameter("runtime_pos_log_enable", runtime_pos_log);
 
@@ -219,6 +234,19 @@ void readParameters(std::shared_ptr<rclcpp::Node> & nh)
     RCLCPP_ERROR(nh->get_logger(), "Parameter type exception: %s", e.what());
   } catch (const std::exception & e) {
     RCLCPP_ERROR(nh->get_logger(), "Exception: %s", e.what());
+  }
+
+  if (cloud_registered_leaf_size < 0.0) {
+    RCLCPP_WARN(
+      nh->get_logger(), "publish.cloud_registered_leaf_size < 0, reset to 0.0");
+    cloud_registered_leaf_size = 0.0;
+  }
+
+  if (cloud_registered_z_min > cloud_registered_z_max) {
+    std::swap(cloud_registered_z_min, cloud_registered_z_max);
+    RCLCPP_WARN(
+      nh->get_logger(),
+      "publish.cloud_registered_z_min > publish.cloud_registered_z_max, values swapped");
   }
 
   if (ivox_nearby_type == 0) {

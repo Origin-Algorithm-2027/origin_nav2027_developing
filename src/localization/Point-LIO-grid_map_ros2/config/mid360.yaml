@@ -5,8 +5,8 @@
       con_frame_num: 1
       cut_frame: false
       cut_frame_time_interval: 0.1
-      imu_topic: /livox/imu_192_168_1_160
-      lid_topic: /livox/lidar_192_168_1_160
+      imu_topic: /livox/imu_192_168_1_163
+      lid_topic: /livox/lidar_192_168_1_163
       time_diff_lidar_to_imu: 0.001792
     filter_size_map: 0.8
     filter_size_surf: 0.8
@@ -67,6 +67,10 @@
       scan_line: 6
       timestamp_unit: 1
     publish:
+      cloud_registered_leaf_size: 0.05
+      cloud_registered_z_filter_en: true
+      cloud_registered_z_max: 2.0
+      cloud_registered_z_min: -2.0
       path_en: true
       scan_bodyframe_pub_en: false
       scan_publish_en: true

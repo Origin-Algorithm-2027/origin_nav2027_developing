@@ -60,6 +60,13 @@ BOOL_ITEMS = [
     ("True / 1", 1),
 ]
 
+CATCH_TARGET_ITEMS = [
+    ("None / 0", 0),
+    ("Target 1 / 1", 1),
+    ("Target 2 / 2", 2),
+    ("Target 3 / 3", 3),
+]
+
 
 class ControlPanelGui(QMainWindow):
     def __init__(self, title, publisher: Panel_Publisher):
@@ -302,11 +309,11 @@ class ControlPanelGui(QMainWindow):
         )
 
         self.combo_fields["catch_hero"] = self._add_combo(
-            layout, "catch_hero", BOOL_ITEMS
+            layout, "catch_hero", CATCH_TARGET_ITEMS
         )
 
         self.combo_fields["catch_engineer"] = self._add_combo(
-            layout, "catch_engineer", BOOL_ITEMS
+            layout, "catch_engineer", CATCH_TARGET_ITEMS
         )
 
         self.combo_fields["rush_home"] = self._add_combo(

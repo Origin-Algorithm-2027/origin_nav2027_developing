@@ -38,13 +38,12 @@ def generate_launch_description():
             {'th_seeds': 0.1},           # threshold for lowest point representatives using in initial seeds selection of ground points.
             {'th_dist': 0.15},          # threshold for thickenss of ground.
             {'th_seeds_v': 0.1},        # threshold for lowest point representatives using in initial seeds selection of vertical structural points.
-            {'th_dist_v': 0.2},          # threshold for thickenss of vertical structure.
+            {'th_dist_v': 0.8},          # threshold for thickenss of vertical structure.
             {'max_r': 100.0},             # max_range of ground estimation area
             {'min_r': 0.1},              # min_range of ground estimation area
-            {'uprightness_thr': 0.5},  # threshold of uprightness using in Ground Likelihood Estimation(GLE). Please refer paper for more information about GLE.
+            {'uprightness_thr': 0.9},  # threshold of uprightness using in Ground Likelihood Estimation(GLE). Please refer paper for more information about GLE.
             {'verbose': False},          # display verbose info
             {'display_time': False},     # display running_time and pointcloud sizes
-            {'use_sim_time: use_sim_time'}
         ]
     )
 

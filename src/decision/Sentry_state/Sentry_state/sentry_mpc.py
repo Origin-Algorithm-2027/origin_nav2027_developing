@@ -243,7 +243,6 @@ class SentryMPC:
             if self.lock_hold_timer > 0.0:
                 raw_heat_demand = self.config.heat_recent_lock_demand
                 self.lock_hold_timer = max(0.0, self.lock_hold_timer - dt)
-                print("heat lock",self.lock_hold_timer) 
 
 
         # 2. 上升快，下降慢

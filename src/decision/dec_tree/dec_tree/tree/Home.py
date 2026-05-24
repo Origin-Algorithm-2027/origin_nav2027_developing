@@ -3,7 +3,6 @@ from rclpy.node import Node
 from py_trees.common import Status
 from nav2_simple_commander.robot_navigator import BasicNavigator
 import time
-from .parameter import NAV_STATUS
 import uuid
 
 
@@ -16,24 +15,27 @@ class Home(py_trees.behaviour.Behaviour):
         referee_condition额外附加裁判条件 为1后将条件通过字典传入\n
         interrupt为1可以打断running状态强制发送点位
     '''
-    def __init__(self, node:Node, nav: BasicNavigator, condition_func, name="home"):
+    def __init__(self, name:str, node:Node, nav: BasicNavigator, condition_func,points_key=None):
         unique_name = f"{name}_{str(uuid.uuid4())[:8]}"
         super().__init__(unique_name)
         self.yaml = self.attach_blackboard_client(namespace="yaml")
+        self.points_key = points_key if points_key is not None else name
+        self.yaml.register_key(self.points_key,py_trees.common.Access.READ)
+        
         self.yaml.register_key('home',py_trees.common.Access.READ)
         self.blackboard = self.attach_blackboard_client()
         self.yaml.register_key('blood_limit',py_trees.common.Access.READ)
         self.yaml.register_key('blood_limit',py_trees.common.Access.WRITE)
         self.blackboard.register_key("goal",py_trees.common.Access.WRITE)
         self.blackboard.register_key("dec_now",py_trees.common.Access.WRITE)
-        self.blackboard.register_key("nav_status",py_trees.common.Access.READ)
+        self.blackboard.register_key("running",py_trees.common.Access.READ)
+        self.blackboard.register_key("reach_goal",py_trees.common.Access.READ)
         self.blackboard.register_key("Referee",py_trees.common.Access.READ)
-        self.blackboard.register_key("reach_now",py_trees.common.Access.WRITE)
 
-    
+        self.blackboard.register_key("first_reach_home",py_trees.common.Access.WRITE)
+        self.blackboard.first_reach_home = False
         
         self.points = []
-        self.name = "home"
         self.len = 0
         self.point_pos_now = 0
         self.condition_func = condition_func
@@ -52,20 +54,19 @@ class Home(py_trees.behaviour.Behaviour):
             return True
         return False
     def _load_points(self):
-        self.points = self.yaml.__getattr__(self.name)
+        self.points = self.yaml.__getattr__(self.points_key)
         self.len = len(self.points)
     def init_dec(self):
         self.blackboard.dec_now = self.name
         self.point_pos_now = self.points[0]    
-        self.blackboard.reach_now = ""
  
         self.wait_begin = False
         while not self.nav.isTaskComplete():
             self.nav.cancelTask()
-            self.blackboard.nav_status = NAV_STATUS.CANCELED
 
 
     def update(self):
+
         if not self.points:
             try:
                 self._load_points()
@@ -97,7 +98,7 @@ class Home(py_trees.behaviour.Behaviour):
         # ---------------- END 若当前决策树不是本节点，则初始化本节点 ----------------
         
         # ---------------- START 若正在发布本节点导航点，继续导航 ----------------
-        if self.blackboard.nav_status == NAV_STATUS.RUNNING:
+        if self.blackboard.running.data == True:
             self.node.get_logger().info("导航正在进行中")
             return Status.SUCCESS
         # ---------------- END 若正在发布本节点导航点，继续导航 ----------------
@@ -116,7 +117,6 @@ class Home(py_trees.behaviour.Behaviour):
         # 特殊情况
         # 当前在补给区，并且距离下一波发弹的时间小于10s,则等待12s
 
-        self.blackboard.reach_now = self.name
 
         if self.waiting == True:        
             if time.time() > self.wait_until:
@@ -127,7 +127,7 @@ class Home(py_trees.behaviour.Behaviour):
             else:
                 self.node.get_logger().info("waiting ...")
         # 正常到达目标后等待
-        elif self.blackboard.nav_status == NAV_STATUS.SUCCEEDED :
+        elif self.blackboard.reach_goal:
 
             
             self.waiting = True

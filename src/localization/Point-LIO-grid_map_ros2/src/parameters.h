@@ -10,6 +10,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/Eigen>
+#include <algorithm>
 #include <condition_variable>
 #include <csignal>
 #include <cstring>
@@ -62,6 +63,9 @@ extern int lidar_type, pcd_save_interval;
 extern std::vector<double> gravity_init, gravity;
 extern bool runtime_pos_log, pcd_save_en, path_en;
 extern bool scan_pub_en, scan_body_pub_en, tf_send_en;
+extern bool cloud_registered_z_filter_en;
+extern double cloud_registered_leaf_size;
+extern double cloud_registered_z_min, cloud_registered_z_max;
 extern shared_ptr<Preprocess> p_pre;
 extern shared_ptr<ImuProcess> p_imu;
 extern bool is_first_frame;

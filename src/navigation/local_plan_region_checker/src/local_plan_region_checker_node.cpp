@@ -64,7 +64,7 @@ private:
         }
 
         std::vector<geometry_msgs::msg::Point> sampled_points;
-        double target_dists[] = {0.0, 2.4, 4.8, 7.2, 9.6, 12.0};
+        double target_dists[] = {0.0, 2.4, 3.8, 6.2, 8.6, 10.0};
         size_t dist_idx = 0;
         
         // Add start point

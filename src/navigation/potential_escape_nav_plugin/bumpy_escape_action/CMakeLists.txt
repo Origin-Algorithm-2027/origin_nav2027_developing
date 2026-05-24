@@ -19,6 +19,7 @@ find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(nav2_core REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
@@ -44,6 +45,7 @@ set(dependencies
   tf2_ros
   tf2_geometry_msgs
   geometry_msgs
+  std_msgs
   nav2_core
   pluginlib
   behaviortree_cpp

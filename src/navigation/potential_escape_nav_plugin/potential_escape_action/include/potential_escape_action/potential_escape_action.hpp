@@ -25,6 +25,7 @@
 #include "tf2_ros/transform_listener.h"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
+#include "std_msgs/msg/bool.hpp"
 
 namespace nav2_behavior_tree
 {
@@ -52,7 +53,11 @@ namespace nav2_behavior_tree
     ~EscapeAction();
 
     void on_tick() override;
-    // void on_wait_for_result() override;
+    void on_wait_for_result(
+        std::shared_ptr<const nav2_msgs::action::BackUp::Feedback> feedback) override;
+    BT::NodeStatus on_success() override;
+    BT::NodeStatus on_aborted() override;
+    BT::NodeStatus on_cancelled() override;
 
     static BT::PortsList providedPorts()
     {
@@ -85,6 +90,9 @@ namespace nav2_behavior_tree
     std::string robot_frame_;
     rclcpp::CallbackGroup::SharedPtr callback_group_;
     rclcpp::executors::SingleThreadedExecutor callback_group_executor_;
+    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr in_escape_pub_;
+
+    void publishInEscape(bool in_escape);
 
     nav_msgs::msg::OccupancyGrid::SharedPtr costmap;
   };

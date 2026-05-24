@@ -46,9 +46,11 @@ MISSING_FOR_FULL_MPC: Tuple[str, ...] = (
     "force_posture(optional)",
 )
 
+# 姿态可视化开关：True 开启，False 关闭
+SHOW_POSTURE_UI = False
 
 class RefereeMPCNode(Node):
-    def __init__(self) -> None:
+    def __init__(self, show_posture_ui: bool = False) -> None:
         super().__init__("Sentry_MPC")
 
         self.mpc = SentryMPC()
@@ -97,7 +99,10 @@ class RefereeMPCNode(Node):
         self.latest_referee_state: int = 0
         self.latest_best_action: int = 0
 
-        self.panel = SentryStatePanel(history_sec=60.0)
+        self.show_posture_ui = bool(show_posture_ui)
+        self.panel: Optional[SentryStatePanel] = None
+        if self.show_posture_ui:
+            self.panel = SentryStatePanel(history_sec=60.0)
 
         # -----------------------------
         # ROS interfaces
@@ -321,9 +326,7 @@ class RefereeMPCNode(Node):
     def auto_aim(self, msg: GimbalCmd) -> None:
         self.is_aim_locked = bool(msg.fire_advice)
         self.enemy_distance = float(msg.target_distance)
-        # print(f"Auto-aim update: is_aim_locked={self.is_aim_locked}, enemy_distance={self.enemy_distance:.2f}")
     def plan_callback(self, msg: Path) -> None:
-        print(11111)
         self.last_plan_time = self.now_sec()
         poses = msg.poses
         if len(poses) < 2:
@@ -344,11 +347,9 @@ class RefereeMPCNode(Node):
         now = self.now_sec()
         if self.last_plan_time is None:
             return 0.0
-        print(now,self.last_plan_time,now-self.last_plan_time)
 
         if (now - self.last_plan_time) > self.plan_timeout:
             return 0.0
-        print(self.target_distance)
         return max(0.0, self.target_distance)
 
     def force_posture_callback(self, msg: Int8) -> None:
@@ -417,21 +418,26 @@ class RefereeMPCNode(Node):
 
         self.request_posture_change(final_action)
 
-        now = self.now_sec()
-        self.panel.update_game_progress(self.latest_game_progress)
-        self.panel.add_state_sample(
-            t_sec=now,
-            referee_state_now=self.latest_referee_state,
-            request_state_change=final_action,
-            best_action=self.latest_best_action,
-        )
-        self.panel.add_cost_sample(self.mpc.last_action_costs)
+        if self.panel is not None:
+            now = self.now_sec()
+            self.panel.update_game_progress(self.latest_game_progress)
+            self.panel.add_state_sample(
+                t_sec=now,
+                referee_state_now=self.latest_referee_state,
+                request_state_change=final_action,
+                best_action=self.latest_best_action,
+            )
+            self.panel.add_cost_sample(self.mpc.last_action_costs)
 
 
 def main(args=None):
-    matplotlib.use("TkAgg")
+    show_posture_ui = SHOW_POSTURE_UI
+
+    if show_posture_ui:
+        matplotlib.use("TkAgg")
+
     rclpy.init(args=args)
-    referee_mpc_node = RefereeMPCNode()
+    referee_mpc_node = RefereeMPCNode(show_posture_ui=show_posture_ui)
     executor = MultiThreadedExecutor()
     executor.add_node(referee_mpc_node)
 
@@ -439,7 +445,12 @@ def main(args=None):
     spin_thread.start()
 
     try:
-        referee_mpc_node.panel.show()
+        if referee_mpc_node.panel is not None:
+            referee_mpc_node.panel.show()
+        else:
+            spin_thread.join()
+    except KeyboardInterrupt:
+        pass
     finally:
         executor.shutdown()
         referee_mpc_node.destroy_node()

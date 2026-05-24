@@ -11,6 +11,7 @@
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 #include "rm_interfaces/msg/gimbal_region_cmd.hpp"
+#include "std_msgs/msg/bool.hpp"
 
 #include "behaviortree_cpp/bt_factory.h"
 #include "nav2_behavior_tree/bt_action_node.hpp"
@@ -34,6 +35,11 @@ namespace nav2_behavior_tree
     ~BumpyEscapeAction() override;
 
     void on_tick() override;
+    void on_wait_for_result(
+        std::shared_ptr<const nav2_msgs::action::BackUp::Feedback> feedback) override;
+    BT::NodeStatus on_success() override;
+    BT::NodeStatus on_aborted() override;
+    BT::NodeStatus on_cancelled() override;
 
     static BT::PortsList providedPorts()
     {
@@ -69,6 +75,9 @@ namespace nav2_behavior_tree
 
     rclcpp::CallbackGroup::SharedPtr callback_group_;
     rclcpp::executors::SingleThreadedExecutor callback_group_executor_;
+    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr in_escape_pub_;
+
+    void publishInEscape(bool in_escape);
 
     // TODO: Add your private methods and variables here
   };

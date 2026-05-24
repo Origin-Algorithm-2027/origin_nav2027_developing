@@ -66,6 +66,9 @@ elseif($ENV{ROS_VERSION} EQUAL 2)
     livox_to_pointcloud2
   )
 
-  ament_auto_package()
-endif()
+  ament_auto_add_executable(livox_custom_downsample_node
+    src/livox_custom_downsample_node.cpp
+  )
 
+  ament_auto_package(INSTALL_TO_SHARE launch config)
+endif()

@@ -8,6 +8,10 @@ from referee_msg.msg import Referee
 from std_msgs.msg import Int8
 
 
+CATCH_TARGET_MIN = 0
+CATCH_TARGET_MAX = 3
+
+
 class Panel_Publisher(Node):
 
     def __init__(self, node_name='control_panel_pub'):
@@ -115,9 +119,29 @@ class Panel_Publisher(Node):
             self.pending_state_now = None
             self.pending_apply_time = None
 
+    def _sanitize_catch_targets(self):
+        hero = int(self.game_state.catch_hero)
+        engineer = int(self.game_state.catch_engineer)
+
+        hero_clamped = max(CATCH_TARGET_MIN, min(CATCH_TARGET_MAX, hero))
+        engineer_clamped = max(CATCH_TARGET_MIN, min(CATCH_TARGET_MAX, engineer))
+
+        if hero != hero_clamped:
+            self.get_logger().warning(
+                f"catch_hero out of range ({hero}), clamp to {hero_clamped}"
+            )
+            self.game_state.catch_hero = hero_clamped
+
+        if engineer != engineer_clamped:
+            self.get_logger().warning(
+                f"catch_engineer out of range ({engineer}), clamp to {engineer_clamped}"
+            )
+            self.game_state.catch_engineer = engineer_clamped
+
     def timer_callback(self):
         # 先处理延迟状态切换
         self._apply_pending_state_if_needed()
+        self._sanitize_catch_targets()
 
         # 比赛运行中才倒计时
         if (

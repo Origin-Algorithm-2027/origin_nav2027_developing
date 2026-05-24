@@ -10,23 +10,12 @@ RegionBehaviorNode::RegionBehaviorNode() : Node("region_behavior_node")
     this->declare_parameter("base_link_frame_id", "base_link");
     this->get_parameter("base_link_frame_id", base_link_frame_id_);
 
-    std::string pkg_dir = ament_index_cpp::get_package_share_directory("region_behavior");
-    this->declare_parameter("self_color", "red");
-    std::string self_color;
-    this->get_parameter("self_color", self_color);
-
-    std::string default_path;
-    if (self_color == "red")
-    {
-        default_path = pkg_dir + "/config/0409reg.yaml";
-    }
-    else
-    {
-        default_path = pkg_dir + "/config/0409reg.yaml";
-    }
+    const std::string pkg_dir = ament_index_cpp::get_package_share_directory("region_behavior");
+    const std::string default_path = pkg_dir + "/config/0409reg.yaml";
 
     this->declare_parameter("yaml_path", default_path);
     this->get_parameter("yaml_path", yaml_path_);
+    RCLCPP_INFO(this->get_logger(), "使用区域配置文件: %s", yaml_path_.c_str());
 
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_);
@@ -358,7 +347,8 @@ void RegionBehaviorNode::timer_callback()
     region_cmd_.pass_region_angle = 0.0;
     uphill_cmd_.data = false;
     nav2_msgs::msg::SpeedLimit speed_msg;
-
+    speed_msg.percentage = false;
+    speed_msg.speed_limit = 10.0;
     // 若刚离开颠簸区，先做判定，再清普通状态
     if (leave_bumpy)
     {
@@ -385,7 +375,6 @@ void RegionBehaviorNode::timer_callback()
             region_cmd_.pass_region_angle = 500.0; // 状态，表示需要停止小陀螺
             speed_msg.percentage = false;
             speed_msg.speed_limit = 0.5;
-            speed_limit_pub_->publish(speed_msg);
             waiting_times++;
             break;
         }
@@ -409,7 +398,6 @@ void RegionBehaviorNode::timer_callback()
 
         speed_msg.percentage = false;
         speed_msg.speed_limit = 1.2;
-        speed_limit_pub_->publish(speed_msg);
 
         // 可选：输出当前进度，方便调试
         if (bumpy_session_active_ && total_len_ > 1e-6)
@@ -435,6 +423,8 @@ void RegionBehaviorNode::timer_callback()
     uphill_pub_->publish(uphill_cmd_);
     gimbal_cmd_pub_->publish(region_cmd_);
     region_area_pub_->publish(area_pub_msg_);
+    speed_limit_pub_->publish(speed_msg);
+
     /* end:   每tick均要发送 */
 
     // 记录上一拍区域类型
@@ -544,7 +534,6 @@ void RegionBehaviorNode::handle_get_region(
     for (const auto &pt : request->locations)
     {
         int id = get_region_int(pt, temp_region);
-        RCLCPP_INFO(this->get_logger(), "查询点 (%.2f, %.2f) 所在区域类型: %d", pt.x, pt.y, id);
         response->region_ids.push_back(id);
     }
 }

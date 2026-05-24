@@ -73,6 +73,8 @@ Visualization Manager:
           Value: true
         base_link_fake:
           Value: true
+        enemy_base:
+          Value: true
         livox_frame:
           Value: false
         map:
@@ -86,6 +88,8 @@ Visualization Manager:
       Show Names: true
       Tree:
         map:
+          enemy_base:
+            {}
           odom:
             aft_mapped:
               base_link:
@@ -422,7 +426,7 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
-        {}
+        cmd_vel_chassis: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -500,8 +504,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.499527096748352
-        Min Value: -0.7863324880599976
+        Max Value: 1.4980008602142334
+        Min Value: -0.9451724290847778
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -619,7 +623,7 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
-        {}
+        check_points: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -681,16 +685,16 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 42.452972412109375
+      Distance: 15.502408027648926
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: -2.6755881309509277
-        Y: -1.0381743907928467
-        Z: 0.004169464111328125
+        X: 1.7730337381362915
+        Y: -4.672577857971191
+        Z: 0.0005970001220703125
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
@@ -699,7 +703,7 @@ Visualization Manager:
       Pitch: 1.5697963237762451
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 2.688575506210327
+      Yaw: 3.0894956588745117
     Saved: ~
 Window Geometry:
   Displays:
