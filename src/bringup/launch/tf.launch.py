@@ -68,7 +68,7 @@ def generate_launch_description():
     return LaunchDescription([
         buff_x_cmd,
         buff_y_cmd,
-        base_link_to_livox_node,
+        # base_link_to_livox_node,
         aft_mapped_to_base_link_node,
         # map_to_odom_node,
         map_to_buff_node,

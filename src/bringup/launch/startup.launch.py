@@ -389,7 +389,7 @@ def generate_launch_description():
             # gicp,
             rm_serial,
             # pointlio,
-            # ada_lio,
+            ada_lio,
             # fastlio ,
             container,
             referee_fake,
