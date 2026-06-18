@@ -10,12 +10,10 @@ RegionBehaviorNode::RegionBehaviorNode() : Node("region_behavior_node")
     this->declare_parameter("base_link_frame_id", "base_link");
     this->get_parameter("base_link_frame_id", base_link_frame_id_);
 
-    const std::string pkg_dir = ament_index_cpp::get_package_share_directory("region_behavior");
-    const std::string default_path = pkg_dir + "/config/0409reg.yaml";
-
+    std::string pkg_dir = ament_index_cpp::get_package_share_directory("region_behavior");
+    std::string default_path = pkg_dir + "/config/0409reg.yaml";
     this->declare_parameter("yaml_path", default_path);
     this->get_parameter("yaml_path", yaml_path_);
-    RCLCPP_INFO(this->get_logger(), "使用区域配置文件: %s", yaml_path_.c_str());
 
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_);
@@ -198,7 +196,7 @@ void RegionBehaviorNode::start_bumpy_session(
     double roll, pitch, robot_yaw;
     tf2::Matrix3x3(q).getRPY(roll, pitch, robot_yaw);
 
-    dir_yaw = std::atan2(pass_direction_.y(), pass_direction_.x());
+    double dir_yaw = std::atan2(pass_direction_.y(), pass_direction_.x());
     double angle = dir_yaw - robot_yaw;
 
     angle = std::fmod(angle + M_PI, 2 * M_PI);
@@ -266,10 +264,11 @@ void RegionBehaviorNode::finish_bumpy_session()
             tf.transform.rotation.w);
         double roll, pitch, robot_yaw;
         tf2::Matrix3x3(q).getRPY(roll, pitch, robot_yaw);
-        
+
+
         if (current_bumpy_region_area_ == "ourside")
         {
-            if (abs(robot_yaw)< M_PI/2.0)
+            if (abs(robot_yaw)< 90.0)
             { // 向中央高地
                 area_pub_msg_.area_type = rm_interfaces::msg::RegionArea::MID;
             }
@@ -281,7 +280,7 @@ void RegionBehaviorNode::finish_bumpy_session()
         }
         else if ( current_bumpy_region_area_ == "theirside")
         {
-            if (abs(robot_yaw)< M_PI/2.0)
+            if (abs(robot_yaw)< 90.0)
             { // 向敌方基地
                 area_pub_msg_.area_type = rm_interfaces::msg::RegionArea::THEIR;
             }
@@ -347,8 +346,7 @@ void RegionBehaviorNode::timer_callback()
     region_cmd_.pass_region_angle = 0.0;
     uphill_cmd_.data = false;
     nav2_msgs::msg::SpeedLimit speed_msg;
-    speed_msg.percentage = false;
-    speed_msg.speed_limit = 10.0;
+
     // 若刚离开颠簸区，先做判定，再清普通状态
     if (leave_bumpy)
     {
@@ -375,6 +373,7 @@ void RegionBehaviorNode::timer_callback()
             region_cmd_.pass_region_angle = 500.0; // 状态，表示需要停止小陀螺
             speed_msg.percentage = false;
             speed_msg.speed_limit = 0.5;
+            speed_limit_pub_->publish(speed_msg);
             waiting_times++;
             break;
         }
@@ -394,10 +393,10 @@ void RegionBehaviorNode::timer_callback()
         region_cmd_.chassis_mode = 1;
         region_cmd_.pass_special_region = 1;
         region_cmd_.pass_region_angle = in_region_angle;
-        region_cmd_.region_angle_in_map_frame = dir_yaw;
 
         speed_msg.percentage = false;
-        speed_msg.speed_limit = 1.2;
+        speed_msg.speed_limit = 1.5;
+        speed_limit_pub_->publish(speed_msg);
 
         // 可选：输出当前进度，方便调试
         if (bumpy_session_active_ && total_len_ > 1e-6)
@@ -423,8 +422,6 @@ void RegionBehaviorNode::timer_callback()
     uphill_pub_->publish(uphill_cmd_);
     gimbal_cmd_pub_->publish(region_cmd_);
     region_area_pub_->publish(area_pub_msg_);
-    speed_limit_pub_->publish(speed_msg);
-
     /* end:   每tick均要发送 */
 
     // 记录上一拍区域类型
@@ -534,6 +531,7 @@ void RegionBehaviorNode::handle_get_region(
     for (const auto &pt : request->locations)
     {
         int id = get_region_int(pt, temp_region);
+        RCLCPP_INFO(this->get_logger(), "查询点 (%.2f, %.2f) 所在区域类型: %d", pt.x, pt.y, id);
         response->region_ids.push_back(id);
     }
 }

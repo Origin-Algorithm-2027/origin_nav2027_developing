@@ -397,14 +397,14 @@ def generate_launch_description():
             p_to_l,
             fake_baselink,
             # cmd_vel_speed_test,
-            region,
+            # region,
             plan_checker,
             # TimerAction(period=4.0, actions=[icp]),
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
             TimerAction(period=8.0, actions=[calculatepose]),
-            TimerAction(period=8.0, actions=[state]),
+            # TimerAction(period=8.0, actions=[state]),
 
         ]
     )

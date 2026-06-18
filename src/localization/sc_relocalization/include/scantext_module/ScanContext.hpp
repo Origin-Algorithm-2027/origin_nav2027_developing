@@ -21,7 +21,9 @@ namespace scantext
         double max_radius = 80.0;
         double lidar_height = 2.0; // For filtering ground if needed, or just relative
         bool use_scpp = true;
-        double scpp_search_ratio = 0.2;
+        double scpp_search_ratio = 0.1;
+
+        // Cart Context (Scan Context++ TRO)
         double cart_x_unit = 5.0;
         double cart_y_unit = 2.0;
         double cart_x_max = 100.0;
@@ -69,7 +71,7 @@ namespace scantext
 
         SectorKey makeSectorKey(const SCDescriptor &sc);
 
-        CartDescriptor makeCartContext(const PointCloudType &scan, double yaw_offset = 0.0) const;
+        CartDescriptor makeCartContext(const PointCloudType &scan, double yaw_offset = 0.0);
 
         double distanceBtnCartContext(const CartDescriptor &cc1, const CartDescriptor &cc2) const;
 

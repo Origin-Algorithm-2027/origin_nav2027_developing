@@ -17,14 +17,14 @@
 namespace nav2_behaviors
 {
 
-  ResultStatus Escape::onRun(const std::shared_ptr<const EscapeAction::Goal> command)
+  Status Escape::onRun(const std::shared_ptr<const EscapeAction::Goal> command)
   {
     if (command->target.z != 0.0)
     {
       RCLCPP_INFO(
           logger_,
           "Backing Z not supported, will only move in X and Y.");
-      return ResultStatus{Status::FAILED, EscapeActionResult::INVALID_INPUT};
+      return Status::FAILED;
     }
 
     // Silently ensure that both the speed and direction are negative.
@@ -42,13 +42,13 @@ namespace nav2_behaviors
             transform_tolerance_))
     {
       RCLCPP_ERROR(logger_, "Initial robot pose is not available.");
-      return ResultStatus{Status::FAILED, EscapeActionResult::TF_ERROR};
+      return Status::FAILED;
     }
 
-    return ResultStatus{Status::SUCCEEDED, EscapeActionResult::NONE};
+    return Status::SUCCEEDED;
   }
 
-  ResultStatus Escape::onCycleUpdate()
+  Status Escape::onCycleUpdate()
   {
     rclcpp::Duration time_remaining = end_time_ - this->clock_->now();
     if (time_remaining.seconds() < 0.0 && command_time_allowance_.seconds() > 0.0)
@@ -57,7 +57,7 @@ namespace nav2_behaviors
       RCLCPP_WARN(
           logger_,
           "Exceeded time allowance before reaching the DriveOnHeading goal - Exiting DriveOnHeading");
-      return ResultStatus{Status::FAILED, EscapeActionResult::TIMEOUT};
+      return Status::FAILED;
     }
 
     geometry_msgs::msg::PoseStamped current_pose;
@@ -66,7 +66,7 @@ namespace nav2_behaviors
             this->transform_tolerance_))
     {
       RCLCPP_ERROR(logger_, "Current robot pose is not available.");
-      return ResultStatus{Status::FAILED, EscapeActionResult::TF_ERROR};
+      return Status::FAILED;
     }
 
     double diff_x = initial_pose_.pose.position.x - current_pose.pose.position.x;
@@ -79,34 +79,32 @@ namespace nav2_behaviors
     if (distance >= hypot(std::fabs(command_x_), std::fabs(command_y_)))
     {
       this->stopRobot();
-      return ResultStatus{Status::SUCCEEDED, EscapeActionResult::NONE};
+      return Status::SUCCEEDED;
     }
 
-    auto cmd_vel_stamped = std::make_unique<geometry_msgs::msg::TwistStamped>();
-    cmd_vel_stamped->header.stamp = rclcpp::Clock().now();
-    cmd_vel_stamped->header.frame_id = this->robot_base_frame_;       
-    cmd_vel_stamped->twist.angular.z = 0.0;
-    cmd_vel_stamped->twist.linear.x = command_speed / hypot(std::fabs(command_x_), std::fabs(command_y_)) * std::fabs(command_x_) * (command_x_ > 0 ? 1.0 : -1.0);
-    cmd_vel_stamped->twist.linear.y = command_speed / hypot(std::fabs(command_x_), std::fabs(command_y_)) * std::fabs(command_y_) * (command_y_ > 0 ? 1.0 : -1.0);
+    auto cmd_vel = std::make_unique<geometry_msgs::msg::Twist>();
+    cmd_vel->angular.z = 0.0;
+    cmd_vel->linear.x = command_speed / hypot(std::fabs(command_x_), std::fabs(command_y_)) * std::fabs(command_x_) * (command_x_ > 0 ? 1.0 : -1.0);
+    cmd_vel->linear.y = command_speed / hypot(std::fabs(command_x_), std::fabs(command_y_)) * std::fabs(command_y_) * (command_y_ > 0 ? 1.0 : -1.0);
 
     RCLCPP_INFO(logger_, "Publishing goal: vx = %.2f, vy = %.2f, x = %.2f, y = %.2f",
-                cmd_vel_stamped->twist.linear.x, cmd_vel_stamped->twist.linear.y, command_x_, command_y_);
+                cmd_vel->linear.x, cmd_vel->linear.y, command_x_, command_y_);
 
-    // geometry_msgs::msg::Pose2D pose2d;
-    // pose2d.x = current_pose.pose.position.x;
-    // pose2d.y = current_pose.pose.position.y;
-    // pose2d.theta = tf2::getYaw(current_pose.pose.orientation);
+    geometry_msgs::msg::Pose2D pose2d;
+    pose2d.x = current_pose.pose.position.x;
+    pose2d.y = current_pose.pose.position.y;
+    pose2d.theta = tf2::getYaw(current_pose.pose.orientation);
 
     // if (!isCollisionFree(distance, cmd_vel.get(), pose2d))
     // {
     //   this->stopRobot();
     //   RCLCPP_WARN(this->logger_, "Collision Ahead - Exiting DriveOnHeading");
-    //   return ResultStatus::FAILED;
+    //   return Status::FAILED;
     // }
 
-    this->vel_pub_->publish(std::move(cmd_vel_stamped));
+    this->vel_pub_->publish(std::move(cmd_vel));
 
-    return ResultStatus{Status::RUNNING, EscapeActionResult::NONE};
+    return Status::RUNNING;
   }
 
   bool Escape::isCollisionFree(
@@ -134,7 +132,7 @@ namespace nav2_behaviors
         break;
       }
 
-      if (!this->local_collision_checker_->isCollisionFree(pose2d, fetch_data))
+      if (!this->collision_checker_->isCollisionFree(pose2d, fetch_data))
       {
         return false;
       }

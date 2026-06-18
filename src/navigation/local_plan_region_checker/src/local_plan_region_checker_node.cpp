@@ -1,7 +1,6 @@
 #include <rclcpp/rclcpp.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
-#include <std_msgs/msg/int8.hpp>
 #include "region_behavior/srv/get_region.hpp"
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
@@ -32,9 +31,6 @@ public:
         pub_markers_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
             "/region_debug_markers", 10);
 
-        pub_force_posture_ = this->create_publisher<std_msgs::msg::Int8>(
-            "/force_posture", 10);
-
         client_get_region_ = this->create_client<region_behavior::srv::GetRegion>(
             "/region_behavior/get_region",
             rmw_qos_profile_services_default,
@@ -48,23 +44,16 @@ private:
     rclcpp::CallbackGroup::SharedPtr callback_group_;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr sub_plan_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pub_markers_;
-    rclcpp::Publisher<std_msgs::msg::Int8>::SharedPtr pub_force_posture_;
     rclcpp::Client<region_behavior::srv::GetRegion>::SharedPtr client_get_region_;
     std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
     std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
 
     void planCallback(const nav_msgs::msg::Path::SharedPtr msg)
     {
-        std_msgs::msg::Int8 force_posture_msg;
-        force_posture_msg.data = 0;
-
-        if (msg->poses.empty() || msg->poses.size() < 2) {
-            pub_force_posture_->publish(force_posture_msg);
-            return;
-        }
+        if (msg->poses.empty() || msg->poses.size() < 2) return;
 
         std::vector<geometry_msgs::msg::Point> sampled_points;
-        double target_dists[] = {0.0, 2.4, 3.8, 6.2, 8.6, 10.0};
+        double target_dists[] = {0.0, 2.4, 4.8, 7.2, 9.6, 12.0};
         size_t dist_idx = 0;
         
         // Add start point
@@ -118,10 +107,7 @@ private:
         }
         pub_markers_->publish(ma);
 
-        if (sampled_points.empty()) {
-            pub_force_posture_->publish(force_posture_msg);
-            return;
-        }
+        if (sampled_points.empty()) return;
 
         // Transform to map frame
         std::vector<geometry_msgs::msg::Point> map_points;
@@ -135,7 +121,6 @@ private:
                 // Just try lookup.
                 if (!tf_buffer_->canTransform(target_frame, msg->header.frame_id, tf2::TimePointZero)) {
                     RCLCPP_WARN(this->get_logger(), "Cannot transform from %s to %s", msg->header.frame_id.c_str(), target_frame.c_str());
-                    pub_force_posture_->publish(force_posture_msg);
                     return; 
                 }
             }
@@ -153,7 +138,6 @@ private:
             }
         } catch (const tf2::TransformException & ex) {
             RCLCPP_WARN(this->get_logger(), "TF Exception: %s", ex.what());
-            pub_force_posture_->publish(force_posture_msg);
             return;
         }
 
@@ -180,28 +164,22 @@ private:
              {
                  try {
                      auto response = result_future.get();
-                     bool robot_in_bumpy_region = false;
-                     if (!response->region_ids.empty() && response->region_ids[0] == 1)
-                     {
-                         robot_in_bumpy_region = true;
-                     }
-
                      for (size_t k = 0; k < response->region_ids.size(); ++k)
                      {
-
-                         if (response->region_ids[k] == 1)
+                         if (response->region_ids[k] != -1)
                          {
-                            RCLCPP_INFO(this->get_logger(), "Approaching Region ID: %d", response->region_ids[k]);
-                            robot_in_bumpy_region = true;
-
+                             RCLCPP_INFO(this->get_logger(), "Approaching Region ID: %d", response->region_ids[k]);
+                             // Don't return yet, check all? "if one ... in specified region" -> output.
+                             // Maybe we want to know WHICH one?
+                             // I'll output and return, or output all?
+                             // "if one of six ... output diagnostic info"
+                             success = true;
+                             return; 
                          }
                      }
-
-                     force_posture_msg.data = robot_in_bumpy_region ? 3 : 0;
-                     pub_force_posture_->publish(force_posture_msg);
                      success = true;
                      return;
-                  } catch (const std::exception &e) {
+                 } catch (const std::exception &e) {
                      RCLCPP_WARN(this->get_logger(), "Service call exception: %s", e.what());
                  }
              }
@@ -212,7 +190,6 @@ private:
         }
         if (!success) {
             RCLCPP_ERROR(this->get_logger(), "Failed to get region info after retries.");
-            pub_force_posture_->publish(force_posture_msg);
         }
     }
 };

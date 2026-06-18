@@ -8,6 +8,8 @@
 #include <pcl/point_types.h>
 #include <Eigen/Dense>
 
+#include <small_gicp/pcl/pcl_point.hpp>
+
 #include "scantext_module/ScanContext.hpp"
 
 namespace scantext
@@ -22,12 +24,15 @@ namespace scantext
         int index;
         double time;
         Eigen::Isometry3d pose;
-        std::string cloud_path;
-        std::string descriptor_cache_path;
         ScanContext::PointCloudType::Ptr cloud;
         ScanContext::SCDescriptor descriptor;
         ScanContext::RingKey ring_key;
         ScanContext::CartDescriptor cart_descriptor;
+
+        // 预处理后的协方差点云,已经在 map 系。
+        // 由 MappingCore::precomputeForRegistration 在加载/添加 keyframe 后填充。
+        // 用于 GICP 时直接复用,避免每次 ICP 重新做体素采样 + 协方差估计 + 邻居 KD-tree。
+        pcl::PointCloud<pcl::PointCovariance>::Ptr cov_cloud_map;
     };
 
     /**
@@ -87,6 +92,18 @@ namespace scantext
 
         // Get all keyframes (thread safe)
         std::vector<std::shared_ptr<KeyFrame>> getKeyFrames();
+
+        /**
+         * @brief 给所有已加载的 keyframe 预计算 GICP 用的协方差点云(in map frame)。
+         *
+         * 调用一次,后续重定位 ICP 直接复用 kf->cov_cloud_map,不再每帧重做
+         * 体素采样 + 协方差估计 + 邻居 KD-tree。
+         *
+         * @param leaf            体素采样的 leaf size,要和 RelocalizationCore::Config::local_map_voxel_leaf 一致
+         * @param num_neighbors   协方差估计用的邻居数
+         * @param num_threads     OpenMP 线程数
+         */
+        void precomputeForRegistration(double leaf, int num_neighbors, int num_threads);
 
         bool addFrameWithSC(const ScanContext::PointCloudType::Ptr &cloud,
                             const Eigen::Isometry3d &pose,

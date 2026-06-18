@@ -143,7 +143,10 @@ class RNode(Node):
                 (37, 38, '<B', 'rush_home', '冲家'),
                 (38, 39, '<B', 'bumpy_exist_enemy', '路段有人'),
                 (39, 40, '<B', 'enemy_base_flower', '对方基地开花'),
-                (40, 41, '<B', 'could_fire', '发射机构'),                
+                (40, 41, '<B', 'could_fire', '发射机构'),         
+                
+                #过洞pitch  2展开1折叠
+                (41, 42, '<B', 'head_status', '折叠pitch状态 uint8'),              
                 ]    
             referee_data = Referee()
             referee_data = self.pack_ros_message(fields, message, referee_data)
@@ -174,6 +177,9 @@ class RNode(Node):
                 # 子弹信息
                 (44, 48, '<f', 'bullet_speed', '子弹速度 float32'),
                 (48, 49, '<B', 'bullet_shoot_num', '子弹发射数量 uint8'),
+
+                
+
             # print(message)
 
             ]  

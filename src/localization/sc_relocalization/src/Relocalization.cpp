@@ -2,7 +2,6 @@
 
 #include "scantext_module/Relocalization.hpp"
 #include <pcl/common/transforms.h>
-#include <pcl/filters/voxel_grid.h>
 #include <small_gicp/util/downsampling_omp.hpp>
 #include <small_gicp/util/normal_estimation_omp.hpp>
 #include <small_gicp/ann/kdtree_omp.hpp>
@@ -181,88 +180,124 @@ std::vector<int> RelocalizationCore::queryRingKeyCandidatesLocked(const ScanCont
     return out;
 }
 
-ScanContext::PointCloudType::Ptr RelocalizationCore::voxelDownsample(
-    const ScanContext::PointCloudType::Ptr& in, double leaf) const
+pcl::PointCloud<pcl::PointCovariance>::Ptr
+RelocalizationCore::buildLocalCovSubmapLocked(int center_idx) const
 {
-    if (!in) return in;
-    if (leaf <= 1e-6) return in;
-
-    pcl::VoxelGrid<ScanContext::PointType> vg;
-    vg.setLeafSize(static_cast<float>(leaf), static_cast<float>(leaf), static_cast<float>(leaf));
-    vg.setInputCloud(in);
-
-    auto out = std::make_shared<ScanContext::PointCloudType>();
-    vg.filter(*out);
-    return out;
-}
-
-ScanContext::PointCloudType::Ptr RelocalizationCore::buildLocalSubmapLocked(int center_idx) const {
-    if (center_idx < 0 || center_idx >= static_cast<int>(map_keyframes_.size())) return nullptr;
+    if (center_idx < 0 || center_idx >= static_cast<int>(map_keyframes_.size()))
+        return nullptr;
 
     const int N = static_cast<int>(map_keyframes_.size());
     const int win = config_.local_submap_kf_num;
-
     const int s = std::max(0, center_idx - win);
     const int e = std::min(N - 1, center_idx + win);
 
-    auto submap = std::make_shared<ScanContext::PointCloudType>();
-    submap->reserve(500000);
+    auto submap = std::make_shared<pcl::PointCloud<pcl::PointCovariance>>();
+
+    // 估算 reserve 大小,避免反复扩容
+    size_t total = 0;
+    for (int i = s; i <= e; ++i) {
+        const auto& kf = map_keyframes_[i];
+        if (kf && kf->cov_cloud_map) total += kf->cov_cloud_map->size();
+    }
+    submap->reserve(total);
 
     for (int i = s; i <= e; ++i) {
         const auto& kf = map_keyframes_[i];
-        if (!kf || !kf->cloud || kf->cloud->empty()) continue;
-
-        ScanContext::PointCloudType tmp;
-        const Eigen::Isometry3d pose_for_submap = projectTo4DoF(kf->pose);
-        pcl::transformPointCloud(*kf->cloud, tmp, pose_for_submap.matrix());
-        *submap += tmp;
+        if (!kf || !kf->cov_cloud_map || kf->cov_cloud_map->empty()) continue;
+        // 协方差点云已经在 map 系,直接 append
+        *submap += *(kf->cov_cloud_map);
     }
 
-    // 降采样
-    submap = voxelDownsample(submap, config_.local_map_voxel_leaf);
     return submap;
 }
 
-bool RelocalizationCore::runICP(const ScanContext::PointCloudType::Ptr& source_base,
-                                const ScanContext::PointCloudType::Ptr& target_map,
+pcl::PointCloud<pcl::PointCovariance>::Ptr
+RelocalizationCore::preprocessQuery(const ScanContext::PointCloudType::Ptr& cloud_base) const
+{
+    if (!cloud_base || cloud_base->empty()) return nullptr;
+
+    const int num_threads = std::max(1, config_.gicp_num_threads);
+    const int num_neighbors = std::max(5, config_.gicp_num_neighbors);
+    const double leaf = config_.query_voxel_leaf > 1e-6 ? config_.query_voxel_leaf : 0.5;
+
+    auto src_cov = small_gicp::voxelgrid_sampling_omp<
+        pcl::PointCloud<pcl::PointXYZI>,
+        pcl::PointCloud<pcl::PointCovariance>>(*cloud_base, leaf);
+    if (!src_cov || src_cov->size() < 20) return nullptr;
+
+    small_gicp::estimate_covariances_omp(*src_cov, num_neighbors, num_threads);
+    return src_cov;
+}
+
+bool RelocalizationCore::runICP(const pcl::PointCloud<pcl::PointCovariance>::Ptr& src_cov,
+                                const pcl::PointCloud<pcl::PointCovariance>::Ptr& tgt_cov,
                                 const Eigen::Isometry3d& init_map_T_base,
                                 Eigen::Isometry3d& refined_map_T_base,
                                 double& fitness) const
 {
-    if (!source_base || !target_map) return false;
-    if (source_base->empty() || target_map->empty()) return false;
-
-    auto src = voxelDownsample(source_base, config_.query_voxel_leaf);
-    auto tgt = voxelDownsample(target_map, config_.local_map_voxel_leaf);
-    if (!src || !tgt || src->size() < 20 || tgt->size() < 20) return false;
-
-    auto src_cov = small_gicp::voxelgrid_sampling_omp<pcl::PointCloud<pcl::PointXYZI>, pcl::PointCloud<pcl::PointCovariance>>(
-        *src, config_.query_voxel_leaf);
-    auto tgt_cov = small_gicp::voxelgrid_sampling_omp<pcl::PointCloud<pcl::PointXYZI>, pcl::PointCloud<pcl::PointCovariance>>(
-        *tgt, config_.local_map_voxel_leaf);
-    if (!src_cov || !tgt_cov || src_cov->size() < 20 || tgt_cov->size() < 20) return false;
+    if (!src_cov || !tgt_cov) return false;
+    if (src_cov->size() < 20 || tgt_cov->size() < 20) return false;
 
     const int num_threads = std::max(1, config_.gicp_num_threads);
-    const int num_neighbors = std::max(5, config_.gicp_num_neighbors);
 
-    small_gicp::estimate_covariances_omp(*src_cov, num_neighbors, num_threads);
-    small_gicp::estimate_covariances_omp(*tgt_cov, num_neighbors, num_threads);
-
+    // target 侧 KD-tree(局部子图变了所以必须每次重建,但点云已带协方差)
     auto tgt_tree = std::make_shared<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>>(
         tgt_cov, small_gicp::KdTreeBuilderOMP(num_threads));
 
     small_gicp::Registration<small_gicp::GICPFactor, small_gicp::ParallelReductionOMP> gicp;
     gicp.reduction.num_threads = num_threads;
+
+    // ----- 第一段:宽对应阈值,粗对齐 -----
     gicp.rejector.max_dist_sq = config_.icp_max_corr_dist * config_.icp_max_corr_dist;
     gicp.optimizer.max_iterations = config_.icp_max_iter;
 
-    const Eigen::Isometry3d init = projectTo4DoF(init_map_T_base);
-    auto result = gicp.align(*tgt_cov, *src_cov, *tgt_tree, init);
+    const Eigen::Isometry3d init_coarse = projectTo4DoF(init_map_T_base);
+    auto result = gicp.align(*tgt_cov, *src_cov, *tgt_tree, init_coarse);
     if (!result.converged) return false;
 
-    const double denom = static_cast<double>(std::max<size_t>(1, result.num_inliers));
-    fitness = result.error / denom;
-    refined_map_T_base = projectTo4DoF(result.T_target_source);
+    Eigen::Isometry3d T_curr = result.T_target_source;
+    size_t num_inliers = result.num_inliers;
+    double error = result.error;
+
+    // ----- 第二段:窄对应阈值,精修 -----
+    if (config_.icp_max_corr_dist_fine > 0.0 &&
+        config_.icp_max_corr_dist_fine < config_.icp_max_corr_dist) {
+        gicp.rejector.max_dist_sq = config_.icp_max_corr_dist_fine * config_.icp_max_corr_dist_fine;
+        gicp.optimizer.max_iterations = std::max(1, config_.icp_max_iter_fine);
+        auto result2 = gicp.align(*tgt_cov, *src_cov, *tgt_tree, T_curr);
+        if (result2.converged) {
+            T_curr = result2.T_target_source;
+            num_inliers = result2.num_inliers;
+            error = result2.error;
+        }
+    }
+
+    // ----- 4DoF 投影 + 投影后小迭代,让 fitness 与最终位姿一致 -----
+    if (config_.use_4dof) {
+        const Eigen::Isometry3d T_4dof = projectTo4DoF(T_curr);
+        if (config_.icp_max_iter_4dof_refine > 0) {
+            // 用 4DoF 位姿做初值,在窄阈值下再迭代几次,
+            // 让 GICP 内部 evaluate 出来的 fitness 对应的就是 4DoF 解
+            const double refine_dist = (config_.icp_max_corr_dist_fine > 0.0
+                                            ? config_.icp_max_corr_dist_fine
+                                            : config_.icp_max_corr_dist);
+            gicp.rejector.max_dist_sq = refine_dist * refine_dist;
+            gicp.optimizer.max_iterations = config_.icp_max_iter_4dof_refine;
+            auto result3 = gicp.align(*tgt_cov, *src_cov, *tgt_tree, T_4dof);
+            // 收敛与否都接受这一步:它的目的是把 fitness 重新评在 4DoF 附近
+            T_curr = projectTo4DoF(result3.T_target_source);
+            num_inliers = result3.num_inliers;
+            error = result3.error;
+        } else {
+            T_curr = T_4dof;
+        }
+    }
+
+    refined_map_T_base = T_curr;
+
+    // fitness 用 RMSE(米),不依赖 num_inliers 的绝对数量,阈值有物理含义
+    const double denom = static_cast<double>(std::max<size_t>(1, num_inliers));
+    fitness = std::sqrt(error / denom);
     return true;
 }
 
@@ -298,6 +333,10 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
     if (map_keyframes_.empty()) return false;
     if (!cloud_ds || cloud_ds->empty()) return false;
 
+    // 整个 updateFromSC 共用一份 query 协方差点云,3 个候选 ICP 都复用
+    auto src_cov = preprocessQuery(cloud_ds);
+    if (!src_cov) return false;
+
     // 0) 手动 initialpose：优先用 ICP 在手动初值附近收敛一次
     if (has_manual_init_) {
         // 找最近 keyframe 当中心（简单做法：线性找最近位置）
@@ -308,20 +347,33 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
             if (d < best_d) { best_d = d; best = i; }
         }
 
-        auto submap = buildLocalSubmapLocked(best);
+        auto tgt_cov = buildLocalCovSubmapLocked(best);
         Eigen::Isometry3d refined;
         double fit = 1e9;
-        bool ok = runICP(cloud_ds, submap, projectTo4DoF(manual_init_pose_), refined, fit);
+        bool ok = runICP(src_cov, tgt_cov, manual_init_pose_, refined, fit);
 
         if (ok && fit < config_.icp_fitness_thresh) {
             map_odom_transform_ = refined * odom_pose.inverse();
             is_localized_ = true;
             has_manual_init_ = false;
+            state_ = ReloState::SUCC;
             return true;
         } else {
-            // 手动初值没收敛，不直接判丢，继续走 SC 流程
-            has_manual_init_ = false;
+            // 收敛失败:
+            //   - SC 粗定位开启时,清掉手动初值,fallthrough 走 SC 流程
+            //   - SC 粗定位关闭时,保留手动初值,下一帧继续用同一个初值重试
+            if (config_.use_sc_coarse) {
+                has_manual_init_ = false;
+            } else {
+                state_ = ReloState::FAIL;
+                return false;
+            }
         }
+    }
+
+    // SC 粗定位关闭且没有手动初值:无法继续
+    if (!config_.use_sc_coarse) {
+        return false;
     }
 
     // 1) RingKey KD-tree 获取候选
@@ -331,6 +383,7 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
     // 2) 对候选做 SC 精匹配（带 shift）
     std::vector<Candidate> cands;
     cands.resize(cand_idx.size()); // Pre-allocate for OpenMP
+    std::unordered_map<int, ScanContext::CartDescriptor> query_cart_cache;
 
     const int num_sector = scan_context_.getParams().num_sector;
 
@@ -359,9 +412,25 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
         Candidate c;
         c.idx = idx;
         c.sc_dist = sc_dist;
-        c.match_dist = sc_dist;
         c.shift = shift;
         c.init_pose = projectTo4DoF(kf->pose * Eigen::Isometry3d(Rz)); // map_T_base 初值（平移用 keyframe 平移）
+
+        if (config_.use_cart_context && cloud_ds && !cloud_ds->empty() &&
+            kf->cart_descriptor.size() > 0) {
+            auto it = query_cart_cache.find(shift);
+            if (it == query_cart_cache.end()) {
+                auto query_cart = scan_context_.makeCartContext(*cloud_ds, yaw_diff);
+                it = query_cart_cache.emplace(shift, std::move(query_cart)).first;
+            }
+
+            c.cart_dist = scan_context_.distanceBtnCartContext(it->second, kf->cart_descriptor);
+            c.match_dist = (1.0 - config_.cart_weight) * c.sc_dist + config_.cart_weight * c.cart_dist;
+            if (c.cart_dist > config_.cart_dist_thresh) {
+                c.idx = -1;
+            }
+        } else {
+            c.match_dist = c.sc_dist;
+        }
         cands[i] = c;
     }
 
@@ -379,57 +448,8 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
     }
 
     std::sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b){
-        return a.sc_dist < b.sc_dist;
+        return a.match_dist < b.match_dist;
     });
-
-    const int scTopK = std::max(1, std::min(config_.sc_top_k, static_cast<int>(cands.size())));
-    cands.resize(scTopK);
-
-    if (config_.use_cart_context) {
-        std::unordered_map<int, ScanContext::CartDescriptor> query_cart_cache;
-        query_cart_cache.reserve(cands.size());
-        for (auto& c : cands) {
-            const auto& kf = map_keyframes_[c.idx];
-            if (!kf || !cloud_ds) {
-                continue;
-            }
-
-            const double yaw_diff = -static_cast<double>(c.shift) * 2.0 * M_PI / static_cast<double>(num_sector);
-            auto it = query_cart_cache.find(c.shift);
-            if (it == query_cart_cache.end()) {
-                it = query_cart_cache.emplace(c.shift, scan_context_.makeCartContext(*cloud_ds, yaw_diff)).first;
-            }
-            c.cart_dist = scan_context_.distanceBtnCartContext(kf->cart_descriptor, it->second);
-            if (std::isfinite(c.cart_dist)) {
-                c.match_dist = (1.0 - config_.cart_weight) * c.sc_dist + config_.cart_weight * c.cart_dist;
-            }
-        }
-
-        std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b){
-            return a.match_dist < b.match_dist;
-        });
-    }
-
-    std::vector<Candidate> diverse_cands;
-    diverse_cands.reserve(cands.size());
-    for (const auto& cand : cands) {
-        bool separated = true;
-        if (config_.min_candidate_separation > 0.0) {
-            for (const auto& kept : diverse_cands) {
-                const double dist = (map_keyframes_[cand.idx]->pose.translation() -
-                                     map_keyframes_[kept.idx]->pose.translation()).norm();
-                if (dist < config_.min_candidate_separation) {
-                    separated = false;
-                    break;
-                }
-            }
-        }
-
-        if (separated || diverse_cands.empty()) {
-            diverse_cands.push_back(cand);
-        }
-    }
-    cands = std::move(diverse_cands);
 
     // 3) 取 topM 做 ICP refine（只做少量，保证快）
     const int topM = std::min(config_.icp_top_k, static_cast<int>(cands.size()));
@@ -442,12 +462,12 @@ bool RelocalizationCore::updateFromSC(const ScanContext::SCDescriptor& sc,
 
     for (int i = 0; i < topM; ++i) {
         auto& c = cands[i];
-        auto submap = buildLocalSubmapLocked(c.idx);
-        if (!submap || submap->empty()) continue;
+        auto tgt_cov = buildLocalCovSubmapLocked(c.idx);
+        if (!tgt_cov || tgt_cov->empty()) continue;
 
         Eigen::Isometry3d refined;
         double fit = 1e9;
-        bool ok = runICP(cloud_ds, submap, c.init_pose, refined, fit);
+        bool ok = runICP(src_cov, tgt_cov, c.init_pose, refined, fit);
         c.icp_ok = ok;
         c.icp_fitness = fit;
         c.refined_pose = refined;

@@ -90,7 +90,7 @@ private:
     int waiting_times = 0;
     int exp_waiting_times = 50;
     float in_region_angle = 0.0;
-    double dir_yaw = 0.0;
+
 
 
     // ========= 穿越判定相关状态初始化 =========

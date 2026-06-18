@@ -10,6 +10,8 @@
 #include <pcl/point_types.h>
 
 #include <flann/flann.hpp>   // NEW: 高维 KD-tree
+#include <small_gicp/pcl/pcl_point.hpp>
+#include <small_gicp/ann/kdtree_omp.hpp>
 #include "common/eigen_types.h"
 #include "scantext_module/ScanContext.hpp"
 #include "scantext_module/Mapping.hpp"
@@ -23,16 +25,22 @@ public:
         int ringkey_top_k = 10;     // KD-tree 取 topK (Optimized)
         int sc_top_k      = 10;     // SC 精匹配保留 topM
         int icp_top_k     = 3;      // 最后做 ICP 的候选数
-        bool use_cart_context = true;
-        double cart_weight = 0.20;
-        double min_candidate_separation = 10.0;
 
         double sc_dist_thresh = 0.5;      // SC 距离阈值（越小越像）
         double icp_fitness_thresh = 0.05; // ICP fitness 阈值 (Strict 0.05m)
 
+        // Scan Context++ (Cart Context) fusion
+        bool   use_cart_context = true;
+        double cart_weight = 0.35;        // final = (1-w)*sc + w*cart
+        double cart_dist_thresh = 1.0;    // optional gate
+
         // --- ICP params ---
-        double icp_max_corr_dist = 2.0;
-        int    icp_max_iter = 30;         // (Optimized <= 30)
+        // 两段式 ICP:第一段宽阈值粗对齐,第二段窄阈值精修
+        double icp_max_corr_dist = 2.0;       // 第一段对应距离阈值
+        double icp_max_corr_dist_fine = 0.5;  // 第二段对应距离阈值(精修)
+        int    icp_max_iter = 30;             // 单段最大迭代数
+        int    icp_max_iter_fine = 15;        // 精修段最大迭代数
+        int    icp_max_iter_4dof_refine = 5;  // 4DoF 投影后再迭代的次数(对齐 fitness 与最终位姿)
         int    gicp_num_threads = 4;
         int    gicp_num_neighbors = 20;
 
@@ -47,6 +55,10 @@ public:
 
         // --- index rebuild ---
         int rebuild_index_every_n = 50;    // 新增 keyframe 累积到 N 再重建 KD-tree
+
+        // --- coarse-search bypass ---
+        // false: 跳过 RingKey/SC/Cart 全部粗匹配,直接用外部初值(YAML 或 /initialpose) 做 GICP
+        bool use_sc_coarse = true;
     };
 
     enum class ReloState {
@@ -133,11 +145,16 @@ private:
     void rebuildIndexLocked();
     std::vector<int> queryRingKeyCandidatesLocked(const ScanContext::RingKey& rk) const;
 
-    ScanContext::PointCloudType::Ptr buildLocalSubmapLocked(int center_idx) const;
-    ScanContext::PointCloudType::Ptr voxelDownsample(const ScanContext::PointCloudType::Ptr& in, double leaf) const;
+    // 由预处理过的 keyframe 协方差点云拼出局部子图(已在 map 系)
+    pcl::PointCloud<pcl::PointCovariance>::Ptr buildLocalCovSubmapLocked(int center_idx) const;
 
-    bool runICP(const ScanContext::PointCloudType::Ptr& source_base,
-                const ScanContext::PointCloudType::Ptr& target_map,
+    // 把 query 点云预处理成协方差点云(一次,3 个候选 ICP 共用)
+    pcl::PointCloud<pcl::PointCovariance>::Ptr preprocessQuery(
+        const ScanContext::PointCloudType::Ptr& cloud_base) const;
+
+    // 两段式 GICP + 4DoF 投影后小迭代刷新 fitness
+    bool runICP(const pcl::PointCloud<pcl::PointCovariance>::Ptr& src_cov,
+                const pcl::PointCloud<pcl::PointCovariance>::Ptr& tgt_cov,
                 const Eigen::Isometry3d& init_map_T_base,
                 Eigen::Isometry3d& refined_map_T_base,
                 double& fitness) const;

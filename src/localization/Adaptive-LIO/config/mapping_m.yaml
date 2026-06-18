@@ -17,10 +17,10 @@ common:
   # Fusion frame alignment
   # Assume IMU frame == aft_mapped frame.
   # Relative transform aft_mapped -> base_link: [x, y, z, roll, pitch, yaw] (m, rad)
-  fusion_aft_to_base_xyzrpy: [-0.04, 0.165, -0.33, 0, 0, 0]
+  fusion_aft_to_base_xyzrpy: [0.0, 0.281, -0.236, 0, 0, 0]
   fusion_base_link_frame: base_link
   fusion_restamp_tf_to_now: true   # 发布 TF 时使用当前 ROS 时间，避免处理积压导致 TF 越跑越旧
-  fusion_max_path_poses: 2000      # 限制 odometry_path 长度，避免路径消息无限增大拖慢发布链路
+  fusion_max_path_poses: 300       # 限制 odometry_path 长度，避免路径消息无限增大拖慢发布链路
 
 mapping:
   extrinsic_est_en: true
@@ -53,7 +53,7 @@ aux_lidar:
 odometry:
   surf_res: 0.5
   log_print: false
-  max_num_iteration: 10
+  max_num_iteration: 4
   # ct_icp
   icpmodel: CT_POINT_TO_PLANE # Options: [CT_POINT_TO_PLANE, POINT_TO_PLANE]
   size_voxel_map: 0.5 # The voxel size of in the voxel map
@@ -72,8 +72,8 @@ odometry:
   power_planarity: 2.0
   num_closest_neighbors: 1
 
-  sampling_rate: 1.5
-  max_num_residuals: 1200
+  sampling_rate: 0.8
+  max_num_residuals: 500
   min_num_residuals: 50
   motion_compensation: CONSTANT_VELOCITY #NONE, CONSTANT_VELOCITY, ITERATIVE, CONTINUOUS
   beta_location_consistency: 0.001
@@ -83,6 +83,13 @@ odometry:
 
   thres_translation_norm: 0.01 # m
   thres_orientation_norm: 0.1 # deg
+  fov_segment_stride: 2 # 降低地图裁剪频率，减轻后台维护开销
+  sparse_scene_distance_thresh: 20.0 # 超过该距离按稀疏远场点处理，减少邻域搜索成本
+  sparse_nearest_neighbor_ratio: 3.0 # 最近邻距离上限 = max_dist_to_plane_icp * ratio
+  sparse_min_planarity: 0.15 # 几何结构太弱则不进入残差构造
+  map_update_translation_trigger: 0.15 # m，位移不足时跳过部分地图维护
+  map_update_rotation_trigger: 0.03 # rad，转动不足时跳过部分地图维护
+  map_update_max_skip_frames: 3 # 最多连续跳过多少帧地图维护
 
   satu_acc: 19.5 # the saturation value of IMU's acceleration. not related to the units
   satu_gyro: 16 # the saturation value of IMU's angular velocity. not related to the units
@@ -90,7 +97,7 @@ odometry:
 cloud_pub:
   max_z_filter: 1.5 # the roof must be filtered
   min_z_filter: -1.0 
-  space_down_sample: 0.07 # should not larger than 0.05
+  space_down_sample: 0.05 # should not larger than 0.05
   enable_body_filter: true
   body_filter_x_min: -0.6 # 车体系盒滤波范围，可按车体前后尺寸调整
   body_filter_x_max: 0.6
@@ -100,7 +107,7 @@ cloud_pub:
   body_filter_z_max: 0.3
 
 mapping_module:
-  enable_mapping: false
+  enable_mapping: false # false 时直接关闭 Scan Context 回调与后台 worker
   keyframe_dist_thresh: 1.0
   keyframe_angle_thresh: 0.8
   map_save_path: "./map_scantext.pcd"

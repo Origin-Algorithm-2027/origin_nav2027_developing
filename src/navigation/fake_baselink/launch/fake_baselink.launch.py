@@ -5,7 +5,7 @@ from launch_ros.actions import Node
 from launch_ros.actions import LoadComposableNodes
 from launch_ros.descriptions import ComposableNode
 def generate_launch_description():
-    use_sim_time = LaunchConfiguration('use_sim_time', default='false')
+    use_sim_time = LaunchConfiguration('use_sim_time', default='true')
 
     fake_vel_transform_node = Node(
         package='fake_baselink',
@@ -13,8 +13,8 @@ def generate_launch_description():
         output='screen',
         parameters=[{
             'use_sim_time': use_sim_time,
-            'odom_frame_id':'odom',
-            'forward_distance':0.2
+            # 'odom_frame_id':'odom',
+            # 'forward_distance':0.2
         }]
     )
 

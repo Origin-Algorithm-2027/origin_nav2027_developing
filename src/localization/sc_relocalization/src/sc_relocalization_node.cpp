@@ -68,7 +68,18 @@ public:
             RCLCPP_FATAL(get_logger(), "Failed to load map: %s", map_path.c_str());
             throw std::runtime_error("Map load failed");
         }
+
+        // 预计算每个 keyframe 的协方差点云(in map frame),后续 ICP 直接复用
+        // leaf / num_neighbors / num_threads 必须和 RelocalizationCore 用的一致
+        mapping_core_->precomputeForRegistration(
+            relo_cfg_local_map_voxel_leaf_,
+            relo_cfg_gicp_num_neighbors_,
+            relo_cfg_gicp_num_threads_);
+
         relo_core_->setMap(mapping_core_->getKeyFrames());
+
+        /* ---------------- Initial Pose Seeding ---------------- */
+        applyInitialPose();
 
         /* ---------------- TF ---------------- */
         tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
@@ -120,6 +131,11 @@ private:
         declare_parameter<std::string>("map_path", "");
         declare_parameter<std::string>("odom_frame", "odom");
         declare_parameter<std::string>("base_frame", "aft_mapped");
+        declare_parameter<bool>("use_initial_pose_from_param", false);
+        declare_parameter<double>("initial_x", 0.0);
+        declare_parameter<double>("initial_y", 0.0);
+        declare_parameter<double>("initial_z", 0.0);
+        declare_parameter<double>("initial_yaw", 0.0);
     }
 
     /* ========================================================= */
@@ -134,8 +150,14 @@ private:
         cfg.icp_top_k = node["icp_top_k"].as<int>();
         cfg.sc_dist_thresh = node["sc_dist_thresh"].as<double>();
         cfg.icp_fitness_thresh = node["icp_fitness_thresh"].as<double>();
+        if (node["use_cart_context"]) cfg.use_cart_context = node["use_cart_context"].as<bool>();
+        if (node["cart_weight"]) cfg.cart_weight = node["cart_weight"].as<double>();
+        if (node["cart_dist_thresh"]) cfg.cart_dist_thresh = node["cart_dist_thresh"].as<double>();
         cfg.icp_max_corr_dist = node["icp_max_corr_dist"].as<double>();
         cfg.icp_max_iter = node["icp_max_iter"].as<int>();
+        if (node["icp_max_corr_dist_fine"]) cfg.icp_max_corr_dist_fine = node["icp_max_corr_dist_fine"].as<double>();
+        if (node["icp_max_iter_fine"]) cfg.icp_max_iter_fine = node["icp_max_iter_fine"].as<int>();
+        if (node["icp_max_iter_4dof_refine"]) cfg.icp_max_iter_4dof_refine = node["icp_max_iter_4dof_refine"].as<int>();
         cfg.local_submap_kf_num = node["local_submap_kf_num"].as<int>();
         cfg.local_map_voxel_leaf = node["local_map_voxel_leaf"].as<double>();
         cfg.query_voxel_leaf = node["query_voxel_leaf"].as<double>();
@@ -144,29 +166,105 @@ private:
         if (node["gicp_num_neighbors"]) cfg.gicp_num_neighbors = node["gicp_num_neighbors"].as<int>();
         if (node["use_4dof"]) cfg.use_4dof = node["use_4dof"].as<bool>();
         if (node["gravity_align"]) cfg.gravity_align = node["gravity_align"].as<bool>();
-        if (node["use_cart_context"]) cfg.use_cart_context = node["use_cart_context"].as<bool>();
-        if (node["cart_weight"]) cfg.cart_weight = node["cart_weight"].as<double>();
-        if (node["min_candidate_separation"]) cfg.min_candidate_separation = node["min_candidate_separation"].as<double>();
-
-        scantext::SCParams sc_cfg;
-        if (node["scantext"]) {
-            auto sc_node = node["scantext"];
-            if (sc_node["num_ring"]) sc_cfg.num_ring = sc_node["num_ring"].as<int>();
-            if (sc_node["num_sector"]) sc_cfg.num_sector = sc_node["num_sector"].as<int>();
-            if (sc_node["max_radius"]) sc_cfg.max_radius = sc_node["max_radius"].as<double>();
-            if (sc_node["lidar_height"]) sc_cfg.lidar_height = sc_node["lidar_height"].as<double>();
-            if (sc_node["use_scpp"]) sc_cfg.use_scpp = sc_node["use_scpp"].as<bool>();
-            if (sc_node["scpp_search_ratio"]) sc_cfg.scpp_search_ratio = sc_node["scpp_search_ratio"].as<double>();
-            if (sc_node["cart_x_unit"]) sc_cfg.cart_x_unit = sc_node["cart_x_unit"].as<double>();
-            if (sc_node["cart_y_unit"]) sc_cfg.cart_y_unit = sc_node["cart_y_unit"].as<double>();
-            if (sc_node["cart_x_max"]) sc_cfg.cart_x_max = sc_node["cart_x_max"].as<double>();
-            if (sc_node["cart_y_max"]) sc_cfg.cart_y_max = sc_node["cart_y_max"].as<double>();
-        }
+        if (node["use_sc_coarse"]) cfg.use_sc_coarse = node["use_sc_coarse"].as<bool>();
 
         relo_core_->setConfig(cfg);
-        relo_core_->setScanContextParams(sc_cfg);
-        mapping_core_->setScanContextParams(sc_cfg);
-        sc_extractor_ = scantext::ScanContext(sc_cfg);
+
+        // YAML 里如果有 initial_pose 块,记录下来给 applyInitialPose 用
+        if (node["initial_pose"])
+        {
+            auto ip = node["initial_pose"];
+            if (ip["x"]) yaml_initial_pose_[0] = ip["x"].as<double>();
+            if (ip["y"]) yaml_initial_pose_[1] = ip["y"].as<double>();
+            if (ip["z"]) yaml_initial_pose_[2] = ip["z"].as<double>();
+            if (ip["yaw"]) yaml_initial_pose_[3] = ip["yaw"].as<double>();
+            has_yaml_initial_pose_ = true;
+        }
+        use_sc_coarse_ = cfg.use_sc_coarse;
+        relo_cfg_local_map_voxel_leaf_ = cfg.local_map_voxel_leaf;
+        relo_cfg_gicp_num_neighbors_ = cfg.gicp_num_neighbors;
+        relo_cfg_gicp_num_threads_ = cfg.gicp_num_threads;
+
+        scantext::SCParams sc_params;
+        if (yaml["scantext"])
+        {
+            auto sc_node = yaml["scantext"];
+            if (sc_node["num_ring"])
+                sc_params.num_ring = sc_node["num_ring"].as<int>();
+            if (sc_node["num_sector"])
+                sc_params.num_sector = sc_node["num_sector"].as<int>();
+            if (sc_node["max_radius"])
+                sc_params.max_radius = sc_node["max_radius"].as<double>();
+            if (sc_node["lidar_height"])
+                sc_params.lidar_height = sc_node["lidar_height"].as<double>();
+            if (sc_node["use_scpp"])
+                sc_params.use_scpp = sc_node["use_scpp"].as<bool>();
+            if (sc_node["scpp_search_ratio"])
+                sc_params.scpp_search_ratio = sc_node["scpp_search_ratio"].as<double>();
+            if (sc_node["cart_x_unit"])
+                sc_params.cart_x_unit = sc_node["cart_x_unit"].as<double>();
+            if (sc_node["cart_y_unit"])
+                sc_params.cart_y_unit = sc_node["cart_y_unit"].as<double>();
+            if (sc_node["cart_x_max"])
+                sc_params.cart_x_max = sc_node["cart_x_max"].as<double>();
+            if (sc_node["cart_y_max"])
+                sc_params.cart_y_max = sc_node["cart_y_max"].as<double>();
+        }
+
+        sc_extractor_ = scantext::ScanContext(sc_params);
+        relo_core_->setScanContextParams(sc_params);
+        mapping_core_->setScanContextParams(sc_params);
+    }
+
+    /* ========================================================= */
+    // 把启动初值(YAML 优先, launch param fallback) 喂给 RelocalizationCore
+    // YAML 没有 initial_pose 块时,只有当 use_initial_pose_from_param=true 才用 launch 值
+    void applyInitialPose()
+    {
+        double x = 0.0, y = 0.0, z = 0.0, yaw = 0.0;
+        bool have_init = false;
+
+        if (has_yaml_initial_pose_)
+        {
+            x = yaml_initial_pose_[0];
+            y = yaml_initial_pose_[1];
+            z = yaml_initial_pose_[2];
+            yaw = yaml_initial_pose_[3];
+            have_init = true;
+            RCLCPP_INFO(get_logger(), "Using YAML initial pose: (%.3f, %.3f, %.3f, yaw=%.3f)", x, y, z, yaw);
+        }
+        else
+        {
+            bool use_launch = false;
+            get_parameter("use_initial_pose_from_param", use_launch);
+            if (use_launch)
+            {
+                get_parameter("initial_x", x);
+                get_parameter("initial_y", y);
+                get_parameter("initial_z", z);
+                get_parameter("initial_yaw", yaw);
+                have_init = true;
+                RCLCPP_INFO(get_logger(), "Using launch-param initial pose: (%.3f, %.3f, %.3f, yaw=%.3f)", x, y, z, yaw);
+            }
+        }
+
+        if (!have_init)
+        {
+            if (!use_sc_coarse_)
+            {
+                RCLCPP_WARN(get_logger(),
+                            "use_sc_coarse=false but no initial pose provided "
+                            "(YAML.initial_pose / launch.use_initial_pose_from_param). "
+                            "Node will wait for /initialpose.");
+            }
+            return;
+        }
+
+        Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();
+        pose.translation() << x, y, z;
+        pose.linear() = Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+        relo_core_->setInitialPose(pose, Mat6d::Identity());
+        relo_core_->resetRelocalization();
     }
 
     /* ========================================================= */
@@ -525,6 +623,16 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     std::atomic<bool> stop_thread_{false};
+
+    // 启动初值缓存(YAML 优先, launch param fallback): {x, y, z, yaw}
+    std::array<double, 4> yaml_initial_pose_{0.0, 0.0, 0.0, 0.0};
+    bool has_yaml_initial_pose_ = false;
+    bool use_sc_coarse_ = true;
+
+    // GICP 预计算需要的几个 RelocalizationCore::Config 字段缓存
+    double relo_cfg_local_map_voxel_leaf_ = 0.5;
+    int relo_cfg_gicp_num_neighbors_ = 20;
+    int relo_cfg_gicp_num_threads_ = 4;
 };
 
 /* ========================================================= */

@@ -7,15 +7,15 @@ rviz:
   blue: nav2_blue.rviz
 
 map:
-  red: red2026.yaml
+  red: 601-0616.yaml
   blue: blue2026.yaml
 
 pcd_map:
-  red: red.pcd_db
+  red: 601-0616.pcd_db
   blue: blue.pcd_db
 
 region_map:
-  red: redreg.yaml
+  red: 601-0616.yaml
   blue: bluereg.yaml
 
 lob_base:

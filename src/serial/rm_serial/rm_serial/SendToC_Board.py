@@ -105,6 +105,7 @@ class SNode(Node):
         self.sub_reach_goal = self.create_subscription(Bool,"/reach_hero",self.goal_callback,10)
         self.sub_state = self.create_subscription(Int8, '/serial/request_state_change', self.request_state_change,10)
         self.lob_base = self.create_subscription(Bool,'/serial/lob_base_status_req',self.lob_base_status_callback,10)
+        self.head_base = self.create_subscription(Bool,'/serial/head_down_cmd',self.head_callback,10)
 
         self.publish_gimbal = self.create_subscription(Gimbal,"/serial/gimbal_status",self.yaw_C_board_callback,10)
 
@@ -115,12 +116,13 @@ class SNode(Node):
 
 
         #-----------------------模式相关数据---------------------------#
-        self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
-        self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段
+        self.chassis_mode  = 1              # 底盘模式(1跟头 2陀螺)
+        self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段      ------过洞模式（）
         self.middle_hit_home =  0         # 中央高地冲家的云台模式
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
         self.rmul_occupy_middle = 0        # 是否为第一次抢中
+        self.big_pitch_cmd = 0              # 折叠pitch指令 0展开 1折叠
 
         #-----------------------自瞄相关数据---------------------------#
         self.small_yaw_aim = 0.0            # 自瞄大yaw角
@@ -145,7 +147,11 @@ class SNode(Node):
             self.pitch = 1
         else:
             self.pitch = 0
-
+    def head_callback(self,msg:Bool):
+        if msg.data == True:
+            self.big_pitch_cmd = 1
+        else:
+            self.big_pitch_cmd = 0
     
     def super_cap_callback(self,msg:Bool):
         if msg.data == True:
@@ -212,10 +218,6 @@ class SNode(Node):
     s       char[]
     '''
     def send_all(self):
-        #self.small_yaw_target_speed = random.uniform(0.0, 50.0)
-        #self.small_yaw_target_accel = random.uniform(0.0, 50.0)
-        #self.pitch_target_speed = random.uniform(0.0, 50.0)
-        #self.pitch_target_accel = random.uniform(0.0, 50.0)
         field_values = [
             
             (self.chassis_mode,'B'),
@@ -238,7 +240,9 @@ class SNode(Node):
 
             (self.vx, 'f'),
             (self.vy, 'f'),
-            (self.exp_gimbal_angle - 180,'f'),
+            (self.exp_gimbal_angle - 180,'f'), 
+            (self.big_pitch_cmd, 'B'),
+
             (self.super_cap_mode, 'B'),
             (self.reach_hero, 'B'),
         ]
