@@ -119,6 +119,7 @@ class SNode(Node):
         self.chassis_mode  = 1              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段      ------过洞模式（）
         self.middle_hit_home =  0         # 中央高地冲家的云台模式
+        self.hit_buff = 0                   # 是否进入击打能量机关模式
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
         self.rmul_occupy_middle = 0        # 是否为第一次抢中
