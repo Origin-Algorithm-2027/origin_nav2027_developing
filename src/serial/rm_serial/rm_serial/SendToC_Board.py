@@ -104,7 +104,7 @@ class SNode(Node):
         self.sub_super_cap = self.create_subscription(Bool,'/serial/super_cap',self.super_cap_callback,10)
         self.sub_reach_goal = self.create_subscription(Bool,"/reach_hero",self.goal_callback,10)
         self.sub_state = self.create_subscription(Int8, '/serial/request_state_change', self.request_state_change,10)
-        self.lob_base = self.create_subscription(Bool,'/serial/lob_base_status_req',self.lob_base_status_callback,10)
+        self.sub_buff = self.create_subscription(Bool,'/serial/buff_status_req',self.buff_status_callback,10)
         self.head_base = self.create_subscription(Bool,'/serial/head_down_cmd',self.head_callback,10)
 
         self.publish_gimbal = self.create_subscription(Gimbal,"/serial/gimbal_status",self.yaw_C_board_callback,10)
@@ -118,7 +118,6 @@ class SNode(Node):
         #-----------------------模式相关数据---------------------------#
         self.chassis_mode  = 1              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段      ------过洞模式（）
-        self.middle_hit_home =  0         # 中央高地冲家的云台模式
         self.hit_buff = 0                   # 是否进入击打能量机关模式
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
@@ -197,8 +196,8 @@ class SNode(Node):
     def goal_callback(self,msg):
         self.reach_hero=msg.data
 
-    def lob_base_status_callback(self,msg):
-        self.middle_hit_home = msg.data
+    def buff_status_callback(self,msg):
+        self.hit_buff = msg.data
 
     def request_state_change(self,msg):
         self.request_state = msg.data
@@ -218,12 +217,13 @@ class SNode(Node):
     d       double
     s       char[]
     '''
+    #应当删除小吊射，同时改为buff模式
     def send_all(self):
         field_values = [
             
             (self.chassis_mode,'B'),
             (self.pass_bumpy_mode,'B'),
-            (self.middle_hit_home,'B'),
+            (self.hit_buff,'B'),
             (self.pitch, 'B'),
             (self.request_state,'B'),
             (self.rmul_occupy_middle,'B'),

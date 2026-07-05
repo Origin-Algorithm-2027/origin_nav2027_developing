@@ -46,13 +46,13 @@ def generate_launch_description():
     rviz_red_path = os.path.join(bringup_dir, 'rviz', rviz_red_name)
     rviz_blue_path = os.path.join(bringup_dir, 'rviz', rviz_blue_name)
 
-    lob_base_cfg = global_params.get('lob_base', {})
-    lob_base_red = lob_base_cfg.get('red',{})
-    lob_base_blue = lob_base_cfg.get('blue',{})
-    lob_base_red_x = lob_base_red.get('x',0.0)
-    lob_base_red_y = lob_base_red.get('y',0.0)
-    lob_base_blue_x = lob_base_blue.get('x',0.0)
-    lob_base_blue_y = lob_base_blue.get('y',0.0)
+    buff_cfg = global_params.get('buff', {})
+    buff_red = buff_cfg.get('red',{})
+    buff_blue = buff_cfg.get('blue',{})
+    buff_red_x = buff_red.get('x',0.0)
+    buff_red_y = buff_red.get('y',0.0)
+    buff_blue_x = buff_blue.get('x',0.0)
+    buff_blue_y = buff_blue.get('y',0.0)
 
 
 
@@ -84,8 +84,8 @@ def generate_launch_description():
             get_package_share_directory('bringup')+"/launch/tf.launch.py"
         ),
         launch_arguments = {
-            'enemy_base_x': str(lob_base_red_x) if self_color_yaml == 'red' else str(lob_base_blue_x),
-            'enemy_base_y': str(lob_base_red_y) if self_color_yaml == 'red' else str(lob_base_blue_y),
+            'buff_x': str(buff_red_x) if self_color_yaml == 'red' else str(buff_blue_x),
+            'buff_y': str(buff_red_y) if self_color_yaml == 'red' else str(buff_blue_y),
         }.items()
     )
 

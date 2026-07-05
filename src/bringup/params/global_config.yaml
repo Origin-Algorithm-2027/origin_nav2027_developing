@@ -18,7 +18,7 @@ region_map:
   red: 601-0616.yaml
   blue: bluereg.yaml
 
-lob_base:
+buff:
   red:
     x: 20.963592529296875
     y: -0.2175893783569336

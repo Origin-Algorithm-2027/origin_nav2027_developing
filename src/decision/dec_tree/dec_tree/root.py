@@ -799,6 +799,14 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
         condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "attack_mid" # 不提取uuid！
     )
 
+    buff_dec = ReachGoalDec(
+        name="RequestBuffDec",
+        node=node,
+        topic_name="/request_buff",
+        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "attack_mid" # 不提取uuid！
+    )
+    #没有完全写完
+
 
 
     nav_gimbal = GimbalDec(
@@ -807,7 +815,7 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
     )
 
 
-    pub_goal_and_behaviour.add_children([nav_gimbal, nav_pitch, pub_goal,lob_base_dec])
+    pub_goal_and_behaviour.add_children([nav_gimbal, nav_pitch, pub_goal,lob_base_dec,buff_dec])
 
     return pub_goal_and_behaviour
 

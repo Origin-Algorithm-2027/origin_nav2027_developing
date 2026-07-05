@@ -6,19 +6,19 @@ from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
 def generate_launch_description():
-    enemy_base_x = LaunchConfiguration('enemy_base_x')
-    enemy_base_y = LaunchConfiguration('enemy_base_y')
+    buff_x = LaunchConfiguration('buff_x')
+    buff_y = LaunchConfiguration('buff_y')
 
-    enemy_base_x_cmd = DeclareLaunchArgument(
-        'enemy_base_x',
+    buff_x_cmd = DeclareLaunchArgument(
+        'buff_x',
         default_value='0.0',
-        description='Enemy Base X'
+        description='Buff X'
     )
 
-    enemy_base_y_cmd = DeclareLaunchArgument(
-        'enemy_base_y',
+    buff_y_cmd = DeclareLaunchArgument(
+        'buff_y',
         default_value='0.0',
-        description='Enemy Base Y'
+        description='Buff Y'
     )
 
     base_link_to_livox_node = Node(
@@ -54,22 +54,22 @@ def generate_launch_description():
         ]
     )
 
-    map_to_enemy_base_node = Node(
+    map_to_buff_node = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
-        name='map_to_enemy_base',
+        name='map_to_buff',
         arguments=[
-            enemy_base_x, enemy_base_y, '0.0',  # translation
+            buff_x, buff_y, '0.0',  # translation
             '0.0', '0.0', '0.0', '1.0',  # rotation
-            'map', 'enemy_base'
+            'map', 'buff'
         ]
     )
 
     return LaunchDescription([
-        enemy_base_x_cmd,
-        enemy_base_y_cmd,
+        buff_x_cmd,
+        buff_y_cmd,
         # base_link_to_livox_node,
         aft_mapped_to_base_link_node,
         # map_to_odom_node,
-        map_to_enemy_base_node,
+        map_to_buff_node,
     ])
