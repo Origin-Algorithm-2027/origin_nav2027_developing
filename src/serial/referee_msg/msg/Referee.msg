@@ -22,3 +22,4 @@ uint8 bumpy_exist_enemy
 uint8 enemy_base_flower
 uint8 could_fire
 uint8 head_status
+uint8 buff_status
