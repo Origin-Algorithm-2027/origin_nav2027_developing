@@ -67,6 +67,16 @@ CATCH_TARGET_ITEMS = [
     ("Target 3 / 3", 3),
 ]
 
+BUFF_STATUS_ITEMS = [
+    ("0", 0),
+    ("1", 1),
+    ("2", 2),
+    ("3", 3),
+    ("4", 4),
+    ("5", 5),
+    ("6", 6),
+]
+
 
 class ControlPanelGui(QMainWindow):
     def __init__(self, title, publisher: Panel_Publisher):
@@ -332,6 +342,10 @@ class ControlPanelGui(QMainWindow):
             layout, "could_fire", BOOL_ITEMS
         )
 
+        self.combo_fields["buff_status"] = self._add_combo(
+            layout, "buff_status", BUFF_STATUS_ITEMS
+        )
+
         return w
 
     def _add_uint_line_edit(
@@ -406,6 +420,7 @@ class ControlPanelGui(QMainWindow):
         self._set_combo_value("bumpy_exist_enemy", 0)
         self._set_combo_value("enemy_base_flower", 0)
         self._set_combo_value("could_fire", 1)
+        self._set_combo_value("buff_status", 0)
 
         self.status_label.setText("状态：已恢复默认值")
 
@@ -553,6 +568,7 @@ class ControlPanelGui(QMainWindow):
             msg.bumpy_exist_enemy = self._get_combo_value("bumpy_exist_enemy")
             msg.enemy_base_flower = self._get_combo_value("enemy_base_flower")
             msg.could_fire = self._get_combo_value("could_fire")
+            msg.buff_status = self._get_combo_value("buff_status")
 
             self.publisher.game_state_publisher_.publish(msg)
 
@@ -599,6 +615,7 @@ class ControlPanelGui(QMainWindow):
                 "bumpy_exist_enemy",
                 "enemy_base_flower",
                 "could_fire",
+                "buff_status",
             ]
 
             for name in combo_mapping_fields:
@@ -624,7 +641,8 @@ class ControlPanelGui(QMainWindow):
                 f"heat={getattr(msg, 'shooter_heat_now', 0)}, "
                 f"energy={getattr(msg, 'remain_energy', 0)}, "
                 f"defend_fortress={getattr(msg, 'defend_fortress', 0)}, "
-                f"could_fire={getattr(msg, 'could_fire', 0)}"
+                f"could_fire={getattr(msg, 'could_fire', 0)}, "
+                f"buff_status={getattr(msg, 'buff_status', 0)}"
             )
 
             self.state_now_live_label.setText(

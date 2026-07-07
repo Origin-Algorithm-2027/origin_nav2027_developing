@@ -73,6 +73,7 @@ class Panel_Publisher(Node):
         msg.bumpy_exist_enemy = 0
         msg.enemy_base_flower = 0
         msg.could_fire = 1
+        msg.buff_status = 0
 
     def request_state_change_callback(self, msg: Int8):
         requested_state = int(msg.data)

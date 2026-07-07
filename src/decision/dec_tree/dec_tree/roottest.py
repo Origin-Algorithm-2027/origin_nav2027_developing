@@ -208,7 +208,7 @@ def create_buff_tree(node, qos_profile, nav):
     # 判断 buff 当前是否处于可激活状态。
     #
     # 这里暂时假设：
-    # buff_status == 0 表示可以激活。
+    # buff_status == 1 表示可以激活。
     #
     # 必须根据 referee.msg 中 buff_status 的实际定义修改状态码。
     buff_can_activate_condition = Condition(
@@ -216,7 +216,7 @@ def create_buff_tree(node, qos_profile, nav):
         node=node,
         keys=["Referee"],
         condition_func=lambda value: (
-            value["Referee"].buff_status == 0
+            value["Referee"].buff_status == 1
         )
     )
 
