@@ -1,0 +1,3 @@
+[submodule "src/navigation/cmd_vel_speed_test"]
+	path = src/navigation/cmd_vel_speed_test
+	url = https://github.com/movoQAQ/cmd_vel_speed_test.git
