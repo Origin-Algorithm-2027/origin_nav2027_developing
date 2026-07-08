@@ -18,8 +18,8 @@ def generate_launch_description():
         parameters=[{'use_sim_time': use_sim_time,
                      'lidar_frame':'aft_mapped',
                      'odom_frame':'odom',
-                     'lidar_topic':'/livox/scan',
-                    #  'lidar_topic':'/odin1/cloud_slam',
+                    #  'lidar_topic':'/livox/scan',
+                     'lidar_topic':'/odin1/cloud_raw_odom',
 
                      'output_topic':'/lidar/accumulated_cloud'}],
     )

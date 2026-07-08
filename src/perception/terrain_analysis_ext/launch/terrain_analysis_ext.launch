@@ -1,0 +1,10 @@
+<launch>
+
+  <arg name="checkTerrainConn" default="false"/>
+
+  <node pkg="terrain_analysis_ext" exec="terrainAnalysisExt" name="terrainAnalysisExt" output="screen">
+    <param from="$(find-pkg-share terrain_analysis_ext)/config/terrain_analysis_ext.yaml" />
+    <param name="checkTerrainConn" value="$(var checkTerrainConn)" />
+  </node>
+
+</launch>

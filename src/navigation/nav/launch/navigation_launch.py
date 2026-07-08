@@ -36,6 +36,10 @@ def generate_launch_description():
     params_file = LaunchConfiguration('params_file')
     use_respawn = LaunchConfiguration('use_respawn')
     log_level = LaunchConfiguration('log_level')
+    terrain_analysis_params_file = os.path.join(
+        get_package_share_directory('terrain_analysis'), 'config', 'terrain_analysis.yaml')
+    terrain_analysis_ext_params_file = os.path.join(
+        get_package_share_directory('terrain_analysis_ext'), 'config', 'terrain_analysis_ext.yaml')
 
     lifecycle_nodes = [
                        'smoother_server',
@@ -107,6 +111,58 @@ def generate_launch_description():
                 name='amcl',
                 parameters=[configured_params],
                 remappings=remappings),
+        #     ComposableNode(
+        #         package='nav2_velocity_smoother',
+        #         plugin='nav2_velocity_smoother::VelocitySmoother',
+        #         name='velocity_smoother',
+        #         parameters=[configured_params],
+        #         remappings=remappings +
+        #                    [('cmd_vel', 'cmd_vel_nav'), ('cmd_vel_smoothed', 'cmd_vel')]),
+        #     ComposableNode(
+        #         package='nav2_lifecycle_manager',
+        #         plugin='nav2_lifecycle_manager::LifecycleManager',
+        #         name='lifecycle_manager_navigation',
+        #         parameters=[{'use_sim_time': use_sim_time,
+        #                      'autostart': autostart,
+        #                      'node_names': lifecycle_nodes}]),
+        ],
+    )
+
+    start_terrain_analysis_cmd = Node(
+        package='terrain_analysis',
+        executable='terrain_analysis_node',
+        name='terrain_analysis',
+        output='screen',
+        respawn=use_respawn,
+        respawn_delay=2.0,
+        arguments=['--ros-args', '--log-level', log_level],
+        parameters=[terrain_analysis_params_file, {'use_sim_time': use_sim_time}],
+    )
+
+    start_terrain_analysis_ext_cmd = Node(
+        package='terrain_analysis_ext',
+        executable='terrainAnalysisExt',
+        name='terrain_analysis_ext',
+        output='screen',
+        respawn=use_respawn,
+        respawn_delay=2.0,
+        arguments=['--ros-args', '--log-level', log_level],
+        parameters=[terrain_analysis_ext_params_file, {'use_sim_time': use_sim_time}],
+        remappings=[
+            ('lidar_odometry', '/odom'),
+            # ('registered_scan', '/odin1/cloud_slam'),
+            ('registered_scan', '/livox/scan'),
+            ('cloud_clearing', 'map_clearing'),
+        ],
+    )
+    load_nodes = GroupAction(
+        actions=[
+            # Node(
+            #     package='nav2_amcl',
+            #     executable='amcl',
+            #     name='amcl',
+            #     parameters=[configured_params],
+            #     remappings=remappings),
             Node(
                 package='nav2_controller',
                 executable='controller_server',
@@ -227,6 +283,9 @@ def generate_launch_description():
     ld.add_action(declare_autostart_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
+    ld.add_action(start_terrain_analysis_cmd)
+    ld.add_action(start_terrain_analysis_ext_cmd)
+    #ld.add_action(container)
 
     # Add the actions to launch all of the navigation nodes
     ld.add_action(load_nodes)

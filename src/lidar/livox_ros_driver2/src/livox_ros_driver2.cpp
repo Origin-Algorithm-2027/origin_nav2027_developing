@@ -40,6 +40,7 @@ using namespace livox_ros;
 
 namespace livox_ros
 {
+
 DriverNode::DriverNode(const rclcpp::NodeOptions & node_options)
 : Node("livox_driver_node", node_options)
 {

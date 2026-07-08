@@ -1,0 +1,29 @@
+/**:
+  ros__parameters:
+    sensor_frame: odom
+    scan_voxel_size: 0.05
+    decay_time: 0.5
+    no_decay_dis: 0.0
+    clearing_dis: 0.0
+    use_sorting: true
+    quantile_z: 0.2
+    consider_drop: false
+    limit_ground_lift: false
+    max_ground_lift: 0.3
+    clear_dy_obs: true
+    min_dy_obs_dis: 0.3
+    min_dy_obs_angle: 0.0
+    min_dy_obs_rel_z: -0.3
+    abs_dy_obs_rel_z_thre: 0.2
+    min_dy_obs_vfov: -28.0
+    max_dy_obs_vfov: 33.0
+    min_dy_obs_point_num: 1
+    no_data_obstacle: false
+    no_data_block_skip_num: 0
+    min_block_point_num: 10
+    vehicle_height: 0.2
+    voxel_point_update_thre: 100
+    voxel_time_update_thre: 1.0
+    min_rel_z: -0.5
+    max_rel_z: 0.5
+    dis_ratio_z: 0.2

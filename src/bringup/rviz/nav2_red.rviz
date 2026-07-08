@@ -427,7 +427,7 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
-        cmd_vel_chassis: true
+        {}
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -505,8 +505,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.498031497001648
-        Min Value: -0.5167191028594971
+        Max Value: 1.562942385673523
+        Min Value: -0.656515896320343
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -698,25 +698,25 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 15.502408027648926
+      Distance: 14.376851081848145
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: -0.5671931505203247
-        Y: 0.5162687301635742
-        Z: 0.0034465789794921875
+        X: 1.4622507095336914
+        Y: -10.86288070678711
+        Z: -0.00154876708984375
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.24479646980762482
+      Pitch: 1.5697963237762451
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 3.0944957733154297
+      Yaw: 4.827636241912842
     Saved: ~
 Window Geometry:
   Displays:

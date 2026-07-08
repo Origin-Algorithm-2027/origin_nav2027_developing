@@ -135,7 +135,7 @@ class Patrol(py_trees.behaviour.Behaviour):
         # 正常到达目标后等待unique_name
         elif self.blackboard.reach_goal:
             self.waiting = True
-            tmp = 8.0
+            tmp = 1.5  
             self.wait_until = time.time() + tmp
     
         # 默认情况：发送当前目标点

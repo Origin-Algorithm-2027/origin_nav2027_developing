@@ -15,7 +15,7 @@
 
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
-#include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/static_transform_broadcaster.h>
 
 #include <Eigen/Dense>
 
@@ -57,7 +57,7 @@ namespace small_gicp_localization
 
         std::shared_ptr<tf2_ros::Buffer> buffer;
         std::shared_ptr<tf2_ros::TransformListener> listener;
-        std::shared_ptr<tf2_ros::TransformBroadcaster> broadcaster;
+        std::shared_ptr<tf2_ros::StaticTransformBroadcaster> broadcaster;
 
         Eigen::Isometry3d init_T;
         Eigen::Isometry3d publish_T;
