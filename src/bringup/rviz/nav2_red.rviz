@@ -74,8 +74,8 @@ Visualization Manager:
           Value: true
         base_link_fake:
           Value: false
-        enemy_base:
-          Value: false
+        buff:
+          Value: true
         livox_frame:
           Value: true
         map:
@@ -89,7 +89,7 @@ Visualization Manager:
       Show Names: true
       Tree:
         map:
-          enemy_base:
+          buff:
             {}
           odom:
             aft_mapped:
@@ -505,8 +505,8 @@ Visualization Manager:
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 1.562942385673523
-        Min Value: -0.656515896320343
+        Max Value: 1.7635799646377563
+        Min Value: -0.4052754044532776
         Value: true
       Axis: Z
       Channel Name: intensity
@@ -624,7 +624,7 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
-        {}
+        check_points: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -698,7 +698,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 14.376851081848145
+      Distance: 43.32780838012695
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -716,7 +716,7 @@ Visualization Manager:
       Pitch: 1.5697963237762451
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 4.827636241912842
+      Yaw: 4.037630081176758
     Saved: ~
 Window Geometry:
   Displays:

@@ -17,39 +17,38 @@ import os
 from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, SetEnvironmentVariable, TimerAction
+from launch.actions import DeclareLaunchArgument, GroupAction, SetEnvironmentVariable
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch_ros.actions import LoadComposableNodes
 from launch_ros.actions import Node
+from launch_ros.descriptions import ComposableNode
 from nav2_common.launch import RewrittenYaml
+from launch_ros.actions import LoadComposableNodes,ComposableNodeContainer
 
 
 def generate_launch_description():
     # Get the launch directory
-    topo_bt_xml = os.path.join(
-        get_package_share_directory('topology_nav2_bt_nodes'),
-        'config',
-        'topo_nav_to_pose.xml')
 
     namespace = LaunchConfiguration('namespace')
     use_sim_time = LaunchConfiguration('use_sim_time')
     autostart = LaunchConfiguration('autostart')
     params_file = LaunchConfiguration('params_file')
+    use_composition = LaunchConfiguration('use_composition')
+    container_name = LaunchConfiguration('container_name')
+    container_name_full = (namespace, '/', container_name)
     use_respawn = LaunchConfiguration('use_respawn')
     log_level = LaunchConfiguration('log_level')
-    terrain_analysis_params_file = os.path.join(
-        get_package_share_directory('terrain_analysis'), 'config', 'terrain_analysis.yaml')
-    terrain_analysis_ext_params_file = os.path.join(
-        get_package_share_directory('terrain_analysis_ext'), 'config', 'terrain_analysis_ext.yaml')
 
     lifecycle_nodes = [
                        'smoother_server',
-                       'planner_server',
                        'route_server',
+                       'planner_server',
                        'behavior_server',
                        'bt_navigator',
                        'waypoint_follower',
                        'velocity_smoother',
-                       'controller_server'
+                       'controller_server',
                        ]
 
     # Map fully qualified names to relative ones so the node's namespace can be prepended.
@@ -64,8 +63,7 @@ def generate_launch_description():
     # Create our own temporary YAML files that include substitutions
     param_substitutions = {
         'use_sim_time': use_sim_time,
-        'autostart': autostart,
-        'default_nav_to_pose_bt_xml': topo_bt_xml}
+        'autostart': autostart}
 
     configured_params = RewrittenYaml(
             source_file=params_file,
@@ -95,6 +93,14 @@ def generate_launch_description():
         'autostart', default_value='true',
         description='Automatically startup the nav2 stack')
 
+    declare_use_composition_cmd = DeclareLaunchArgument(
+        'use_composition', default_value='True',
+        description='Use composed bringup if True')
+
+    declare_container_name_cmd = DeclareLaunchArgument(
+        'container_name', default_value='nav2_container',
+        description='the name of conatiner that nodes will load in if use composition')
+
     declare_use_respawn_cmd = DeclareLaunchArgument(
         'use_respawn', default_value='False',
         description='Whether to respawn if a node crashes. Applied when composition is disabled.')
@@ -103,58 +109,77 @@ def generate_launch_description():
         'log_level', default_value='info',
         description='log level')
 
-    load_nodes = GroupAction(
-        actions=[
-            Node(
+    container = ComposableNodeContainer(
+        name='nav2_container',
+        namespace='',
+        package='rclcpp_components',
+        executable='component_container',
+        output='screen',
+        parameters=[params_file, {'autostart': True}],
+    )
+
+    load_composable_nodes = LoadComposableNodes(
+        target_container='nav2_container',
+        composable_node_descriptions=[
+            ComposableNode(
+                package='nav2_controller',
+                plugin='nav2_controller::ControllerServer',
+                name='controller_server',
+                parameters=[configured_params],
+                remappings=remappings + [('cmd_vel', 'cmd_vel_nav')]),
+            ComposableNode(
+                package='nav2_smoother',
+                plugin='nav2_smoother::SmootherServer',
+                name='smoother_server',
+                parameters=[configured_params],
+                remappings=remappings),
+            ComposableNode(
+                package='nav2_planner',
+                plugin='nav2_planner::PlannerServer',
+                name='planner_server',
+                parameters=[configured_params],
+                remappings=remappings),
+            ComposableNode(
+                package='nav2_behaviors',
+                plugin='behavior_server::BehaviorServer',
+                name='behavior_server',
+                parameters=[configured_params],
+                remappings=remappings),
+            ComposableNode(
+                package='nav2_bt_navigator',
+                plugin='nav2_bt_navigator::BtNavigator',
+                name='bt_navigator',
+                parameters=[configured_params],
+                remappings=remappings),
+            ComposableNode(
+                package='nav2_waypoint_follower',
+                plugin='nav2_waypoint_follower::WaypointFollower',
+                name='waypoint_follower',
+                parameters=[configured_params],
+                remappings=remappings),
+            ComposableNode(
                 package='nav2_amcl',
-                executable='amcl',
+                plugin='nav2_amcl::AmclNode',
                 name='amcl',
                 parameters=[configured_params],
                 remappings=remappings),
-        #     ComposableNode(
-        #         package='nav2_velocity_smoother',
-        #         plugin='nav2_velocity_smoother::VelocitySmoother',
-        #         name='velocity_smoother',
-        #         parameters=[configured_params],
-        #         remappings=remappings +
-        #                    [('cmd_vel', 'cmd_vel_nav'), ('cmd_vel_smoothed', 'cmd_vel')]),
-        #     ComposableNode(
-        #         package='nav2_lifecycle_manager',
-        #         plugin='nav2_lifecycle_manager::LifecycleManager',
-        #         name='lifecycle_manager_navigation',
-        #         parameters=[{'use_sim_time': use_sim_time,
-        #                      'autostart': autostart,
-        #                      'node_names': lifecycle_nodes}]),
+            ComposableNode(
+                package='nav2_velocity_smoother',
+                plugin='nav2_velocity_smoother::VelocitySmoother',
+                name='velocity_smoother',
+                parameters=[configured_params],
+                remappings=remappings +
+                           [('cmd_vel', 'cmd_vel_nav'), ('cmd_vel_smoothed', 'cmd_vel')]),
+            ComposableNode(
+                package='nav2_lifecycle_manager',
+                plugin='nav2_lifecycle_manager::LifecycleManager',
+                name='lifecycle_manager_navigation',
+                parameters=[{'use_sim_time': use_sim_time,
+                             'autostart': autostart,
+                             'node_names': lifecycle_nodes}]),
         ],
     )
 
-    start_terrain_analysis_cmd = Node(
-        package='terrain_analysis',
-        executable='terrain_analysis_node',
-        name='terrain_analysis',
-        output='screen',
-        respawn=use_respawn,
-        respawn_delay=2.0,
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[terrain_analysis_params_file, {'use_sim_time': use_sim_time}],
-    )
-
-    start_terrain_analysis_ext_cmd = Node(
-        package='terrain_analysis_ext',
-        executable='terrainAnalysisExt',
-        name='terrain_analysis_ext',
-        output='screen',
-        respawn=use_respawn,
-        respawn_delay=2.0,
-        arguments=['--ros-args', '--log-level', log_level],
-        parameters=[terrain_analysis_ext_params_file, {'use_sim_time': use_sim_time}],
-        remappings=[
-            ('lidar_odometry', '/odom'),
-            # ('registered_scan', '/odin1/cloud_slam'),
-            ('registered_scan', '/livox/scan'),
-            ('cloud_clearing', 'map_clearing'),
-        ],
-    )
     load_nodes = GroupAction(
         actions=[
             # Node(
@@ -202,6 +227,9 @@ def generate_launch_description():
                 parameters=[configured_params],
                 arguments=['--ros-args', '--log-level', log_level],
                 remappings=remappings),
+            
+            
+            
             Node(
                 package='nav2_behaviors',
                 executable='behavior_server',
@@ -244,28 +272,14 @@ def generate_launch_description():
                 remappings=remappings +
                         [('cmd_vel', 'cmd_vel_nav'), ('cmd_vel_smoothed', 'cmd_vel')]),
             Node(
-                package='connector_action_manager',
-                executable='connector_action_manager_node',
-                name='connector_action_manager',
+                package='nav2_lifecycle_manager',
+                executable='lifecycle_manager',
+                name='lifecycle_manager_navigation',
                 output='screen',
-                respawn=use_respawn,
-                respawn_delay=2.0,
-                parameters=[configured_params],
-                arguments=['--ros-args', '--log-level', log_level]),
-            TimerAction(
-                period=3.0,
-                actions=[
-                    Node(
-                        package='nav2_lifecycle_manager',
-                        executable='lifecycle_manager',
-                        name='lifecycle_manager_navigation',
-                        output='screen',
-                        arguments=['--ros-args', '--log-level', log_level],
-                        parameters=[{'use_sim_time': use_sim_time},
-                                    {'autostart': autostart},
-                                    {'node_names': lifecycle_nodes},
-                                    {'service_timeout': 30000}])
-                ]),
+                arguments=['--ros-args', '--log-level', log_level],
+                parameters=[{'use_sim_time': use_sim_time},
+                            {'autostart': autostart},
+                            {'node_names': lifecycle_nodes}]),
         ]
     )
 
@@ -281,10 +295,10 @@ def generate_launch_description():
     ld.add_action(declare_use_sim_time_cmd)
     ld.add_action(declare_params_file_cmd)
     ld.add_action(declare_autostart_cmd)
+    ld.add_action(declare_use_composition_cmd)
+    ld.add_action(declare_container_name_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
-    ld.add_action(start_terrain_analysis_cmd)
-    ld.add_action(start_terrain_analysis_ext_cmd)
     #ld.add_action(container)
 
     # Add the actions to launch all of the navigation nodes

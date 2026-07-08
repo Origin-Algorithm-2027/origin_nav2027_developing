@@ -281,11 +281,11 @@ def generate_launch_description():
         )
     )
 
-    cmd_vel_speed_test = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('cmd_vel_speed_test') + "/launch/cmd_vel_speed_test.launch.py"
-        )
-    )
+    # cmd_vel_speed_test = IncludeLaunchDescription(
+    #     PythonLaunchDescriptionSource(
+    #         get_package_share_directory('cmd_vel_speed_test') + "/launch/cmd_vel_speed_test.launch.py"
+    #     )
+    # )
     p_to_l = Node(
         package="pointcloud_to_laserscan",
         executable="pointcloud_to_laserscan_node",
@@ -382,11 +382,11 @@ def generate_launch_description():
         [
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
-            modify,
+            # modify,
             # sc_loc,
             livox_ros_driver2,
             # icp,
-            # gicp,
+            gicp,
             rm_serial,
             # pointlio,
             ada_lio,

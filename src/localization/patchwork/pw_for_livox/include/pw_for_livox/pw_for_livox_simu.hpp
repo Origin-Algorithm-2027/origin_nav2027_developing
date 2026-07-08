@@ -28,7 +28,7 @@ public:
     CloudAccumulator() : Node("cloud_accumulator") {
         this->declare_parameter("accumulate_frames", 5);
         this->declare_parameter("lidar_frame", "");
-        this->declare_parameter("odom_frame", "");
+        this->declare_parameter ("odom_frame", "");
         this->declare_parameter("lidar_topic", "");
         this->declare_parameter("output_topic", "");
 

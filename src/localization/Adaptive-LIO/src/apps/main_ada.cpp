@@ -515,7 +515,7 @@ private:
         const Eigen::Quaterniond q = orientation_q_ * q_base_to_aft_;
 
         nav_msgs::msg::Odometry odom;
-        odom.header.stamp = get_ros_time(stamp);    
+        odom.header.stamp = get_ros_time(stamp);
         odom.header.frame_id = map_frame_;
         odom.child_frame_id = base_frame_;
         odom.pose.pose.position.x = pos.x();
@@ -896,7 +896,7 @@ int main(int argc, char **argv)
     auto yaml_cfg = YAML::LoadFile(config_file);
 
     auto pub_scan = node->create_publisher<sensor_msgs::msg::PointCloud2>(
-        "/livox/scan", rclcpp::SensorDataQoS().keep_last(1));
+        "/livox/scan", 10);
 
     struct ScanPublishTask
     {
