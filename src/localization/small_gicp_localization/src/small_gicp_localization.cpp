@@ -13,7 +13,7 @@ namespace small_gicp_localization
     SmallGicpLocalization::SmallGicpLocalization(const rclcpp::NodeOptions& options)
     : Node("small_gicp_localization", options)
     {
-        this->declare_parameter("num_threads", 4);
+        this->declare_parameter("num_threads", 8);
         this->declare_parameter("num_neighbors", 20);
         this->declare_parameter("global_leaf_size", 0.25);
         this->declare_parameter("registered_leaf_size", 0.25);
@@ -48,8 +48,13 @@ namespace small_gicp_localization
 
         load_pcd_file(pcd_file);
 
+        auto cloud_qos = rclcpp::QoS(rclcpp::KeepLast(50));
+        cloud_qos.best_effort();
+        cloud_qos.durability_volatile();
         cloud_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            cloud_registered_topic,10,std::bind(&SmallGicpLocalization::cloud_callback,this,std::placeholders::_1)
+            cloud_registered_topic,
+            cloud_qos,
+            std::bind(&SmallGicpLocalization::cloud_callback, this, std::placeholders::_1)
         );
         init_pose_sub = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
             "initialpose",10,std::bind(&SmallGicpLocalization::init_pose_callback,this,std::placeholders::_1)
@@ -59,7 +64,7 @@ namespace small_gicp_localization
             std::chrono::milliseconds(100),std::bind(&SmallGicpLocalization::publish_transform,this)
         );
         localization_timer = this->create_wall_timer(
-            std::chrono::milliseconds(500),std::bind(&SmallGicpLocalization::perform_localization,this)
+            std::chrono::milliseconds(6000),std::bind(&SmallGicpLocalization::perform_localization,this)
         );
     }
 

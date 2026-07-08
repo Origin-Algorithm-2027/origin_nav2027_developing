@@ -26,8 +26,8 @@ def generate_launch_description():
         executable='static_transform_publisher',
         name='base_link_to_livox',
         arguments=[
-            '-0.04', '-0.165', '-0.33',  # translation
-            '0.0', '0.0', '0.0', '1.0',  # rotation
+            '-0.165', '0.0', '-0.0',  # translation
+            '0.0', '-0.0', '0.0', '1.0',  # rotation
             'aft_mapped', 'base_link'    # ?? 连到kf mppi会规划错误
         ]
     )
@@ -68,7 +68,7 @@ def generate_launch_description():
     return LaunchDescription([
         buff_x_cmd,
         buff_y_cmd,
-        # base_link_to_livox_node,
+        base_link_to_livox_node,
         aft_mapped_to_base_link_node,
         # map_to_odom_node,
         map_to_buff_node,

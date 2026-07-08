@@ -352,8 +352,8 @@ void DecideShootAndPose::handle_normal_auto_aim_mode(
             // 红方和蓝方对应的特殊区域 id 不同。
             const int target_region_id = (our_color == "red") ? 3 : 4;
 
-            using ServiceResponseFuture =
-                rclcpp::Client<region_behavior::srv::GetRegion>::SharedFuture;
+            using GetRegion = region_behavior::srv::GetRegion;
+            using ServiceResponseFuture = rclcpp::Client<GetRegion>::SharedFuture;
 
             // 如果服务不可用，就不做禁火裁决，直接原样输出当前自瞄指令。
             if (!client_get_region_->wait_for_service(std::chrono::seconds(2)))
@@ -367,45 +367,53 @@ void DecideShootAndPose::handle_normal_auto_aim_mode(
                 return;
             }
 
-            auto response_callback =
-                [this, target_region_id, cmd_snapshot](ServiceResponseFuture future) mutable
-            {
-                auto response = future.get();
-
-                bool enemy_in_special_area = false;
-
-                for (size_t i = 0; i < response->region_ids.size(); ++i)
+            client_get_region_->async_send_request(
+                request,
+                [this, target_region_id, cmd_snapshot](ServiceResponseFuture future)
                 {
-                    if (response->region_ids[i] == target_region_id)
+                    auto response = future.get();
+                    if (!response)
                     {
-                        enemy_in_special_area = true;
-                        break;
+                        RCLCPP_WARN(this->get_logger(), "GetRegion response is null");
+                        return;
                     }
-                }
 
-                if (enemy_in_special_area)
-                {
-                    RCLCPP_INFO(this->get_logger(), "Enemy in special area");
+                    bool enemy_in_special_area = false;
 
-                    // 敌人进入特殊区域时，清空云台控制量并禁止开火。
-                    cmd_snapshot.pitch = 0.0;
-                    cmd_snapshot.big_yaw = 0.0;
-                    cmd_snapshot.small_yaw = 0.0;
-                    cmd_snapshot.fire_advice = false;
+                    for (size_t i = 0; i < response->region_ids.size(); ++i)
+                    {
+                        if (response->region_ids[i] == target_region_id)
+                        {
+                            enemy_in_special_area = true;
+                            break;
+                        }
+                    }
 
-                    enemy_area_msg.data = true;
-                    gimbal_cmd_msg_ = cmd_snapshot;
+                    // 注意：这里复制一份局部变量，而不是修改捕获的 cmd_snapshot
+                    auto output_cmd = cmd_snapshot;
+
+                    if (enemy_in_special_area)
+                    {
+                        RCLCPP_INFO(this->get_logger(), "Enemy in special area");
+
+                        // 敌人进入特殊区域时，清空云台控制量并禁止开火。
+                        output_cmd.pitch = 0.0;
+                        output_cmd.big_yaw = 0.0;
+                        output_cmd.small_yaw = 0.0;
+                        output_cmd.fire_advice = false;
+
+                        enemy_area_msg.data = true;
+                        gimbal_cmd_msg_ = output_cmd;
+                        gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+                        return;
+                    }
+
+                    // 敌人不在特殊区域，原样发布当前帧自瞄指令。
+                    enemy_area_msg.data = false;
+                    gimbal_cmd_msg_ = output_cmd;
                     gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
-                    return;
-                }
+                });
 
-                // 敌人不在特殊区域，原样发布当前帧自瞄指令。
-                enemy_area_msg.data = false;
-                gimbal_cmd_msg_ = cmd_snapshot;
-                gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
-            };
-
-            client_get_region_->async_send_request(request, response_callback);
             return;
         }
 

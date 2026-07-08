@@ -44,6 +44,7 @@ ament_target_dependencies(nav2_escape_action_bt_node
   std_srvs
   tf2
   tf2_ros
+  tf2_geometry_msgs
   geometry_msgs
   nav_msgs
   nav2_msgs

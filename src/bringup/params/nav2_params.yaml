@@ -229,7 +229,7 @@ recoveries_server:
 controller_server:
   ros__parameters:
     use_sim_time: False
-    controller_frequency: 80.0
+    controller_frequency: 20.0
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.001
     min_theta_velocity_threshold: 0.001
@@ -362,18 +362,18 @@ controller_server:
       min_max_sum_error: 1.0
       lookahead_dist: 1.0
       use_velocity_scaled_lookahead_dist: true
-      lookahead_time: 0.5
-      min_lookahead_dist: 0.5
-      max_lookahead_dist: 1.0
+      lookahead_time: 0.7
+      min_lookahead_dist: 0.7
+      max_lookahead_dist: 1.4
       use_interpolation: True
       use_rotate_to_heading: false
       use_rotate_to_heading_treshold: 0.1
       min_approach_linear_velocity: 0.0
       approach_velocity_scaling_dist: 1.5
-      v_linear_min: -1.2
-      v_linear_max: 1.2
-      v_angular_min: -1.0
-      v_angular_max: 1.0
+      v_linear_min: -2.2
+      v_linear_max: 2.2
+      v_angular_min: -2.0
+      v_angular_max: 2.0
       curvature_min: 0.4
       curvature_max: 0.7
       reduction_ratio_at_high_curvature: 0.6
@@ -484,7 +484,7 @@ map_saver:
 
 planner_server:
   ros__parameters:
-    expected_planner_frequency: 40.0
+    expected_planner_frequency: 20.0
     use_sim_time: False
     # planner_plugins: ["GridBased"]
     # GridBased:

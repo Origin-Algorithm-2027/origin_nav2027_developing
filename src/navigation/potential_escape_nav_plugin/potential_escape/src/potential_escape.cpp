@@ -17,14 +17,14 @@
 namespace nav2_behaviors
 {
 
-  Status Escape::onRun(const std::shared_ptr<const EscapeAction::Goal> command)
+  ResultStatus Escape::onRun(const std::shared_ptr<const EscapeAction::Goal> command)
   {
     if (command->target.z != 0.0)
     {
       RCLCPP_INFO(
           logger_,
           "Backing Z not supported, will only move in X and Y.");
-      return Status::FAILED;
+      return ResultStatus{Status::FAILED, EscapeAction::Result::INVALID_INPUT};
     }
 
     // Silently ensure that both the speed and direction are negative.
@@ -38,17 +38,17 @@ namespace nav2_behaviors
     end_time_ = this->clock_->now() + command_time_allowance_;
 
     if (!nav2_util::getCurrentPose(
-            initial_pose_, *tf_, global_frame_, robot_base_frame_,
+            initial_pose_, *tf_, local_frame_, robot_base_frame_,
             transform_tolerance_))
     {
       RCLCPP_ERROR(logger_, "Initial robot pose is not available.");
-      return Status::FAILED;
+      return ResultStatus{Status::FAILED, EscapeAction::Result::TF_ERROR};
     }
 
-    return Status::SUCCEEDED;
+    return ResultStatus{Status::SUCCEEDED, EscapeAction::Result::NONE};
   }
 
-  Status Escape::onCycleUpdate()
+  ResultStatus Escape::onCycleUpdate()
   {
     rclcpp::Duration time_remaining = end_time_ - this->clock_->now();
     if (time_remaining.seconds() < 0.0 && command_time_allowance_.seconds() > 0.0)
@@ -57,16 +57,16 @@ namespace nav2_behaviors
       RCLCPP_WARN(
           logger_,
           "Exceeded time allowance before reaching the DriveOnHeading goal - Exiting DriveOnHeading");
-      return Status::FAILED;
+      return ResultStatus{Status::FAILED, EscapeAction::Result::TIMEOUT};
     }
 
     geometry_msgs::msg::PoseStamped current_pose;
     if (!nav2_util::getCurrentPose(
-            current_pose, *this->tf_, this->global_frame_, this->robot_base_frame_,
+            current_pose, *this->tf_, this->local_frame_, this->robot_base_frame_,
             this->transform_tolerance_))
     {
       RCLCPP_ERROR(logger_, "Current robot pose is not available.");
-      return Status::FAILED;
+      return ResultStatus{Status::FAILED, EscapeAction::Result::TF_ERROR};
     }
 
     double diff_x = initial_pose_.pose.position.x - current_pose.pose.position.x;
@@ -79,60 +79,67 @@ namespace nav2_behaviors
     if (distance >= hypot(std::fabs(command_x_), std::fabs(command_y_)))
     {
       this->stopRobot();
-      return Status::SUCCEEDED;
+      return ResultStatus{Status::SUCCEEDED, EscapeAction::Result::NONE};
     }
 
-    auto cmd_vel = std::make_unique<geometry_msgs::msg::Twist>();
-    cmd_vel->angular.z = 0.0;
-    cmd_vel->linear.x = command_speed / hypot(std::fabs(command_x_), std::fabs(command_y_)) * std::fabs(command_x_) * (command_x_ > 0 ? 1.0 : -1.0);
-    cmd_vel->linear.y = command_speed / hypot(std::fabs(command_x_), std::fabs(command_y_)) * std::fabs(command_y_) * (command_y_ > 0 ? 1.0 : -1.0);
+    auto cmd_vel = std::make_unique<geometry_msgs::msg::TwistStamped>();
+    cmd_vel->header.stamp = this->clock_->now();
+    cmd_vel->header.frame_id = this->robot_base_frame_;
+    cmd_vel->twist.angular.z = 0.0;
+
+    const double commanded_distance = hypot(std::fabs(command_x_), std::fabs(command_y_));
+    cmd_vel->twist.linear.x = command_speed / commanded_distance * std::fabs(command_x_) *
+      (command_x_ > 0 ? 1.0 : -1.0);
+    cmd_vel->twist.linear.y = command_speed / commanded_distance * std::fabs(command_y_) *
+      (command_y_ > 0 ? 1.0 : -1.0);
 
     RCLCPP_INFO(logger_, "Publishing goal: vx = %.2f, vy = %.2f, x = %.2f, y = %.2f",
-                cmd_vel->linear.x, cmd_vel->linear.y, command_x_, command_y_);
+                cmd_vel->twist.linear.x, cmd_vel->twist.linear.y, command_x_, command_y_);
 
     geometry_msgs::msg::Pose2D pose2d;
     pose2d.x = current_pose.pose.position.x;
     pose2d.y = current_pose.pose.position.y;
     pose2d.theta = tf2::getYaw(current_pose.pose.orientation);
 
-    // if (!isCollisionFree(distance, cmd_vel.get(), pose2d))
-    // {
-    //   this->stopRobot();
-    //   RCLCPP_WARN(this->logger_, "Collision Ahead - Exiting DriveOnHeading");
-    //   return Status::FAILED;
-    // }
+    if (!isCollisionFree(distance, cmd_vel->twist, pose2d))
+    {
+      this->stopRobot();
+      RCLCPP_WARN(this->logger_, "Collision Ahead - Exiting DriveOnHeading");
+      return ResultStatus{Status::FAILED, EscapeAction::Result::COLLISION_AHEAD};
+    }
 
     this->vel_pub_->publish(std::move(cmd_vel));
 
-    return Status::RUNNING;
+    return ResultStatus{Status::RUNNING, EscapeAction::Result::NONE};
   }
 
   bool Escape::isCollisionFree(
       const double &distance,
-      geometry_msgs::msg::Twist *cmd_vel,
+      const geometry_msgs::msg::Twist &cmd_vel,
       geometry_msgs::msg::Pose2D &pose2d)
   {
     // Simulate ahead by simulate_ahead_time_ in this->cycle_frequency_ increments
     int cycle_count = 0;
-    double sim_position_change;
-    const double diff_dist = abs(command_x_) - distance;
+    const double diff_dist = hypot(std::fabs(command_x_), std::fabs(command_y_)) - distance;
     const int max_cycle_count = static_cast<int>(this->cycle_frequency_ * simulate_ahead_time_);
     geometry_msgs::msg::Pose2D init_pose = pose2d;
     bool fetch_data = true;
 
     while (cycle_count < max_cycle_count)
     {
-      sim_position_change = cmd_vel->linear.x * (cycle_count / this->cycle_frequency_);
-      pose2d.x = init_pose.x + sim_position_change * cos(init_pose.theta);
-      pose2d.y = init_pose.y + sim_position_change * sin(init_pose.theta);
+      const double simulation_time = cycle_count / this->cycle_frequency_;
+      const double sim_x = cmd_vel.linear.x * simulation_time;
+      const double sim_y = cmd_vel.linear.y * simulation_time;
+      pose2d.x = init_pose.x + sim_x * cos(init_pose.theta) - sim_y * sin(init_pose.theta);
+      pose2d.y = init_pose.y + sim_x * sin(init_pose.theta) + sim_y * cos(init_pose.theta);
       cycle_count++;
 
-      if (diff_dist - abs(sim_position_change) <= 0.)
+      if (diff_dist - hypot(std::fabs(sim_x), std::fabs(sim_y)) <= 0.)
       {
         break;
       }
 
-      if (!this->collision_checker_->isCollisionFree(pose2d, fetch_data))
+      if (!this->local_collision_checker_->isCollisionFree(pose2d, fetch_data))
       {
         return false;
       }

@@ -1,6 +1,6 @@
 # Global configuration parameters for the robot system
 self_color: red
-use_fake_referee: false
+use_fake_referee: true
 
 rviz:
   red: nav2_red.rviz

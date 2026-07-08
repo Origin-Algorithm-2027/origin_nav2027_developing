@@ -31,9 +31,13 @@ public:
         this->get_parameter("odom_frame", odom_frame);
         this->get_parameter("lidar_topic", lidar_topic);
         this->get_parameter("output_topic", output_topic);
-
+        rclcpp::QoS qos(rclcpp::KeepLast(5));
+        qos.reliable();
+        qos.durability_volatile();
+        // subscription_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+        //     lidar_topic, rclcpp::SensorDataQoS(), std::bind(&CloudAccumulator::topic_callback, this, std::placeholders::_1));
         subscription_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            lidar_topic, rclcpp::SensorDataQoS(), std::bind(&CloudAccumulator::topic_callback, this, std::placeholders::_1));
+            lidar_topic, qos, std::bind(&CloudAccumulator::topic_callback, this, std::placeholders::_1));
         
         publisher_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(output_topic, rclcpp::SensorDataQoS());
         

@@ -335,6 +335,12 @@ def generate_launch_description():
             get_package_share_directory('icp_registration')+'/launch/icp.launch.py'
         )
     )
+    gicp = IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                
+                get_package_share_directory('small_gicp_localization')+'/launch/small_gicp_localization.launch.py'
+            )
+        )
 
 
     state = Node(
@@ -383,7 +389,7 @@ def generate_launch_description():
             # gicp,
             rm_serial,
             # pointlio,
-            ada_lio,
+            # ada_lio,
             # fastlio ,
             container,
             referee_fake,
@@ -394,14 +400,14 @@ def generate_launch_description():
             pw,
             load_map_server_red,
             load_map_server_blue,
-            p_to_l,
+            # p_to_l,
             fake_baselink,
             # cmd_vel_speed_test,
             # region,
             plan_checker,
-            # TimerAction(period=4.0, actions=[icp]),
+            # TimerAction(period=4.0, actions=[gicp]),
             # TimerAction(period=4.0, actions=[nav2]),
-            # TimerAction(period=4.0, actions=[dec]),
+            TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
             TimerAction(period=8.0, actions=[calculatepose]),
             # TimerAction(period=8.0, actions=[state]),

@@ -13,15 +13,15 @@ relocalization_module:
     yaw: 0.0
 
   ringkey_top_k : 20  # KD-tree 取 topK
-  sc_top_k: 10     # SC 精匹配保留 topM
-  icp_top_k     : 3 # 最后做 ICP 的候选数
-
-  sc_dist_thresh : 0.5 # SC 距离阈值（越小越像）
-  # ICP fitness 现在是 RMSE(米),物理含义清晰。0.15 表示平均匹配残差 < 15cm 才接受。
-  icp_fitness_thresh : 0.15
+  sc_top_k: 12     # SC 精匹配保留 topM
+  icp_top_k: 5 # 最后做 ICP 的候选数
   use_cart_context: true
-  cart_weight: 0.35
-  cart_dist_thresh: 1.0
+  cart_weight: 0.20
+  min_candidate_separation: 10.0
+
+  sc_dist_thresh : 0.35 # SC 距离阈值（越小越像）
+  disable_sc_match: true # true: 不使用 SC/RingKey，直接 map_keyframes 候选 + ICP
+  icp_fitness_thresh : 0.40  # ICP fitness 阈值（越小越严格）
 
   # --- ICP params ---
   # 两段式 GICP:第一段宽阈值粗对齐,第二段窄阈值精修

@@ -8,7 +8,7 @@ from ament_index_python.packages import get_package_share_directory
 import os
 
 def generate_launch_description():
-    pcd_file = "src/localization/Point-LIO-grid_map_ros2/PCD/601.pcd"
+    pcd_file = "/home/sb/origin_nav2026_developing/601_0531.pcd"
     start_localization = LoadComposableNodes(
         target_container='container',
         composable_node_descriptions=[
@@ -26,7 +26,7 @@ def generate_launch_description():
                     "odom_frame": 'odom',
                     "base_link_frame": 'aft_mapped',
                     "pcd_file": pcd_file,
-                    "cloud_registered_topic": '/livox/lidar/pointcloud',
+                    "cloud_registered_topic": '/livox/scan',
                 }],
             ),
         ]

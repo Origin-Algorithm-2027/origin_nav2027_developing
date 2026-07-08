@@ -515,7 +515,7 @@ private:
         const Eigen::Quaterniond q = orientation_q_ * q_base_to_aft_;
 
         nav_msgs::msg::Odometry odom;
-        odom.header.stamp = get_ros_time(stamp);
+        odom.header.stamp = get_ros_time(stamp);    
         odom.header.frame_id = map_frame_;
         odom.child_frame_id = base_frame_;
         odom.pose.pose.position.x = pos.x();

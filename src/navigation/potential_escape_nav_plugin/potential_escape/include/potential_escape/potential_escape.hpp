@@ -23,10 +23,12 @@
 #include "nav2_msgs/action/drive_on_heading.hpp"
 #include "nav2_msgs/action/back_up.hpp"
 #include "nav2_util/node_utils.hpp"
+#include "geometry_msgs/msg/twist_stamped.hpp"
 
 namespace nav2_behaviors
 {
   using EscapeAction = nav2_msgs::action::BackUp;
+
   class Escape : public TimedBehavior<nav2_msgs::action::BackUp>
   {
   public:
@@ -40,8 +42,14 @@ namespace nav2_behaviors
     {
     }
     ~Escape() = default;
-    Status onRun(const std::shared_ptr<const EscapeAction::Goal> command) override;
-    Status onCycleUpdate() override;
+
+    ResultStatus onRun(const std::shared_ptr<const EscapeAction::Goal> command) override;
+    ResultStatus onCycleUpdate() override;
+
+    nav2_core::CostmapInfoType getResourceInfo() override
+    {
+      return nav2_core::CostmapInfoType::LOCAL;
+    }
 
   protected:
     /**
@@ -53,7 +61,7 @@ namespace nav2_behaviors
      */
     bool isCollisionFree(
         const double &distance,
-        geometry_msgs::msg::Twist *cmd_vel,
+        const geometry_msgs::msg::Twist &cmd_vel,
         geometry_msgs::msg::Pose2D &pose2d);
 
     /**
