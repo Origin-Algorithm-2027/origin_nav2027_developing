@@ -94,7 +94,10 @@ TerrainAnalysisNode::TerrainAnalysisNode(const rclcpp::NodeOptions & options)
 
   odometry_sub_ = create_subscription<nav_msgs::msg::Odometry>(
     "odom", 5, std::bind(&TerrainAnalysisNode::odometryHandler, this, std::placeholders::_1));
-  auto qos = rclcpp::QoS(rclcpp::KeepLast(5)).best_effort().durability_volatile();
+  // auto qos = rclcpp::QoS(rclcpp::KeepLast(5)).best_effort().durability_volatile();
+  auto qos = rclcpp::QoS(rclcpp::KeepLast(10))
+             .reliable()
+             .durability_volatile();
 
   laser_cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
     "/livox/scan", qos,
@@ -104,7 +107,11 @@ TerrainAnalysisNode::TerrainAnalysisNode(const rclcpp::NodeOptions & options)
   clearing_sub_ = create_subscription<example_interfaces::msg::Float32>(
     "map_clearing", 5,
     std::bind(&TerrainAnalysisNode::clearingHandler, this, std::placeholders::_1));
-  terrain_map_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("terrain_map", 2);
+
+  auto terrain_qos = rclcpp::SensorDataQoS();
+  terrain_qos.keep_last(50);
+
+  terrain_map_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("terrain_map", terrain_qos);
 
   for (auto & i : terrain_voxel_cloud_) {
     i = std::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
@@ -587,6 +594,16 @@ void TerrainAnalysisNode::processLaserCloud()
   pcl::toROSMsg(*terrain_cloud_elev_, terrain_cloud);
   terrain_cloud.header.stamp = rclcpp::Time(static_cast<uint64_t>(laser_cloud_time_ * 1e9));
   terrain_cloud.header.frame_id = "odom";
+
+
+  // Transform point cloud to lidar frame
+  // sensor_msgs::msg::PointCloud2 terrain_cloud_lidar;
+  // tf2::Transform tf_odom_to_lidar;
+  // tf2::fromMsg(odom_.pose.pose, tf_odom_to_lidar);
+  // pcl_ros::transformPointCloud(
+  //   sensor_frame_, tf_odom_to_lidar.inverse(), terrain_cloud, terrain_cloud_lidar);
+    
+  // terrain_map_pub_->publish(terrain_cloud_lidar);
 
   // Keep terrain_map in odom so nav2 and terrain_analysis_ext consume the same contract.
   terrain_map_pub_->publish(terrain_cloud);

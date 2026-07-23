@@ -1,5 +1,5 @@
 # Global configuration parameters for the robot system
-self_color: red
+self_color: blue
 use_fake_referee: true
 
 rviz:
@@ -7,23 +7,36 @@ rviz:
   blue: nav2_blue.rviz
 
 map:
-  red: 0708.yaml
-  blue: blue2026.yaml
+  red: 0712.yaml
+  blue: 0712.yaml
 
 pcd_map:
   red: 601-0616.pcd_db
   blue: blue.pcd_db
 
 region_map:
-  red: 0708.yaml
-  blue: bluereg.yaml
+  red: 0712_red.yaml
+  blue: 0712_blue.yaml
 
 buff:
   red:
-    x: 20.963592529296875
-    y: -0.2175893783569336
+    x: 8.2
+    y: 6.2
+    # x: 1.6046158075332642
+    # y: 0.25920581817626953
+
 
   blue:
-    x: 16.9
-    y: -11.6
+    x: 8.2
+    y: 6.2
+
+outpost:
+  red:
+    x: 9.257696151733398
+    y: 11.449668884277344
+
+
+  blue:
+    x: 7.3076653480529785
+    y: 1.2309870719909668
 

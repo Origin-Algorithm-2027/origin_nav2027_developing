@@ -179,7 +179,38 @@ def generate_launch_description():
                              'node_names': lifecycle_nodes}]),
         ],
     )
+    terrain_params_file = os.path.join(
+    get_package_share_directory('terrain_analysis'),
+    'config',
+    'terrain_analysis.yaml',
+    )
 
+    start_terrain_analysis_cmd = Node(
+        package='terrain_analysis',
+        executable='terrain_analysis_node',
+        name='terrain_analysis',
+        output='screen',
+        respawn=use_respawn,
+        respawn_delay=2.0,
+        arguments=['--ros-args', '--log-level', log_level],
+        parameters=[terrain_params_file],
+    )
+
+    start_terrain_analysis_ext_cmd = Node(
+        package='terrain_analysis_ext',
+        executable='terrainAnalysisExt',
+        name='terrain_analysis_ext',
+        output='screen',
+        respawn=use_respawn,
+        respawn_delay=2.0,
+        arguments=['--ros-args', '--log-level', log_level],
+        parameters=[configured_params],
+        remappings=[
+            ('lidar_odometry', '/odom'),
+            ('registered_scan', '/livox/scan'),
+            ('cloud_clearing', 'map_clearing'),
+        ],
+    )
     load_nodes = GroupAction(
         actions=[
             # Node(
@@ -299,6 +330,8 @@ def generate_launch_description():
     ld.add_action(declare_container_name_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
+    ld.add_action(start_terrain_analysis_cmd)
+    # ld.add_action(start_terrain_analysis_ext_cmd)
     #ld.add_action(container)
 
     # Add the actions to launch all of the navigation nodes

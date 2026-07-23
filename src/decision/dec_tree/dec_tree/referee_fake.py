@@ -32,7 +32,7 @@ class Panel_Publisher(Node):
         )
 
         # 20Hz，既用于自动发布，也用于检查延迟状态切换
-        self.timer_ = self.create_timer(0.05, self.timer_callback)
+        self.timer_ = self.create_timer(0.1, self.timer_callback)
 
         self.game_state = Referee()
         self.reset_game_state()
@@ -62,10 +62,12 @@ class Panel_Publisher(Node):
         msg.ally_outpost_hp = 1000
         msg.ally_base_hp = 5000
 
-        msg.rfid_status = 0
-        msg.event_data = 0
+        msg.enemy_outpost_hp = 1000
+        msg.enemy_base_hp = 5000
 
-        msg.defend_fortress = 0
+        msg.rfid_status = 0
+
+        msg.fortress_status = 0
         msg.enemy_outpost_alive = 1
         msg.catch_hero = 0
         msg.catch_engineer = 0
@@ -74,6 +76,7 @@ class Panel_Publisher(Node):
         msg.enemy_base_flower = 0
         msg.could_fire = 1
         msg.buff_status = 0
+        msg.dart_status = 0
 
     def request_state_change_callback(self, msg: Int8):
         requested_state = int(msg.data)

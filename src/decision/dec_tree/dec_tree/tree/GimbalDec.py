@@ -31,11 +31,12 @@ class GimbalDec(py_trees.behaviour.Behaviour):
         msg.data = []
         try:
             # 前哨站    
-            if self.blackboard.Referee.stage_remain_time > 360:
-                msg.data.append(7)
+            # if self.blackboard.Referee.stage_remain_time > 360:
+            #     msg.data.append(7)
             # 工程
             if self.blackboard.Referee.catch_engineer == 3:
                 msg.data.append(2)
+            msg.data.append(8)
         except Exception as e:
             self.node.get_logger().error(f"Error occurred while updating gimbal decision: {e}")
 

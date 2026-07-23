@@ -92,8 +92,8 @@ def build_all_message(data):
 class SNode(Node):
     def __init__(self):
         super().__init__("send_c_node")
-        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
-        #self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
+        # self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
+        self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
         
         self.publisher_timer = self.create_timer(0.0067,self.send_all)
 
@@ -121,10 +121,10 @@ class SNode(Node):
         self.chassis_mode  = 1              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段      ------过洞模式（）
         self.hit_buff = 0                   # 是否进入击打能量机关模式
+        self.hit_middle = 0                   # 是否进入基地小吊射
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
         self.rmul_occupy_middle = 0        # 是否为第一次抢中
-        self.big_pitch_cmd = 0              # 折叠pitch指令 0展开 1折叠
 
         #-----------------------自瞄相关数据---------------------------#
         self.small_yaw_aim = 0.0            # 自瞄大yaw角
@@ -153,7 +153,7 @@ class SNode(Node):
         if msg.data == True:
             self.big_pitch_cmd = 1
         else:
-            self.big_pitch_cmd = 0
+            self.big_pitch_cmd = 0  
     
     def super_cap_callback(self,msg:Bool):
         if msg.data == True:
@@ -219,16 +219,16 @@ class SNode(Node):
     d       double
     s       char[]
     '''
-    #应当删除小吊射，同时改为buff模式
     def send_all(self):
         field_values = [
             
             (self.chassis_mode,'B'),
             (self.pass_bumpy_mode,'B'),
-            (self.hit_buff,'B'),
+            (0,'B'),
             (self.pitch, 'B'),
             (self.request_state,'B'),
             (self.rmul_occupy_middle,'B'),
+            (self.hit_buff,'B'),
 
             (self.small_yaw_aim, 'f'),
             (self.big_yaw_aim, 'f'),
@@ -244,7 +244,6 @@ class SNode(Node):
             (self.vx, 'f'),
             (self.vy, 'f'),
             (self.exp_gimbal_angle - 180,'f'), 
-            (self.big_pitch_cmd, 'B'),
 
             (self.super_cap_mode, 'B'),
             (self.reach_hero, 'B'),

@@ -132,21 +132,22 @@ class RNode(Node):
                 (17, 18, '<B', 'state_now', '当前姿态'),
                 (18, 20, '<H', 'stage_remain_time', '比赛阶段剩余时间'),
                 (20, 21, '<B', 'game_progress', '比赛阶段'),
-                (21, 23, '<H', 'ally_outpost_hp', '前哨站血量'),
-                (23, 25, '<H', 'ally_base_hp', '基地血量'),
-                (25, 29, '<I', 'rfid_status', 'rifd'),
-                (29, 33, '<I', 'event_data', '事件'),
-                (33, 34, '<B', 'defend_fortress', '守堡垒'),
+                (21, 23, '<H', 'ally_outpost_hp', '我方前哨站血量'),
+                (23, 25, '<H', 'ally_base_hp', '我方基地血量'),
+                (25, 27, '<H', 'enemy_outpost_hp', '敌方前哨站血量'),
+                (27, 29, '<H', 'enemy_base_hp', '敌方基地血量'),
+                (29, 33, '<I', 'rfid_status', 'rifd'),
+                (33, 34, '<B', 'fortress_status', '守堡垒'),
                 (34, 35, '<B', 'enemy_outpost_alive', '前哨活'),
                 (35, 36, '<B', 'catch_hero', '抓英雄'),
                 (36, 37, '<B', 'catch_engineer', '抓工程'),
                 (37, 38, '<B', 'rush_home', '冲家'),
                 (38, 39, '<B', 'bumpy_exist_enemy', '路段有人'),
                 (39, 40, '<B', 'enemy_base_flower', '对方基地开花'),
-                (40, 41, '<B', 'could_fire', '发射机构'),         
-                
-                #过洞pitch  2展开1折叠
-                (41, 42, '<B', 'head_status', '折叠pitch状态 uint8'),              
+                (40, 41, '<B', 'could_fire', '发射机构'),                         
+                (41, 42, '<B', 'whether_buff_activate', 'buff是否可以被激活 uint8'),
+                (42, 43, '<B', 'buff_status', 'buff状态 uint8'),
+                (43, 44, '<B', 'dart_status', '飞镖命中状态 uint8')
                 ]    
             referee_data = Referee()
             referee_data = self.pack_ros_message(fields, message, referee_data)

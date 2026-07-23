@@ -57,6 +57,10 @@ private:
     rclcpp::Subscription<rm_interfaces::msg::GimbalCmd>::SharedPtr gimbal_cmd_sub_;
     rclcpp::Subscription<rm_interfaces::msg::Gimbal>::SharedPtr gimbal_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr buff_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr outpost_sub_;
+    
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr skip_aim_sub_;
+
 
     rclcpp::TimerBase::SharedPtr send_enemy_area_timer_;
 
@@ -66,11 +70,17 @@ private:
 
     void gimbal_cmd_callback(const rm_interfaces::msg::GimbalCmd::SharedPtr msg);
     void gimbal_callback(const rm_interfaces::msg::Gimbal::SharedPtr msg);
+
     void buff_callback(const std_msgs::msg::Bool::SharedPtr msg);
+    void outpost_callback(const std_msgs::msg::Bool::SharedPtr msg);
+
+    void skip_aim_callback(const std_msgs::msg::Bool::SharedPtr msg);
 
     void publish_enemy_marker(const geometry_msgs::msg::Point &position);
     void send_enemy_area();
     void handle_buff_mode();
+    void handle_outpost_mode();
+
 
     void handle_normal_auto_aim_mode(const rm_interfaces::msg::GimbalCmd::SharedPtr msg);
 
@@ -87,13 +97,17 @@ private:
     std_msgs::msg::Bool buff_status_msg_;
     //不做吊射，改为击打能量机关
     bool request_buff = false;     //决策树发来是否打符
+    bool request_outpost = false;     //决策树发来是否打符
+
     double buff_big_yaw = 0.0;
+    rclcpp::Time has_auto_aim_start_time_;
 
 
     bool chase_ready = false;
     std::string base_link_frame_id;
     std::string our_color;
     bool chase_visualize;
+    bool skip_aim_ = false;
 };
 
 #endif  // DECIDE_SHOT_AND_POSE_HPP_

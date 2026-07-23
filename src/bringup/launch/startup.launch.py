@@ -54,6 +54,14 @@ def generate_launch_description():
     buff_blue_x = buff_blue.get('x',0.0)
     buff_blue_y = buff_blue.get('y',0.0)
 
+    outpost_cfg = global_params.get('outpost', {})
+    outpost_red = outpost_cfg.get('red', {})
+    outpost_blue = outpost_cfg.get('blue', {})
+    outpost_red_x = outpost_red.get('x', 0.0)
+    outpost_red_y = outpost_red.get('y', 0.0)
+    outpost_blue_x = outpost_blue.get('x', 0.0)
+    outpost_blue_y = outpost_blue.get('y', 0.0)
+
 
 
     use_fake_referee = LaunchConfiguration('use_fake_referee', default='false')
@@ -86,6 +94,8 @@ def generate_launch_description():
         launch_arguments = {
             'buff_x': str(buff_red_x) if self_color_yaml == 'red' else str(buff_blue_x),
             'buff_y': str(buff_red_y) if self_color_yaml == 'red' else str(buff_blue_y),
+            'outpost_x': str(outpost_red_x) if self_color_yaml == 'red' else str(outpost_blue_x),
+            'outpost_y': str(outpost_red_y) if self_color_yaml == 'red' else str(outpost_blue_y),
         }.items()
     )
 
@@ -382,7 +392,7 @@ def generate_launch_description():
         [
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
-            # modify,
+            #modify,
             # sc_loc,
             livox_ros_driver2,
             # icp,
@@ -395,7 +405,7 @@ def generate_launch_description():
             referee_fake,
             tf,
             start_nav2_rviz_red,
-            start_nav2_rviz_blue,
+            start_nav2_rviz_blue,   
             # seg,
             pw,
             load_map_server_red,
@@ -410,7 +420,7 @@ def generate_launch_description():
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
             TimerAction(period=8.0, actions=[calculatepose]),
-            # TimerAction(period=8.0, actions=[state]),
+            TimerAction(period=8.0, actions=[state]),
 
         ]
     )

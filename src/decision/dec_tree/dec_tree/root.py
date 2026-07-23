@@ -34,7 +34,7 @@ from geometry_msgs.msg import Twist
 
 4. Switch
    自定义 Composite；根据 blackboard 中指定变量的值选择并 tick 对应子节点，最终返回被选中子节点的 status；若无匹配且无默认子节点，则返回 FAILURE。
-   常用于根据 mode / 状态机变量选择 attack、defence、patrol 等不同子树。
+   常用于根据 mode / 状态机变量选择 attack、defence、patrol 等不同子树。 default:所有子节点都失败执行default
 
 5. IfThenElse
    自定义 Composite；先 tick condition 子节点，condition 返回 SUCCESS 时执行 then_child，返回 FAILURE 时执行 else_child，返回 RUNNING 时自身返回 RUNNING；最终返回被执行分支的 status。
@@ -83,7 +83,7 @@ def create_get_data(node,qos_profile,nav):
 # ---------------- END 数据预处理 Parallel ----------------
 
 ###################### MAIN TREE START ######################
-# ---------------- START 主树第一层 判断颠簸路段、自己的能量 Selector ----------------
+# ---------------- START 主树第一层 判断颠簸路段 Selector ----------------
 def create_main_tree(node,qos_profile,nav):
     first_layer = py_trees.composites.Selector(
         name="first_layer_selector",
@@ -98,29 +98,17 @@ def create_main_tree(node,qos_profile,nav):
         condition_func= lambda values: values["region_int"] == 1,
     )
 
-
-    # 判断自己是不是有能量
-    if_has_energy = IfThenElse(
-        name="if_has_energy",
-        condition_child=Condition(
-            name="has_energy",
-            node=node,
-            keys=["Referee"],
-            condition_func=lambda value: value["Referee"].remain_energy > 5
-        ),
-        then_child=create_energy_tree(node, qos_profile, nav),
-        else_child=create_no_energy_tree(node, qos_profile, nav)
-    )
+    normal_tree = create_normal_tree(node, qos_profile, nav)
 
     first_layer.add_children([condition_pass_bumpy_node, 
-                              if_has_energy])
+                              normal_tree])
     return first_layer
-# ---------------- END 主树第一层 判断颠簸路段、自己的能量 Selector ----------------
+# ---------------- END 主树第一层 判断颠簸路段 Selector ----------------
 
-# ---------------- START 第二层 有能量情况 Selector ----------------
-def create_energy_tree(node, qos_profile, nav):
-    energy_tree = py_trees.composites.Selector(
-        name="energy_selector",
+# ---------------- START 第二层  正常导航 Selector ----------------
+def create_normal_tree(node, qos_profile, nav):
+    normal_tree = py_trees.composites.Selector(
+        name="second_layer_selector",
         memory=False
     )
 
@@ -132,34 +120,36 @@ def create_energy_tree(node, qos_profile, nav):
         points_key="home"
     )
 
+    goto_sw = Patrol(
+        name= "somewhere_in_home",
+        node=node,
+        nav=nav,
+        random=0,
+        points_key="somewhere_in_home"
+    )
+
     #打前哨站
     attack_outpost = create_attack_outpost_tree_has_energy(node,qos_profile,nav)
-
-    # 冲家
-    rush_home_attack  = create_rush_home_attack_subtree(node,qos_profile,nav)
-        
-
-    # 堡垒回防 有能量情况下
-    back_to_fortress = create_subtree_energy_return_fortress_tree(node, qos_profile, nav)
+    
+    # 堡垒回防
+    back_to_fortress = create_subtree_return_fortress_tree(node, qos_profile, nav)
 
     #基地回防
-    back_to_base = create_subtree_back_to_base_tree(node,qos_profile,nav)
+    back_to_base = create_subtree_return_base_tree(node,qos_profile,nav)
 
-    #高地打人
-    mid_attack_enemy = create_has_energy_mid_attack_tree(node,qos_profile,nav)
+    #击打小能量机关
+    buff_hit = create_buff_tree(node,qos_profile,nav)
+
+    #巡航
+    go_on_patrol = create_patrol_tree(node,qos_profile,nav)
 
 
 
 
-    energy_tree.add_children([
+
+    normal_tree.add_children([
         # 回家
         goto_home,
-
-        # 打前哨站
-        attack_outpost,
-
-        # 冲家
-        rush_home_attack,
 
         # 堡垒回防
         back_to_fortress,
@@ -167,42 +157,26 @@ def create_energy_tree(node, qos_profile, nav):
         # 基地回防
         back_to_base,
 
-        # 高地打人
-        mid_attack_enemy
+        #打符
+        buff_hit,
+
+        # 打前哨站
+        attack_outpost,
+
+        # 巡航
+        go_on_patrol,
+
+        goto_sw
                               ])
-    return energy_tree
-# ---------------- END 第二层 有能量情况 Selector ----------------
+    return normal_tree
+# ---------------- END 第二层 正常导航 Selector ----------------
 
 
-# ---------------- START 第二层 自己没有能量情况 判断自己位置 Switch ----------------
-
-def create_no_energy_tree(node, qos_profile, nav):
-    no_energy_tree = Switch(
-        name="no_energy_switch",
-        node=node,
-        key="region_area",
-        #翻译自己所在的具体半场位置，根据位置选择不同的策略
-        # 0: 在自己半场，1：在中央高地，2：在敌方半场
-        cases={
-            "0": create_no_energy_at_home_tree(node, qos_profile, nav),
-            "1": create_no_energy_at_mid_tree(node, qos_profile, nav),
-            "2": create_no_energy_at_enemy_tree(node, qos_profile, nav),
-            # 2: patrol_tree,
-        },
-        # default_child=default_tree
-    )
-
-    return no_energy_tree
-
-
-# ---------------- END 第二层 自己没有能量情况 判断自己位置 Switch ----------------
-
-
-# ---------------- START 第三层 有能量情况下 去前哨站决策 Switch ----------------
+# ---------------- START 第三层 打前哨站决策 Switch ----------------
 def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
 
     if_enemy_outpost_alive = py_trees.composites.Sequence(
-        name="if_enemy_outpost_alive",
+        name="if_outpost_alive",
         memory=False,
     )
 
@@ -215,199 +189,20 @@ def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
         points_key="outpost",
     )
 
-    goto_wait_point = Patrol(
-        name="bumpy_wait_has_energy",
-        node=node,
-        nav=nav,
-        random=0,
-        points_key="bunpy_wait",
-    )
-
-
-    # 如果在自己家并且颠簸路段上面有人，去等待点
-    check_bumpy_exist_enemy_blocked = IfThenElse(
-        name="check_bumpy_exist_enemy_blocked",
-        condition_child=Condition(
-            name="bumpy_exist_enemy_blocked",
-            node=node,
-            keys=["Referee","region_area"],
-            condition_func= lambda values: values["Referee"].bumpy_exist_enemy == 1 and values["region_area"] == 0,
-        ),
-        then_child=goto_wait_point,
-        else_child=goto_outpost
-    )
-
-    # 检测对面前哨站点是否存活，且比赛时间到达一定时间，说明无人机和英雄并没有能打掉对面前哨站，此时需要哨兵补刀
+    # 检测对面前哨站点是否存活，且比赛时间到达一定时间，说明无人机并没有能打掉对面前哨站，此时需要哨兵补刀
     enemy_outpost_alive_condition = Condition(
         name="enemy_outpost_alive_condition",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].enemy_outpost_alive == 1 and value["Referee"].stage_remain_time <=360
+        condition_func=lambda value: value["Referee"].enemy_outpost_hp > 0 and value["Referee"].stage_remain_time <=420                 ##!开局打前哨
     )
 
     if_enemy_outpost_alive.add_children([enemy_outpost_alive_condition, 
-                                         check_bumpy_exist_enemy_blocked])
+                                         goto_outpost])
 
     return if_enemy_outpost_alive
+# ---------------- END 第三层 打前哨站决策 Switch ----------------
 
-
-# ---------------- END 第三层 有能量情况下 去前哨站决策 Switch ----------------
-
-
-# ---------------- START 第三层 有能量情况下 高打人决策 Switch ----------------
-def create_has_energy_mid_attack_tree(node, qos_profile, nav):
-
-
-
-    # 颠簸路段后有人时停留在一级台阶前的等待点
-    goto_wait_point = Patrol(
-        name="bumpy_wait_attack",
-        node=node,
-        nav=nav,
-        random=0,
-        points_key="bunpy_wait",
-    )
-
-    # 当在自己半场，我方颠簸路段后是否有车阻拦
-    check_bumpy_exist_enemy_blocked = IfThenElse(
-        name="check_bumpy_exist_enemy_blocked",
-        condition_child=Condition(
-            name="bumpy_exist_enemy_blocked",
-            node=node,
-            keys=["Referee","region_area"],
-            condition_func= lambda values: values["Referee"].bumpy_exist_enemy == 1 and values["region_area"] == 0,
-        ),
-        then_child=goto_wait_point,
-        else_child=create_catch_and_patrol_tree(node, qos_profile, nav)
-    )
-
-
-
-
-
-    return check_bumpy_exist_enemy_blocked
-# ---------------- END 第三层 有能量情况下 高地打人决策 Switch ----------------
-
-
-
-# ---------------- START 第三层 没能量-自己在自己家情况 Selector ----------------
-def create_no_energy_at_home_tree(node, qos_profile, nav):
-    at_home_tree = py_trees.composites.Selector(
-        name="at_home_selector",
-        memory=False
-    )
-
-    # 回补给区
-    goto_home = Home(
-        name="home",
-        node=node,
-        nav=nav,
-        condition_func = condition_home,
-        points_key="home"
-    )
-
-    # 在家里遛弯
-    goto_somewhere_in_home = Patrol(
-        name= "somewhere_in_home",
-        node=node,
-        nav=nav,
-        random=1,
-        points_key="somewhere_in_home"
-    )
-
-    # 堡垒回防
-    back_to_fortress = create_subtree_no_energy_home_return_fortress_tree(node, qos_profile, nav)
-    
-    # 基地回防:back_to_base_tree
-    back_to_base = create_subtree_back_to_base_tree(node,qos_profile,nav)
-
-    at_home_tree.add_children([goto_home, 
-                               back_to_fortress,
-                               back_to_base,
-                               goto_somewhere_in_home])
-    return at_home_tree
-# ---------------- END 第三层 没能量-自己在自己家情况 Selector ----------------
-
-# ---------------- START 第三层 没能量-在中央高地情况 Selector ----------------
-def create_no_energy_at_mid_tree(node, qos_profile, nav):
-    at_mid_tree = py_trees.composites.Selector(# 
-        name="at_mid_selector",
-        memory=False
-    )
-
-    # 冲家
-    rush_home_attack  = create_rush_home_attack_enemy_mid_subtree(node,qos_profile,nav)
-       
-    # 去前哨站:
-    attack_outpost_tree_in_mid = create_attack_outpost_tree_no_energy_in_mid(node,qos_profile,nav)
-
-    # 堡垒回防
-    back_to_fortress = create_subtree_no_energy_mid_return_fortress_tree(node, qos_profile, nav)
-    
-    # 高地打人:
-    catch_and_patrol_tree = create_catch_and_patrol_tree(node,qos_profile,nav)
-
-    at_mid_tree.add_children([
-        attack_outpost_tree_in_mid,
-        rush_home_attack,
-        back_to_fortress,
-        catch_and_patrol_tree
-                              ])
-    return at_mid_tree
-# ---------------- END 第三层 没能量-自己在自己家情况 Selector ----------------
-
-# ---------------- START 第三层 没能量-在敌方情况 Selector ----------------
-def create_no_energy_at_enemy_tree(node, qos_profile, nav):
-
-
-    # 堵住台阶或者狗洞，在enemy_outlet中一个或者多个点，开始巡逻
-    block_their_way = Patrol(
-        name="enemy_outlet",
-        node=node,
-        nav=nav,
-        random=0,
-        points_key="enemy_outlet",
-    )
-
-    return block_their_way
-# ---------------- END 第三层 没能量-在敌方情况 Selector ----------------
-
-# ------------ START SUBTREE  没能量情况 要去前哨站 ----------------
-
-
-def create_attack_outpost_tree_no_energy_in_mid(node,qos_profile,nav):
-    if_enemy_outpost_alive = py_trees.composites.Sequence(
-        name="if_enemy_outpost_alive",
-        memory=False,
-    )
-
-    #前往前前哨站的打击点位，在地方前哨前的位置，
-    goto_outpost = Patrol(
-        name="attack_outpost",
-        node=node,
-        nav=nav,
-        random=0,
-        points_key="outpost",
-    )
-
-
-    # 检测对面前哨站点是否存活，且比赛时间到达一定时间，说明无人机和英雄并没有能打掉对面前哨站，此时需要哨兵补刀
-    enemy_outpost_alive_condition = Condition(
-        name="enemy_outpost_alive_condition",
-        node=node,
-        keys=["Referee"],
-        condition_func=lambda value: value["Referee"].enemy_outpost_alive == 1 and value["Referee"].stage_remain_time <=360
-    )
-
-
-    if_enemy_outpost_alive.add_children([enemy_outpost_alive_condition, 
-                                         goto_outpost,
-                                         ])
-                                        
-
-    return if_enemy_outpost_alive
-
-# ------------ START SUBTREE  没能量情况 要去前哨站 ----------------
 
 # ------------ START SUBTREE  回家 ----------------
 def condition_home(patrol):
@@ -431,6 +226,10 @@ def condition_home(patrol):
 
 
         '''
+        #   2min-4min 不回家 骗弹丸
+        # if patrol.blackboard.Referee.stage_remain_time >= 150 and patrol.blackboard.Referee.stage_remain_time <= 300 :
+        #     return False
+
         if is_final_minute:
             patrol.got_bullet =(patrol.blackboard.Referee.bullet_remaining_num_17mm - patrol.bullet_remain_last > 50) 
             
@@ -448,138 +247,173 @@ def condition_home(patrol):
             elif ((not is_hp_full) or is_bullet_low) and patrol.blackboard.dec_now.rsplit("_", 1)[0] == "home"  : #血量没回满或者子弹不足，继续在家呆着
                 return True
         return False
-
 # ---------------- END  回家 ----------------
 
-# ------------ START SUBTREE 云台手cmd 冲家/高地 Switch----------------
-def create_rush_home_attack_subtree(node,qos_profile,nav):
+# ------------ START SUBTREE 打符 sequence ----------------
+def create_buff_tree(node, qos_profile, nav):
     """
-             云台手cmd冲家
-             switch 选择冲家/高地
-    """
-   
-    # 冲家
-    attack_enemy_base_layer = create_rush_home_attack_enemy_base_subtree(node,qos_profile,nav)
-    
-    # 冲高地
+    打符决策子树。
 
-    attack_mid_layer = create_rush_home_attack_enemy_mid_subtree(node,qos_profile,nav)
+    比赛总时长按照 420 秒计算：
+        420～240 秒：比赛开始后的前三分钟；
+        小于 240 秒：不再进入打符子树。
+
+    不在行为树中维护打符次数。
+    是否可以再次打符，完全由裁判系统中的 buff_status 决定。
+    """
+    return py_trees.behaviours.Failure(name=" no buff ")
+    buff_tree = py_trees.composites.Sequence(
+        name="buff_sequence",
+        memory=False
+    )
+
+
+  
+    # 判断 buff 当前是否处于可激活状态。
+    #
+    # 这里暂时假设：
+    # whether_buff_activate == 1 表示可以激活。
+    # buff_status == 1 激活成功。 buff_status == 2 激活中。 buff_status == 0 未激活。
+    # 必须根据 referee.msg 中 buff_status 的实际定义修改状态码。
+    buff_can_activate_condition = Condition(
+        name="buff_can_activate_condition",
+        node=node,
+        keys=["Referee"],
+        condition_func=lambda values: (
+            240 <= values["Referee"].stage_remain_time<= 420 
+            and (
+                values["Referee"].whether_buff_activate == 1
+                or values["Referee"].buff_status == 2   
+            )
+        )
+    )
+
+    # 前往 YAML 中配置的 buff 点。
+    goto_buff = Patrol(
+        name="buff",
+        node=node,
+        nav=nav,
+        random=0,
+        points_key="buff"
+    )
+
+    buff_tree.add_children([
+        buff_can_activate_condition,
+        goto_buff
+    ])
+
+    return buff_tree
+# ------------ END SUBTREE 打符 sequence ----------------
+
+# ---------------- START 第三层  巡航决策-高地or家 Switch ----------------
+def create_patrol_tree(node, qos_profile, nav):
+
+
+    # 守家
+    goto_ally_base = Patrol(
+        name="ally_base",
+        node=node,
+        nav=nav,
+        random= 0,
+        points_key="ally_base"
+    )
+
+    goto_sw = Patrol(
+        name= "somewhere_in_home",
+        node=node,
+        nav=nav,
+        random=0,
+        points_key="somewhere_in_home"
+    )
+    # 上高地
+
+    goto_mid_layer = create_goto_mid_subtree(node,qos_profile,nav)
 
 
    # SWITCH 接受云台手cmd
 
-    rush_home_attack = Switch(
-        name="rush_home",
-        node=node,
-        key="Referee.rush_home",
-        cases={
-            "0": py_trees.behaviours.Failure(name="receive_no_rush_home"),
-            "1": attack_mid_layer,
-            "2": attack_enemy_base_layer,
-        },
-        default_child=py_trees.behaviours.Failure(name="receive_no_rush_home")
-    )
+    # patrol_where = Switch(
+    #     name="patrol_where",
+    #     node=node,
+    #     key="Referee.rush_home",                                                ##
+    #     cases={
+    #         "0": py_trees.behaviours.Failure(name="receive_no_cmd"),
+    #         "1": goto_mid_layer,
+    #         "2": goto_ally_base,
+    #     },
+    #     default_child= goto_sw
+    # )
 
-    return rush_home_attack
+    # return patrol_where
 
-# ------------ END SUBTREE 云台手cmd 冲家/高地 Switch----------------
-
-# ------------ START SUBTREE 云台手cmd 冲家----------------
-
-def create_rush_home_attack_enemy_base_subtree(node,qos_profile,nav):
     
-    def create_check_ready_to_attack(node):
-        return Condition(
-            name="check_ready_to_attack",
-            node=node,
-            keys=["Referee"],
-            condition_func=lambda values: (
-                values["Referee"].remain_hp >= 1
-                and values["Referee"].bullet_remaining_num_17mm >= 50                
-            ),
-    )
-    
-    attack_enemy_base_layer = py_trees.composites.Sequence(
-    name="attack_enemy_base_layer",
-    memory=False
-    )
-    
-    attack_enemy_base = Patrol(
-        name="attack_base",
-        node=node,
-        nav=nav,
-        random=0,
-        points_key="fortress_when_at_mid",
-    )
-    attack_enemy_base_layer.add_children([create_check_ready_to_attack(node),attack_enemy_base])
-
-    return attack_enemy_base_layer
-# ------------ END SUBTREE 云台手cmd 冲家----------------
-
-# ------------ START SUBTREE 云台手cmd 高地 ----------------
-def create_rush_home_attack_enemy_mid_subtree(node,qos_profile,nav):
-
-    def create_check_ready_to_attack(node):
-        return Condition(
-            name="check_ready_to_attack",
-            node=node,
-            keys=["Referee"],
-            condition_func=lambda values: (
-                values["Referee"].remain_hp >= 50
-                and values["Referee"].bullet_remaining_num_17mm >= 50
-                and values["Referee"].rush_home == 1
-
-            ),
-    )
-
-    attack_mid_layer = py_trees.composites.Sequence(
-        name="attack_mid_layer",
+    return_patrol_tree = py_trees.composites.Sequence(
+        name="patrol_tree_sequence",
         memory=False
     )
 
-    attack_mid = Patrol(
-        name="attack_mid",
+    goto_mid_condition = Condition(
+        name="goto_mid_condition",
+        node=node,
+        keys=["Referee"],
+        condition_func=lambda value: value["Referee"].stage_remain_time <= 360 and value["Referee"].enemy_outpost_hp == 0
+
+    )
+        # 保底-高地巡逻
+    goto_mid = Patrol(
+        name= "mid",
         node=node,
         nav=nav,
         random=1,
-        points_key="attack_mid",
-
+        points_key="mid"
     )
 
-    lob_base = py_trees.composites.Sequence(
-        name="lob_base",
-        memory=False
+    return_patrol_tree.add_children([goto_mid_condition,goto_mid_layer])
+
+    return return_patrol_tree
+
+
+# ---------------- END 第三层  巡航决策-高地or家  Switch ----------------
+
+# ------------ START SUBTREE 云台手cmd 高地  IfThenElse----------------
+def create_goto_mid_subtree(node,qos_profile,nav):
+
+
+    # 颠簸路段后有人时停留在一级台阶前的等待点
+    goto_wait_point = Patrol(
+        name="bumpy_wait_attack",
+        node=node,
+        nav=nav,
+        random=0,
+        points_key="bumpy_wait",
     )
 
-    set_lob_base = py_trees.behaviours.SetBlackboardVariable(
-        name="set_lob_base",
-        variable_name="lob_base",
-        variable_value=Bool(data=True),
-        overwrite=True,
+    # 当在自己半场，我方颠簸路段后是否有车阻拦
+    goto_mid_layer = IfThenElse(
+        name="check_bumpy_exist_enemy_blocked",
+        condition_child=Condition(
+            name="bumpy_exist_enemy_blocked",
+            node=node,
+            keys=["Referee","region_area"],
+            condition_func= lambda values: values["Referee"].bumpy_exist_enemy == 1 and values["region_area"] == 0,
+        ),
+        then_child=goto_wait_point,
+
+        
+        else_child=create_catch_and_patrol_tree(node, qos_profile, nav)
     )
-    
-    send_lob_base = py_trees_ros.publishers.FromBlackboard(
-        name="send_lob_base",
-        topic_name="lob_base",
-        topic_type=Bool,
-        qos_profile=qos_profile,
-        blackboard_variable="lob_base",
-    )
-    send_lob_base.setup(node=node)
-    
-    lob_base.add_children([set_lob_base, send_lob_base])
-    attack_mid_layer.add_children([create_check_ready_to_attack(node), attack_mid])
 
-    return attack_mid_layer
 
-# ------------ END SUBTREE 云台手cmd 高地 ----------------
+    return goto_mid_layer
+
+# ------------ END SUBTREE 云台手cmd 高地 IfThenElse ----------------
 
 
 
 
-# ---------------- START SUBTREE 有能量情况下 堡垒回防 Sequence ----------------
-def create_subtree_energy_return_fortress_tree(node, qos_profile, nav):
-    energy_return_fortress_tree = py_trees.composites.Sequence(
+# ---------------- START SUBTREE 堡垒回防 Sequence ----------------
+def create_subtree_return_fortress_tree(node, qos_profile, nav):
+    return_fortress_tree = py_trees.composites.Sequence(
         name="energy_return_fortress_sequence",
         memory=False
     )
@@ -587,8 +421,9 @@ def create_subtree_energy_return_fortress_tree(node, qos_profile, nav):
         name="energy_should_back_to_fortress",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].defend_fortress == 1
+        condition_func=lambda value: value["Referee"].fortress_status == 1
     )
+    #串口还没写
     goto_fortress_home = Patrol(
         name="goto_fortress",
         node=node,
@@ -611,74 +446,29 @@ def create_subtree_energy_return_fortress_tree(node, qos_profile, nav):
             "0": goto_fortress_home,
             "1": goto_fortress_mid
         },
-        default_child=goto_fortress_mid
+        default_child=goto_fortress_home
     )
-    energy_return_fortress_tree.add_children([condition_energy_return_fortress, where_to_fortress])
-    return energy_return_fortress_tree
-# ---------------- END SUBTREE 有能量情况下 堡垒回防 Sequence ----------------
-
-# ---------------- START SUBTREE 没能量情况下在家 堡垒回防 Sequence ----------------
-def create_subtree_no_energy_home_return_fortress_tree(node, qos_profile, nav):
-    no_energy_home_return_fortress_tree = py_trees.composites.Sequence(
-        name="no_energy_home_return_fortress_sequence",
-        memory=False
-    )
-    condition_no_energy_home_return_fortress = Condition(
-        name="no_energy_home_should_return_fortress",
-        node=node,
-        keys=["Referee"],
-        condition_func=lambda value: value["Referee"].defend_fortress == 1
-    )
-    goto_fortress_home = Patrol(
-        name="goto_fortress",
-        node=node,
-        nav=nav,
-        random=0,
-        points_key="fortress_when_at_home"
-    )
-    no_energy_home_return_fortress_tree.add_children([condition_no_energy_home_return_fortress, goto_fortress_home])
-    return no_energy_home_return_fortress_tree
-# ---------------- END SUBTREE 没能量情况下在家 堡垒回防 Sequence ----------------
-
-# ---------------- START SUBTREE 没能量情况下在中央高地 堡垒回防 Sequence ----------------
-def create_subtree_no_energy_mid_return_fortress_tree(node, qos_profile, nav):
-    no_energy_mid_return_fortress_tree = py_trees.composites.Sequence(
-        name="no_energy_mid_return_fortress_sequence",
-        memory=False
-    )
-    condition_no_energy_mid_return_fortress = Condition(
-        name="no_energy_mid_should_return_fortress",
-        node=node,
-        keys=["Referee"],
-        condition_func=lambda value: value["Referee"].defend_fortress == 1
-    )
-    goto_fortress_mid = Patrol(
-        name="goto_fortress",
-        node=node,
-        nav=nav,
-        random=0,
-        points_key="fortress_when_at_mid"
-    )
-    no_energy_mid_return_fortress_tree.add_children([condition_no_energy_mid_return_fortress, goto_fortress_mid])
-    return no_energy_mid_return_fortress_tree
-# ---------------- END SUBTREE 没能量情况下在中央高地 堡垒回防 Sequence ----------------
+    return_fortress_tree.add_children([condition_energy_return_fortress, where_to_fortress])
+    return return_fortress_tree
+# ---------------- END SUBTREE 堡垒回防 Sequence ----------------
 
 # ---------------- START SUBTREE 基地回防 Sequence ----------------
-def create_subtree_back_to_base_tree(node, qos_profile, nav):
+def create_subtree_return_base_tree(node, qos_profile, nav):
     back_to_base_tree = py_trees.composites.Sequence(
         name="back_to_base_sequence",
         memory=False
     )
 
-    # 判断我方基地血量条件，ally_base_hp变量名参考 referee.msg串口
+    # 判断我方基地中镖条件，dart_status变量名参考 referee.msg串口
     condition_back_to_base = Condition(
         name="should_back_to_base",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].ally_base_hp <= 2000
+        condition_func=lambda value: value["Referee"].dart_status == 2
     )
+    #串口还没写
 
-    # 前往我方基地的节点，专门用于基地回防（开花）
+    # 前往我方基地的节点，专门用于基地回防（制导镖开花）
     goto_ally_base = Patrol(
         name="ally_base",
         node=node,
@@ -693,7 +483,7 @@ def create_subtree_back_to_base_tree(node, qos_profile, nav):
 # ---------------- END SUBTREE 基地回防 Selector ----------------
 
 
-# ---------------- START SUBTREE 雷达抓人 + 高低巡逻 Selector ----------------
+# ---------------- START SUBTREE 雷达抓人 + 高地巡逻 Selector ----------------
 def create_catch_and_patrol_tree(node, qos_profile, nav):
     catch_and_patrol_tree = py_trees.composites.Selector(
         name="catch_and_patrol_selector",
@@ -765,7 +555,7 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
                                         goto_mid])
 
     return catch_and_patrol_tree
-# ---------------- END SUBTREE 雷达抓人 + 高低巡逻 Selector ----------------
+# ---------------- END SUBTREE 雷达抓人 + 高地巡逻 Selector ----------------
 
 
 ###################### MAIN TREE END ######################
@@ -792,21 +582,13 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
     )
 
 
-    lob_base_dec = ReachGoalDec(
-        name="RequestLobBaseDec",
-        node=node,
-        topic_name="/request_lob_base",
-        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "attack_mid" # 不提取uuid！
-    )
-
     buff_dec = ReachGoalDec(
         name="RequestBuffDec",
         node=node,
         topic_name="/request_buff",
-        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "attack_mid" # 不提取uuid！
+        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "buff" # 不提取uuid！
     )
-    #没有完全写完
-
+    #没有完全写完,这里的buff应该和开始buff的patrol的名字是完全一样的
 
 
     nav_gimbal = GimbalDec(
@@ -815,16 +597,13 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
     )
 
 
-    pub_goal_and_behaviour.add_children([nav_gimbal, nav_pitch, pub_goal,lob_base_dec,buff_dec])
+    pub_goal_and_behaviour.add_children([ nav_gimbal, nav_pitch, pub_goal,buff_dec])
 
     return pub_goal_and_behaviour
 
 
 
 # ---------------- END 发布点以及对应的决策 --------------------------------
-
-
-
 def create_root_tree(node, qos_profile, nav):
     root = py_trees.composites.Sequence(
         name="root",

@@ -6,14 +6,15 @@
  * 1. 接收自瞄模块输出的 GimbalCmd；
  * 2. 接收当前云台状态 Gimbal；
  * 3. 接收行为树/决策树发出的 request_buff；
- * 4. 如果 request_buff == true，直接进入 buff 模式：
+ * 4. 如果 request_buff == true，则持续上报 buff 状态；
+ *    只有在自瞄连续丢失一段时间后才进入 buff yaw 接管：
  *    - 查询 buff 相对底盘坐标系的 TF；
  *    - 计算云台需要转向 buff 的 yaw；
  *    - 输出 buff 角度控制；
  *    - 禁止开火；
  *    - 不做自瞄有效判断；
  *    - 不做特殊区域禁火判断。
- * 5. 如果 request_buff == false，进入普通自瞄模式：
+ * 5. 一旦自瞄重新瞄到目标，立即退出 buff yaw 接管，恢复普通自瞄模式：
  *    - 判断自瞄角度是否有效；
  *    - 无效则原样输出；
  *    - 有效但无距离则原样输出；
@@ -75,9 +76,18 @@ DecideShootAndPose::DecideShootAndPose()
         "/serial/gimbal_status", rclcpp::SensorDataQoS(),
         std::bind(&DecideShootAndPose::gimbal_callback, this, std::placeholders::_1));
     buff_sub_ = this->create_subscription<std_msgs::msg::Bool>(
-        "request_buff", rclcpp::QoS(rclcpp::KeepLast(10)),
+        "/request_buff", rclcpp::QoS(rclcpp::KeepLast(10)),
         std::bind(&DecideShootAndPose::buff_callback, this, std::placeholders::_1),
         sub_opts);
+
+    outpost_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+        "/serial/nav_pitch", rclcpp::QoS(rclcpp::KeepLast(10)),
+        std::bind(&DecideShootAndPose::outpost_callback, this, std::placeholders::_1),
+        sub_opts);
+    
+    skip_aim_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+        "/skip_aim", rclcpp::QoS(rclcpp::KeepLast(10)),
+        std::bind(&DecideShootAndPose::skip_aim_callback, this, std::placeholders::_1));
 
     gimbal_cmd_pub_ = this->create_publisher<rm_interfaces::msg::GimbalCmd>(
         "/serial/process_gimbal_aft_inv", rclcpp::SensorDataQoS());
@@ -88,6 +98,7 @@ DecideShootAndPose::DecideShootAndPose()
     send_enemy_area_timer_ = this->create_wall_timer(
         std::chrono::milliseconds(100), std::bind(&DecideShootAndPose::send_enemy_area, this));
     marker_array_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>("enemy_markers", 10);
+    has_auto_aim_start_time_ = this->now();
 }
 
 /*
@@ -167,29 +178,85 @@ void DecideShootAndPose::gimbal_cmd_callback(
     // 只有普通自瞄模式 + 有距离 + get_region 返回特殊区域时才会置 true。
     enemy_area_msg.data = false;
 
-    // 默认认为当前不是 buff 控制。
-    // 只有 handle_buff_mode() 进入 buff 控制时才会置 true。
-    buff_status_msg_.data = false;
+    // buff 状态只表示“当前是否仍处于 buff 任务中”。
+    // yaw 是否由 buff 接管，单独由下方的丢瞄超时逻辑决定。
+    buff_status_msg_.data = request_buff;
 
-    // 第一优先级：决策树请求 buff。
-    // 只要 request_buff 为 true，就直接进入 buff 模式。
-    // 不再判断自瞄是否丢失，也不再使用 0.2s 防丢瞄。
-    if (request_buff)
+    const bool auto_aim_invalid =
+        fabs(msg->pitch) < 1e-7 &&
+        fabs(msg->big_yaw) < 1e-7 &&
+        fabs(msg->small_yaw) < 1e-7;
+
+    if (auto_aim_invalid)
     {
-        handle_buff_mode();
+        if (
+            request_buff &&
+            this->now() - has_auto_aim_start_time_ > rclcpp::Duration::from_seconds(0.0))
+        {
+            handle_buff_mode();
+            return;
+        }
+        if (request_outpost)
+        {
+            handle_outpost_mode();
+            return;
+        }   
+        gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+        buff_pub_->publish(buff_status_msg_);
         return;
     }
-
-    // 第二优先级：普通自瞄模式。
-    // 自瞄是否有效、是否有距离、是否需要特殊区域禁火，
-    // 都放到 handle_normal_auto_aim_mode() 内部处理。
+    
+    has_auto_aim_start_time_ = this->now();
     handle_normal_auto_aim_mode(msg);
 }
 
+void DecideShootAndPose::handle_outpost_mode()
+{
+    try{
+        geometry_msgs::msg::TransformStamped base_to_outpost =
+            tf2_buffer->lookupTransform("base_link", "outpost", rclcpp::Time(0));
+
+        const double outpost_x = base_to_outpost.transform.translation.x;
+        const double outpost_y = base_to_outpost.transform.translation.y;
+
+        const double outpost_yaw_in_base =
+            std::atan2(outpost_y, outpost_x) * 180.0 / M_PI + 180.0;
+
+        gimbal_cmd_msg_.big_yaw = static_cast<double>(
+            normalize_angle(
+                static_cast<float>(outpost_yaw_in_base + gimbal_msg_.big_yaw)));
+
+        gimbal_cmd_msg_.pitch = 0.0;
+        gimbal_cmd_msg_.small_yaw = 0.0 ;
+        gimbal_cmd_msg_.fire_advice = false;
+
+        gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+        // RCLCPP_INFO(this->get_logger(), "outpost!! big_yaw = %f", gimbal_cmd_msg_.big_yaw );
+
+        
+        return;
+    }
+    catch (const tf2::TransformException &ex)
+    {       
+        RCLCPP_WARN(
+            this->get_logger(),
+            "Could not transform base_link to outpost: %s",
+            ex.what());
+
+        gimbal_cmd_msg_.pitch = 0.0;
+        gimbal_cmd_msg_.big_yaw = 0.0;
+        gimbal_cmd_msg_.small_yaw = 0.0;
+        gimbal_cmd_msg_.fire_advice = false;
+
+        gimbal_cmd_pub_->publish(gimbal_cmd_msg_);
+        return;
+    }
+
+}
 void DecideShootAndPose::handle_buff_mode()
 {
-    // buff 模式是决策树显式要求的模式。
-    // 进入这里后，不再判断自瞄是否有效，也不做特殊区域禁火。
+    // buff 模式仅在 request_buff 为 true 且自瞄连续丢失后接管 yaw。
+    // 一旦自瞄恢复，gimbal_cmd_callback() 会重新走普通自瞄分支。
     enemy_area_msg.data = false;
     buff_status_msg_.data = true;
 
@@ -237,7 +304,6 @@ void DecideShootAndPose::handle_buff_mode()
 
         // TF 查询失败时，不应该开火。
         // 这里输出安全指令，避免 buff 模式下 TF 失败却保留上一帧攻击意图。
-        buff_status_msg_.data = false;
 
         gimbal_cmd_msg_.pitch = 0.0;
         gimbal_cmd_msg_.big_yaw = 0.0;
@@ -253,9 +319,13 @@ void DecideShootAndPose::handle_buff_mode()
 void DecideShootAndPose::handle_normal_auto_aim_mode(
     const rm_interfaces::msg::GimbalCmd::SharedPtr msg)
 {
-    // 普通自瞄模式下，一定不是 buff 控制。
-    buff_status_msg_.data = false;
+    // 普通自瞄模式下，是否仍处于 buff 任务由 request_buff 决定；
+    // 这里不再修改 buff 状态，只负责发布当前状态。
     buff_pub_->publish(buff_status_msg_);
+
+    if(skip_aim_){
+        gimbal_cmd_msg_.fire_advice = false;
+    }
 
     // 情况一：自瞄角度无效。
     // 沿用老版本逻辑：
@@ -295,7 +365,7 @@ void DecideShootAndPose::handle_normal_auto_aim_mode(
             geometry_msgs::msg::TransformStamped map_to_base =
                 tf2_buffer->lookupTransform(
                     "map",
-                    base_link_frame_id,
+                    "base_link",
                     rclcpp::Time(0));
 
             robot_position_x = map_to_base.transform.translation.x;
@@ -451,6 +521,20 @@ void DecideShootAndPose::buff_callback(
     // true  -> gimbal_cmd_callback 中直接进入 handle_buff_mode()
     // false -> gimbal_cmd_callback 中进入普通自瞄处理
     request_buff = msg->data;
+}
+
+void DecideShootAndPose::outpost_callback(
+    const std_msgs::msg::Bool::SharedPtr msg)
+{
+    // request_outpost 现在表示“决策树是否要求进入 打前哨站 模式”。
+    // true  -> gimbal_cmd_callback 中直接进入 handle_outpost_mode()
+    // false -> gimbal_cmd_callback 中进入普通自瞄处理
+    request_outpost = msg->data;
+}
+
+void DecideShootAndPose::skip_aim_callback(const std_msgs::msg::Bool::SharedPtr msg)
+{
+    skip_aim_ = msg->data;
 }
 float DecideShootAndPose::normalize_angle(float angle)
 {

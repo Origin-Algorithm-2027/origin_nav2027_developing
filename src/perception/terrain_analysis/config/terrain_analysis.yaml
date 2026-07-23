@@ -22,7 +22,7 @@
     no_data_block_skip_num: 0
     min_block_point_num: 10
     vehicle_height: 0.2
-    voxel_point_update_thre: 100
+    voxel_point_update_thre: 1
     voxel_time_update_thre: 1.0
     min_rel_z: -0.5
     max_rel_z: 0.5

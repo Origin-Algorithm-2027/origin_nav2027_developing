@@ -18,7 +18,7 @@ class Invicible(Node):
         super().__init__(node_name=name)
         self.sub_referee = self.create_subscription(Referee, '/Referee', self.referee_callback,rclpy.qos.qos_profile_system_default)
         self.sub_target = self.create_subscription(Target, '/front/armor_solver/target', self.target_callback,rclpy.qos.qos_profile_sensor_data)
-        self.pub_inv=self.create_publisher(Bool,"skip_aim",10)
+        self.pub_inv=self.create_publisher(Bool,"/skip_aim",10)
         self.time_period= 0.05
         self.tiemr=self.create_timer(self.time_period,self.time_callback)
         self.our_color = "blue"

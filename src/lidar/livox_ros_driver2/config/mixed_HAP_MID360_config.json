@@ -26,7 +26,7 @@
   "lidar_configs" : [
     { 
    
-      "ip" : "192.168.2.177",
+      "ip" : "192.168.2.187",
       "pcl_data_type" : 1,
       "pattern_mode" : 0,
       "main_lidar_imu" : 1,

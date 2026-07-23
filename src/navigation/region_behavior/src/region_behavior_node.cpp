@@ -268,7 +268,7 @@ void RegionBehaviorNode::finish_bumpy_session()
 
         if (current_bumpy_region_area_ == "ourside")
         {
-            if (abs(robot_yaw)< 90.0)
+            if (abs(robot_yaw)< M_PI/2 )
             { // 向中央高地
                 area_pub_msg_.area_type = rm_interfaces::msg::RegionArea::MID;
             }
@@ -280,7 +280,7 @@ void RegionBehaviorNode::finish_bumpy_session()
         }
         else if ( current_bumpy_region_area_ == "theirside")
         {
-            if (abs(robot_yaw)< 90.0)
+            if (abs(robot_yaw)< M_PI/2 )
             { // 向敌方基地
                 area_pub_msg_.area_type = rm_interfaces::msg::RegionArea::THEIR;
             }
@@ -395,7 +395,7 @@ void RegionBehaviorNode::timer_callback()
         region_cmd_.pass_region_angle = in_region_angle;
 
         speed_msg.percentage = false;
-        speed_msg.speed_limit = 1.5;
+        speed_msg.speed_limit = 1.2;
         speed_limit_pub_->publish(speed_msg);
 
         // 可选：输出当前进度，方便调试

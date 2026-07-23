@@ -132,6 +132,8 @@ class Patrol(py_trees.behaviour.Behaviour):
                 self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_pos_now['x'], self.point_pos_now['y']))
             else:
                 self.node.get_logger().info("waiting ...")
+                self.node.get_logger().info(" dec_now=%s,reach goal=%f" % (self.blackboard.dec_now,self.blackboard.reach_goal))
+
         # 正常到达目标后等待unique_name
         elif self.blackboard.reach_goal:
             self.waiting = True

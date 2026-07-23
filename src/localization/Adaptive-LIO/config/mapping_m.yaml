@@ -10,8 +10,8 @@ preprocess:
 common:
   # imu_topic: /livox/imu #/imu_raw   /gps/gtimu
   # lid_topic: /livox/lidar #/points_raw  /rslidar_points /velodyne_points
-  imu_topic: /livox/imu_192_168_2_177 #/imu_raw   /gps/gtimu
-  lid_topic: /livox/lidar_192_168_2_177 #/points_raw  /rslidar_points /velodyne_points
+  imu_topic: /livox/imu_192_168_2_187 #/imu_raw   /gps/gtimu
+  lid_topic: /livox/lidar_192_168_2_187 #/points_raw  /rslidar_points /velodyne_points
   aux_lidar_topic: /livox/lidar_192_168_1_160
   gnorm: 1 # 9.805    # 部分数据，加速度模长为1->9.805gnorm
   # Fusion frame alignment
@@ -75,7 +75,7 @@ odometry:
   sampling_rate: 0.8
   max_num_residuals: 500
   min_num_residuals: 50
-  motion_compensation: CONSTANT_VELOCITY #NONE, CONSTANT_VELOCITY, ITERATIVE, CONTINUOUS
+  motion_compensation: CONSTANT_VELOCITY #NONE, CONSTANT_VELOCITY, ITERATIVE, CONTINUOUSnonground
   beta_location_consistency: 0.001
   beta_orientation_consistency: 0.1
   beta_constant_velocity: 0.001
@@ -95,7 +95,7 @@ odometry:
   satu_gyro: 16 # the saturation value of IMU's angular velocity. not related to the units
 
 cloud_pub:
-  max_z_filter: 1.5 # the roof must be filtered
+  max_z_filter: 3.5 # the roof must be filtered
   min_z_filter: -1.0 
   space_down_sample: 0.05 # should not larger than 0.05
   enable_body_filter: true
@@ -107,10 +107,10 @@ cloud_pub:
   body_filter_z_max: 0.3
 
 mapping_module:
-  enable_mapping: false # false 时直接关闭 Scan Context 回调与后台 worker
+  enable_mapping: true # false 时直接关闭 Scan Context 回调与后台 worker
   keyframe_dist_thresh: 1.0
   keyframe_angle_thresh: 0.8
-  map_save_path: "./map_scantext.pcd"
+  map_save_path: "./map_scantext07093.pcd"
   auto_save_interval: 20.0 # meters
   
   scantext:

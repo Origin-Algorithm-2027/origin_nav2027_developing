@@ -153,6 +153,13 @@ class ControlPanelGui(QMainWindow):
 
         scroll_layout.addWidget(
             self._make_group_box(
+                "敌方单位血量",
+                self._build_enemy_group()
+            )
+        )
+
+        scroll_layout.addWidget(
+            self._make_group_box(
                 "事件数据",
                 self._build_event_group()
             )
@@ -290,6 +297,21 @@ class ControlPanelGui(QMainWindow):
 
         return w
 
+    def _build_enemy_group(self) -> QWidget:
+        w = QWidget()
+        layout = QFormLayout(w)
+        layout.setLabelAlignment(Qt.AlignRight)
+
+        self.fields["enemy_outpost_hp"] = self._add_uint_line_edit(
+            layout, "enemy_outpost_hp", UINT16_MAX
+        )
+
+        self.fields["enemy_base_hp"] = self._add_uint_line_edit(
+            layout, "enemy_base_hp", UINT16_MAX
+        )
+
+        return w
+
     def _build_event_group(self) -> QWidget:
         w = QWidget()
         layout = QFormLayout(w)
@@ -310,8 +332,8 @@ class ControlPanelGui(QMainWindow):
         layout = QFormLayout(w)
         layout.setLabelAlignment(Qt.AlignRight)
 
-        self.combo_fields["defend_fortress"] = self._add_combo(
-            layout, "defend_fortress", BOOL_ITEMS
+        self.combo_fields["fortress_status"] = self._add_combo(
+            layout, "fortress_status", BOOL_ITEMS
         )
 
         self.combo_fields["enemy_outpost_alive"] = self._add_combo(
@@ -344,6 +366,10 @@ class ControlPanelGui(QMainWindow):
 
         self.combo_fields["buff_status"] = self._add_combo(
             layout, "buff_status", BUFF_STATUS_ITEMS
+        )
+
+        self.combo_fields["dart_status"] = self._add_combo(
+            layout, "dart_status", BUFF_STATUS_ITEMS
         )
 
         return w
@@ -399,6 +425,8 @@ class ControlPanelGui(QMainWindow):
 
             "ally_outpost_hp": 1000,
             "ally_base_hp": 5000,
+            "enemy_outpost_hp": 1000,
+            "enemy_base_hp": 5000,
 
             "rfid_status": 0,
             "event_data": 0,
@@ -412,7 +440,7 @@ class ControlPanelGui(QMainWindow):
         self._set_combo_value("health_state", 0)
         self._set_combo_value("state_now", 0)
 
-        self._set_combo_value("defend_fortress", 0)
+        self._set_combo_value("fortress_status", 0)
         self._set_combo_value("enemy_outpost_alive", 1)
         self._set_combo_value("catch_hero", 0)
         self._set_combo_value("catch_engineer", 0)
@@ -421,6 +449,7 @@ class ControlPanelGui(QMainWindow):
         self._set_combo_value("enemy_base_flower", 0)
         self._set_combo_value("could_fire", 1)
         self._set_combo_value("buff_status", 0)
+        self._set_combo_value("dart_status", 0)
 
         self.status_label.setText("状态：已恢复默认值")
 
@@ -483,6 +512,8 @@ class ControlPanelGui(QMainWindow):
             "stage_remain_time": UINT16_MAX,
             "ally_outpost_hp": UINT16_MAX,
             "ally_base_hp": UINT16_MAX,
+            "enemy_outpost_hp": UINT16_MAX,
+            "enemy_base_hp": UINT16_MAX,
 
             # uint32
             "rfid_status": UINT32_MAX,
@@ -555,12 +586,16 @@ class ControlPanelGui(QMainWindow):
             msg.ally_outpost_hp = self._get_uint_value("ally_outpost_hp")
             msg.ally_base_hp = self._get_uint_value("ally_base_hp")
 
+            # 敌方单位
+            msg.enemy_outpost_hp = self._get_uint_value("enemy_outpost_hp")
+            msg.enemy_base_hp = self._get_uint_value("enemy_base_hp")
+
             # 事件数据
             msg.rfid_status = self._get_uint_value("rfid_status")
             msg.event_data = self._get_uint_value("event_data")
 
             # 行为标志位
-            msg.defend_fortress = self._get_combo_value("defend_fortress")
+            msg.fortress_status = self._get_combo_value("fortress_status")
             msg.enemy_outpost_alive = self._get_combo_value("enemy_outpost_alive")
             msg.catch_hero = self._get_combo_value("catch_hero")
             msg.catch_engineer = self._get_combo_value("catch_engineer")
@@ -569,6 +604,7 @@ class ControlPanelGui(QMainWindow):
             msg.enemy_base_flower = self._get_combo_value("enemy_base_flower")
             msg.could_fire = self._get_combo_value("could_fire")
             msg.buff_status = self._get_combo_value("buff_status")
+            msg.dart_status = self._get_combo_value("dart_status")
 
             self.publisher.game_state_publisher_.publish(msg)
 
@@ -595,6 +631,8 @@ class ControlPanelGui(QMainWindow):
                 "stage_remain_time",
                 "ally_outpost_hp",
                 "ally_base_hp",
+                "enemy_outpost_hp",
+                "enemy_base_hp",
                 "rfid_status",
                 "event_data",
             ]
@@ -607,7 +645,7 @@ class ControlPanelGui(QMainWindow):
                 "game_progress",
                 "health_state",
                 "state_now",
-                "defend_fortress",
+                "fortress_status",
                 "enemy_outpost_alive",
                 "catch_hero",
                 "catch_engineer",
@@ -616,6 +654,7 @@ class ControlPanelGui(QMainWindow):
                 "enemy_base_flower",
                 "could_fire",
                 "buff_status",
+                "dart_status",
             ]
 
             for name in combo_mapping_fields:
@@ -640,9 +679,10 @@ class ControlPanelGui(QMainWindow):
                 f"remain_hp={getattr(msg, 'remain_hp', 0)}, "
                 f"heat={getattr(msg, 'shooter_heat_now', 0)}, "
                 f"energy={getattr(msg, 'remain_energy', 0)}, "
-                f"defend_fortress={getattr(msg, 'defend_fortress', 0)}, "
+                f"fortress_status={getattr(msg, 'fortress_status', 0)}, "
                 f"could_fire={getattr(msg, 'could_fire', 0)}, "
-                f"buff_status={getattr(msg, 'buff_status', 0)}"
+                f"buff_status={getattr(msg, 'buff_status', 0)}, "
+                f"dart_status={getattr(msg, 'dart_status', 0)}"
             )
 
             self.state_now_live_label.setText(

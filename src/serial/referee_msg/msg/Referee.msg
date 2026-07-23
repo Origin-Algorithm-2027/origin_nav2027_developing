@@ -11,9 +11,10 @@ uint16 stage_remain_time
 uint8 game_progress
 uint16 ally_outpost_hp
 uint16 ally_base_hp
+uint16 enemy_outpost_hp                         
+uint16 enemy_base_hp
 uint32 rfid_status
-uint32 event_data
-uint8 defend_fortress
+uint8 fortress_status               
 uint8 enemy_outpost_alive
 uint8 catch_hero
 uint8 catch_engineer
@@ -21,5 +22,6 @@ uint8 rush_home
 uint8 bumpy_exist_enemy
 uint8 enemy_base_flower
 uint8 could_fire
-uint8 head_status
+uint8 whether_buff_activate
 uint8 buff_status
+uint8 dart_status

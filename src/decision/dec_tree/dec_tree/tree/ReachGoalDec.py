@@ -39,6 +39,7 @@ class ReachGoalDec(py_trees.behaviour.Behaviour):
 
         try:
             msg.data = bool(self.condition(self.blackboard) and self.blackboard.reach_goal)
+
         except Exception as e:
             self.node.get_logger().error(
                 f"[{self.name}] condition error on topic {self.topic_name}: {e}"

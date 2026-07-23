@@ -167,7 +167,7 @@ def create_main_tree(node, qos_profile, nav):
         name="mid",
         node=node,
         nav=nav,
-        random=0,
+        random=1,
         points_key="mid",
     )
 
