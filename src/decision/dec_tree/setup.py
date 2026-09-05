@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             "root=dec_tree.root:main",
+            "root_base=dec_tree.root_base:main",
             "root_simple=dec_tree.rootsimple:main",
             "referee_fake=dec_tree.gui:main",
         ],

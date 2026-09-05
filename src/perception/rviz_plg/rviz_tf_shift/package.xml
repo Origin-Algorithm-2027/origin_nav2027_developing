@@ -11,7 +11,9 @@
 
   <depend>ament_index_cpp</depend>
   <depend>geometry_msgs</depend>
+  <depend>lifecycle_msgs</depend>
   <depend>rclcpp</depend>
+  <depend>referee_msg</depend>
   <depend>rviz_common</depend>
   <depend>yaml-cpp</depend>
 

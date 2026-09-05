@@ -14,6 +14,8 @@
 8. 初始或失败状态可执行多个 yaw 候选的快速打分，只对最优的 `top_k` 候选运行短 GICP。
 9. 使用真实欧氏最近邻 RMSE（单位：m）、内点率、位姿跳变量和可选 Hessian 条件数共同验收结果。未达到优化器 epsilon 但几何质量合格的结果可被接受，避免因 epsilon 过严造成假失败。
 10. 订阅端只保留最新数据，配准用互斥锁避免重入；`map→odom` 以独立高频定时器发布。
+11. 内置 `map→odom` 人工修正能力。节点直接维护 `direction` 共享内存并发布最终 TF，
+    不依赖也不需要启动 `modify_map_to_odom` 包。
 
 ## 编译
 
@@ -49,7 +51,13 @@ ros2 launch small_gicp_localization small_gicp_localization.launch.py \
   config_file:=/absolute/path/localization.yaml
 ```
 
-启动后在 RViz 使用 `2D Pose Estimate` 发布 `/initialpose`。节点在首个结果通过质量门限前默认不发布 `map→odom`，避免错误的单位变换污染 TF 树。
+启用 `enable_tf_modify`（默认）时，节点从启动开始发布 `map→odom`。首次匹配前，RViz
+TF Shift 面板的 `X/Y/Rotation` 是绝对人工初值，同时供启动时的 GICP 请求使用。发布
+`/initialpose` 时面板值立即清零，并以 `/initialpose` 作为新一轮 GICP 初值；首次匹配成功时
+同样清零。之后使用已接受的 GICP `map→odom`，面板操作作为持久 `dx/dy/dyaw` 叠加其上。
+
+不要同时启动 `modify_map_to_odom`，否则会有两个节点竞争发布同一条 TF。本功能完全位于
+`small_gicp_localization` 包内。
 
 ## 输入与输出
 
@@ -57,11 +65,22 @@ ros2 launch small_gicp_localization small_gicp_localization.launch.py \
 |---|---|---|
 | 输入 | `cloud_registered_topic` | `PointCloud2`；允许雷达系、`base_link` 或 `odom`，但必须存在带时间戳的 TF |
 | 输入 | `/initialpose` | 初始 `map_T_base`；非 `map` 坐标系时必须能转换到 `map` |
-| 输出 | TF `map→odom` | 通过质量门限后按 `publish_frequency` 发布 |
+| 输出 | TF `map→odom` | 匹配前发布人工初值；匹配后发布已接受的 GICP 结果与人工修正的合成值 |
 | 输出 | `localization_pose_topic` | 通过门限的 `map_T_base` 与基于 RMSE 的保守对角协方差 |
 | 输出 | `aligned_cloud_topic` | 可选；`publish_aligned_cloud=true` 时发布细分辨率配准点云 |
 
 ## 参数与调节优先级
+
+### 内置 TF modify 参数
+
+| 参数 | 默认值 | 说明 |
+|---|---:|---|
+| `enable_tf_modify` | `true` | 启用包内共享内存读取和人工 TF 修正 |
+| `modify_shared_memory_key` | `direction` | 与 RViz TF Shift 面板一致的共享内存键 |
+| `X` / `Y` | `0.0` | 首次匹配前的绝对平移；匹配或 `/initialpose` 后清零 |
+| `Rotation` | `0.0` | 首次匹配前的绝对 yaw（rad）；匹配或 `/initialpose` 后清零 |
+
+若设置 `enable_tf_modify: false`，则恢复为仅使用 GICP 内部 TF 发布状态。
 
 ### 1. 先保证点云坐标与初值正确
 

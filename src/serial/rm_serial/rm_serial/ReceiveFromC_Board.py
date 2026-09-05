@@ -147,7 +147,12 @@ class RNode(Node):
                 (40, 41, '<B', 'could_fire', '发射机构'),                         
                 (41, 42, '<B', 'whether_buff_activate', 'buff是否可以被激活 uint8'),
                 (42, 43, '<B', 'buff_status', 'buff状态 uint8'),
-                (43, 44, '<B', 'dart_status', '飞镖命中状态 uint8')
+                (43, 44, '<B', 'dart_status', '飞镖命中状态 uint8'),
+                (44, 45, '<B', 'enemy_hero_invincible', '敌方英雄无敌 bool'),
+                (45, 46, '<B', 'enemy_engineer_invincible', '敌方工程无敌 bool'),
+                (46, 47, '<B', 'enemy_infantry3_invincible', '敌方3号步兵无敌 bool'),
+                (47, 48, '<B', 'enemy_infantry4_invincible', '敌方4号步兵无敌 bool'),
+                (48, 49, '<B', 'enemy_sentry_invincible', '敌方哨兵无敌 bool'),
                 ]    
             referee_data = Referee()
             referee_data = self.pack_ros_message(fields, message, referee_data)

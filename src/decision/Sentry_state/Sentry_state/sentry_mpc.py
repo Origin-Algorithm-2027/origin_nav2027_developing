@@ -6,13 +6,24 @@ from typing import List
 POSTURE_ATTACK = 1
 POSTURE_DEFENSE = 2
 POSTURE_MOVE = 3
+POSTURE_ATTACK_PRO = 4
+POSTURE_DEFENSE_PRO = 5
+POSTURE_MOVE_PRO = 6
+
+# 强化姿态 -> 基础姿态 映射
+POSTURE_PRO_TO_BASE = {
+    POSTURE_ATTACK_PRO: POSTURE_ATTACK,
+    POSTURE_DEFENSE_PRO: POSTURE_DEFENSE,
+    POSTURE_MOVE_PRO: POSTURE_MOVE,
+}
 
 # Rule Constraints
-MAX_HP = 400.0          
-MAX_HEAT = 260.0        
-BASE_COOLING = 30.0     
-SWITCH_CD_LIMIT = 5.0   
-DEGRADE_TIME_LIMIT = 180.0 
+MAX_HP = 400.0
+MAX_HEAT = 260.0
+BASE_COOLING = 30.0
+SWITCH_CD_LIMIT = 5.0
+DEGRADE_TIME_LIMIT = 180.0
+PRO_TIME_LIMIT = 15.0   # 强化姿态累计可用时间 (s)，包含在基础姿态 180s 内
 MATCH_DURATION = 420.0
 
 ENERGY_THRESHOLDS = (
@@ -36,13 +47,30 @@ class SentryState:
     time_in_posture: float  # Internal Timer
     switch_cd: float        # Internal Timer
 
+    # 一局内三个基础姿态的累计时长 (s)，由 game_progress==4 门控
+    # 强化姿态的时长同时计入对应基础姿态（15s 包含在 180s 内）
+    posture_total_time_attack: float = 0.0
+    posture_total_time_defense: float = 0.0
+    posture_total_time_move: float = 0.0
+
+    # 一局内三个强化姿态的累计时长 (s)，各自只有 PRO_TIME_LIMIT 秒预算
+    posture_total_time_attack_pro: float = 0.0
+    posture_total_time_defense_pro: float = 0.0
+    posture_total_time_move_pro: float = 0.0
+
     def copy(self):
         return SentryState(
-            self.posture,
-            self.hp,
-            self.heat,
-            self.time_in_posture,
-            self.switch_cd,
+            posture=self.posture,
+            hp=self.hp,
+            heat=self.heat,
+            time_in_posture=self.time_in_posture,
+            switch_cd=self.switch_cd,
+            posture_total_time_attack=self.posture_total_time_attack,
+            posture_total_time_defense=self.posture_total_time_defense,
+            posture_total_time_move=self.posture_total_time_move,
+            posture_total_time_attack_pro=self.posture_total_time_attack_pro,
+            posture_total_time_defense_pro=self.posture_total_time_defense_pro,
+            posture_total_time_move_pro=self.posture_total_time_move_pro,
         )
 
 @dataclass
@@ -95,6 +123,12 @@ class MPCConfig:
         w_mobility_risk: float = 8.0,
         w_switch: float = 1.34,
         w_degrade: float = 500.0,
+        # 姿态累计时长代价权重（很小）。
+        # 默认 0.003：180s * 0.003 * dt(0.1) * horizon(25) ≈ 1.35 ≈ w_switch，
+        # 即一局内某姿态累计 180s 后，切换姿态相对保持不再有额外代价；
+        # 超过 180s 后代价继续线性缓慢增长，允许弱化后仍保持该姿态。
+        w_posture_total_time: float = 0.003,
+        pro_time_limit: float = PRO_TIME_LIMIT,
         max_hp: float = MAX_HP,
         max_heat: float = MAX_HEAT,
         base_cooling: float = BASE_COOLING,
@@ -119,6 +153,8 @@ class MPCConfig:
         self.w_mobility_risk = w_mobility_risk
         self.w_switch = w_switch
         self.w_degrade = w_degrade
+        self.w_posture_total_time = w_posture_total_time
+        self.pro_time_limit = pro_time_limit
         self.max_hp = max_hp
         self.max_heat = max_heat
         self.base_cooling = base_cooling
@@ -159,7 +195,7 @@ class SentryMPC:
             if obs.enemy_distance ==0.0:
                 current_dps = 4.0
             elif obs.enemy_distance < 3.0 : # 近战
-                current_dps = 30.0
+                current_dps = 30.0  
             elif obs.enemy_distance < 8.0: # 中距离
                 current_dps = 15.0
             else: # 远距离
@@ -167,7 +203,7 @@ class SentryMPC:
         
         # 2. 估算开火需求 (Heat/s)
         current_heat_demand = self._update_heat_demand(obs)
-                    
+                        
         # 3. 估算机动需求 (0-1) 基于目标距离
         # 距离越远，需求越高。假设 20m 以外为满需求。
         current_mob_demand = np.clip(obs.target_distance / 20.0, 0.0, 1.0)
@@ -186,12 +222,66 @@ class SentryMPC:
             
         return predictions
 
+    @staticmethod
+    def _base_total_time(state: SentryState, base_posture: int) -> float:
+        """基础姿态的一局累计时长"""
+        if base_posture == POSTURE_ATTACK:
+            return state.posture_total_time_attack
+        if base_posture == POSTURE_DEFENSE:
+            return state.posture_total_time_defense
+        if base_posture == POSTURE_MOVE:
+            return state.posture_total_time_move
+        return 0.0
+
+    @staticmethod
+    def _pro_total_time(state: SentryState, pro_posture: int) -> float:
+        """强化姿态的一局累计时长（非强化姿态返回 0）"""
+        if pro_posture == POSTURE_ATTACK_PRO:
+            return state.posture_total_time_attack_pro
+        if pro_posture == POSTURE_DEFENSE_PRO:
+            return state.posture_total_time_defense_pro
+        if pro_posture == POSTURE_MOVE_PRO:
+            return state.posture_total_time_move_pro
+        return 0.0
+
+    def _force_request_valid(self, state: SentryState, target: int) -> bool:
+        """
+        force_posture 请求是否有效。
+        强化姿态只通过 force_posture 启动，累计时间用完后请求直接失效，
+        即使收到也落入正常 MPC 计算。
+        """
+        if target in POSTURE_PRO_TO_BASE:
+            return self._pro_total_time(state, target) < self.config.pro_time_limit
+        return target in (POSTURE_ATTACK, POSTURE_DEFENSE, POSTURE_MOVE)
+
+    @staticmethod
+    def _accumulate_total_time(state: SentryState, posture: int, dt: float) -> None:
+        """horizon 内预测时传播姿态累计时长；强化姿态同时计入对应基础姿态"""
+        base = POSTURE_PRO_TO_BASE.get(posture, posture)
+        if base == POSTURE_ATTACK:
+            state.posture_total_time_attack += dt
+        elif base == POSTURE_DEFENSE:
+            state.posture_total_time_defense += dt
+        elif base == POSTURE_MOVE:
+            state.posture_total_time_move += dt
+
+        if posture == POSTURE_ATTACK_PRO:
+            state.posture_total_time_attack_pro += dt
+        elif posture == POSTURE_DEFENSE_PRO:
+            state.posture_total_time_defense_pro += dt
+        elif posture == POSTURE_MOVE_PRO:
+            state.posture_total_time_move_pro += dt
+
     def get_dynamics_coeffs(self, posture, time_in_posture):
+        # 强化姿态不参与 MPC 计算：模型里按对应基础姿态推演。
+        # 强化效果（不限热量/防御增益/底盘功率上限）由实际规则在真实机器人上生效，
+        # 负面效果与正常姿态一致，所以这里直接回落到基础姿态系数。
+        posture = POSTURE_PRO_TO_BASE.get(posture, posture)
         is_degraded = time_in_posture > self.config.degrade_time_limit
-        
+
         cooling_mult = 1.0
-        defense_mult = 1.0 
-        
+        defense_mult = 1.0
+
         if posture == POSTURE_ATTACK:
             cooling_mult = 2.0 if is_degraded else 3.0
             defense_mult = 1.25
@@ -201,7 +291,7 @@ class SentryMPC:
         elif posture == POSTURE_MOVE:
             cooling_mult = 1.0 / 3.0
             defense_mult = 1.25
-            
+
         return cooling_mult, defense_mult
 
     def _mobility_bias(self, remaining_time: float, energy_feedback: int) -> float:
@@ -268,7 +358,10 @@ class SentryMPC:
             next_state.posture = state.posture
             next_state.time_in_posture += dt
             next_state.switch_cd = max(0.0, state.switch_cd - dt)
-            
+
+        # 传播姿态累计时长（强化姿态同时计入对应基础姿态）
+        self._accumulate_total_time(next_state, next_state.posture, dt)
+
         cool_mult, def_mult = self.get_dynamics_coeffs(
             next_state.posture, next_state.time_in_posture
         )
@@ -301,15 +394,25 @@ class SentryMPC:
         if missed_fire > 0.1:
             cost += missed_fire * self.config.w_missed_fire
             
-        if disturbance.mobility_demand > 0.05 and next_state.posture != POSTURE_MOVE:
+        if disturbance.mobility_demand > 0.05 and next_state.posture not in (
+            POSTURE_MOVE,
+            POSTURE_MOVE_PRO,
+        ):
             cost += (
                 disturbance.mobility_demand
                 * self.config.w_mobility_risk
                 * disturbance.mobility_bias
             )
-        
+
         if next_state.time_in_posture > self.config.degrade_time_limit:
             cost += self.config.w_degrade
+
+        # 姿态累计时长代价：随一局内该基础姿态累计时长线性增长（权重很小）。
+        # 累计 180s 时该代价约等于 w_switch，弱化之后切换姿态不再有额外代价；
+        # 强化姿态的时长计入对应基础姿态，共用同一惩罚。
+        base_posture = POSTURE_PRO_TO_BASE.get(next_state.posture, next_state.posture)
+        base_total = self._base_total_time(next_state, base_posture)
+        cost += self.config.w_posture_total_time * base_total * self.config.dt
         return cost
     def solve(self, current_state: SentryState, current_obs: SentryObservation):
         """
@@ -318,18 +421,37 @@ class SentryMPC:
         # 0. 强制控制逻辑 (Force Logic)
         if current_obs.force_posture != 0:
             target = current_obs.force_posture
-            if current_state.switch_cd <= 0:
-                return target, 0.0
-            elif current_state.posture == target:
-                return target, 0.0
-            else:
-                return current_state.posture, 0.0
+            # 强化姿态预算用完后请求直接失效，落入正常 MPC 计算
+            if self._force_request_valid(current_state, target):
+                if current_state.switch_cd <= 0:
+                    return target, 0.0
+                elif current_state.posture == target:
+                    return target, 0.0
+                else:
+                    return current_state.posture, 0.0
+
+        # 0.5 强化姿态保持：无论通过 force 还是规则系统直接修改进入，
+        # 预算未用完前保持当前强化姿态，直到 15s 预算耗尽
+        if (
+            current_state.posture in POSTURE_PRO_TO_BASE
+            and self._pro_total_time(current_state, current_state.posture)
+            < self.config.pro_time_limit
+        ):
+            return current_state.posture, 0.0
 
         # 1. 内部预测
         predictions = self.predict_horizon_from_obs(current_obs)
         # 2. 候选动作
         if current_state.switch_cd <= 0:
             candidates = [POSTURE_ATTACK, POSTURE_DEFENSE, POSTURE_MOVE]
+            # 当前处于强化姿态且预算未用完：允许继续保持
+            # （MPC 不会主动进入强化姿态，强化姿态只通过 force_posture 启动）
+            if (
+                current_state.posture in POSTURE_PRO_TO_BASE
+                and self._pro_total_time(current_state, current_state.posture)
+                < self.config.pro_time_limit
+            ):
+                candidates.append(current_state.posture)
         else:
             candidates = [current_state.posture]
 
@@ -356,7 +478,10 @@ class SentryMPC:
                 if t == 0:
                     first_step_posture = next_state.posture
 
-                if dist.mobility_demand > 0.05 and next_state.posture != POSTURE_MOVE:
+                if dist.mobility_demand > 0.05 and next_state.posture not in (
+                    POSTURE_MOVE,
+                    POSTURE_MOVE_PRO,
+                ):
                     mobility_penalty_total += (
                         dist.mobility_demand
                         * self.config.w_mobility_risk
@@ -384,7 +509,8 @@ class SentryMPC:
         prefer_action = POSTURE_DEFENSE
         prefer_threshold = 0.02   # 2%，你可以改成 0.03 / 0.05
 
-        if prefer_action in action_costs:
+        # 最优动作是强化姿态时不做 DEFENSE 偏好覆盖，避免把机器人踢出强化姿态
+        if best_action not in POSTURE_PRO_TO_BASE and prefer_action in action_costs:
             prefer_cost = action_costs[prefer_action]
 
             if best_cost > 1e-6:

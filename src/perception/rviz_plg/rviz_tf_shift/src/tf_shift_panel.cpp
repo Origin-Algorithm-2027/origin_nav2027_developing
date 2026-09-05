@@ -4,6 +4,11 @@
 #include <yaml-cpp/yaml.h>
 
 #include <QFormLayout>
+#include <QGridLayout>
+#include <QGroupBox>
+
+#include <lifecycle_msgs/msg/state.hpp>
+#include <rviz_common/display_context.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -381,7 +386,7 @@ namespace tf_shift_panel
     Rviz2Panel::Rviz2Panel(QWidget *parent)
         : rviz_common::Panel(parent)
     {
-        QVBoxLayout *layout = new QVBoxLayout(this);
+        auto *layout = new QVBoxLayout(this);
         controlWidget_ = new DirectionalControlWidget();
         xSpinBox_ = new QDoubleSpinBox();
         ySpinBox_ = new QDoubleSpinBox();
@@ -397,7 +402,7 @@ namespace tf_shift_panel
         }
         rotationSpinBox_->setSingleStep(0.017);
 
-        QFormLayout *inputLayout = new QFormLayout();
+        auto *inputLayout = new QFormLayout();
         inputLayout->addRow("X", xSpinBox_);
         inputLayout->addRow("Y", ySpinBox_);
         inputLayout->addRow("Rotation", rotationSpinBox_);
@@ -405,23 +410,515 @@ namespace tf_shift_panel
         layout->addWidget(controlWidget_);
         layout->addLayout(inputLayout);
         layout->addWidget(forceYamlButton_);
+        buildPreflightUi(layout);
+        layout->addStretch();
+
         controlWidget_->installEventFilter(controlWidget_);
         controlWidget_->setFocus();
         loadYamlConfigToInputs();
+
         connect(forceYamlButton_, &QPushButton::clicked, this, [this]() {
             controlWidget_->forcePublishValues(
                 xSpinBox_->value(),
                 ySpinBox_->value(),
                 rotationSpinBox_->value());
         });
+
+        preflightTimer_ = new QTimer(this);
+        preflightTimer_->setInterval(static_cast<int>(checkPeriod_.count()));
+        connect(preflightTimer_, &QTimer::timeout, this, [this]() {
+            pollPreflightChecks();
+            refreshPreflightUi();
+        });
+        preflightTimer_->start();
     }
 
     Rviz2Panel::~Rviz2Panel()
     {
+        if (preflightTimer_ != nullptr)
+        {
+            preflightTimer_->stop();
+        }
+        refereeSub_.reset();
+        cmdVelChassisSub_.reset();
+        lifecycleClients_.clear();
+        node_.reset();
     }
 
     void Rviz2Panel::onInitialize()
     {
+        auto node_abstraction = getDisplayContext()->getRosNodeAbstraction().lock();
+        if (!node_abstraction)
+        {
+            nav2Detail_->setText("无法取得 RViz ROS 节点");
+            serialDetail_->setText("无法取得 RViz ROS 节点");
+            cmdVelDetail_->setText("无法取得 RViz ROS 节点");
+            setLamp(nav2Lamp_, LampState::Error);
+            setLamp(serialLamp_, LampState::Error);
+            setLamp(cmdVelLamp_, LampState::Error);
+            return;
+        }
+
+        node_ = node_abstraction->get_raw_node();
+        initializeRosChecks();
+        pollPreflightChecks();
+        refreshPreflightUi();
+    }
+
+    void Rviz2Panel::buildPreflightUi(QVBoxLayout *layout)
+    {
+        auto *group = new QGroupBox("赛前自检", this);
+        auto *grid = new QGridLayout(group);
+        grid->setColumnStretch(2, 1);
+        grid->setHorizontalSpacing(8);
+        grid->setVerticalSpacing(8);
+
+        auto add_row = [grid, group](
+                           int row,
+                           const QString &name,
+                           QLabel *&lamp,
+                           QLabel *&detail) {
+            lamp = new QLabel(group);
+            lamp->setFixedSize(16, 16);
+            lamp->setToolTip("灰色：检测中；绿色：正常；红色：异常");
+            setLamp(lamp, LampState::Unknown);
+
+            auto *name_label = new QLabel(name, group);
+            QFont font = name_label->font();
+            font.setBold(true);
+            name_label->setFont(font);
+
+            detail = new QLabel("等待检测", group);
+            detail->setWordWrap(true);
+            detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+            grid->addWidget(lamp, row, 0, Qt::AlignTop);
+            grid->addWidget(name_label, row, 1, Qt::AlignTop);
+            grid->addWidget(detail, row, 2, Qt::AlignTop);
+        };
+
+        add_row(0, "Nav2", nav2Lamp_, nav2Detail_);
+        add_row(1, "串口", serialLamp_, serialDetail_);
+        add_row(2, "cmd_vel_chassis", cmdVelLamp_, cmdVelDetail_);
+
+        layout->addWidget(group);
+    }
+
+    void Rviz2Panel::initializeRosChecks()
+    {
+        if (!node_)
+        {
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(statusMutex_);
+            for (const auto &node_name : nav2LifecycleNodes_)
+            {
+                nav2Statuses_.try_emplace(node_name, NavNodeStatus{});
+            }
+        }
+
+        for (const auto &node_name : nav2LifecycleNodes_)
+        {
+            lifecycleClients_[node_name] =
+                node_->create_client<lifecycle_msgs::srv::GetState>(
+                    node_name + "/get_state");
+        }
+
+        refereeSub_ = node_->create_subscription<referee_msg::msg::Referee>(
+            "/Referee",
+            rclcpp::QoS(10),
+            [this](const referee_msg::msg::Referee::SharedPtr) {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                refereeReceived_ = true;
+                lastRefereeTime_ = std::chrono::steady_clock::now();
+            });
+
+        cmdVelChassisSub_ = node_->create_subscription<geometry_msgs::msg::Twist>(
+            "/cmd_vel_chassis",
+            rclcpp::QoS(10),
+            [this](const geometry_msgs::msg::Twist::SharedPtr msg) {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                cmdVelReceived_ = true;
+                lastCmdVelTime_ = std::chrono::steady_clock::now();
+                lastCmdVel_ = *msg;
+            });
+    }
+
+    void Rviz2Panel::pollPreflightChecks()
+    {
+        if (!node_)
+        {
+            return;
+        }
+        pollNav2LifecycleStates();
+    }
+
+    void Rviz2Panel::pollNav2LifecycleStates()
+    {
+        if (!node_)
+        {
+            return;
+        }
+
+        const auto visible_nodes = getNodeNames();
+        const auto now = std::chrono::steady_clock::now();
+
+        for (const auto &node_name : nav2LifecycleNodes_)
+        {
+            const bool node_present = containsNode(visible_nodes, node_name);
+            const auto client_it = lifecycleClients_.find(node_name);
+            if (client_it == lifecycleClients_.end())
+            {
+                continue;
+            }
+            const auto client = client_it->second;
+            bool should_send_request = false;
+
+            {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                auto &status = nav2Statuses_[node_name];
+                status.node_present = node_present;
+
+                if (!node_present)
+                {
+                    status.request_pending = false;
+                    status.has_response = false;
+                    status.lamp = LampState::Error;
+                    status.detail = "节点未启动";
+                    continue;
+                }
+
+                if (!client->service_is_ready())
+                {
+                    status.request_pending = false;
+                    status.lamp = LampState::Error;
+                    status.detail = "get_state 服务不可用";
+                    continue;
+                }
+
+                if (status.request_pending)
+                {
+                    if ((now - status.request_time) > lifecycleRequestTimeout_)
+                    {
+                        status.request_pending = false;
+                        status.lamp = LampState::Error;
+                        status.detail = "get_state 请求超时";
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+
+                status.request_pending = true;
+                status.request_time = now;
+                if (!status.has_response)
+                {
+                    status.lamp = LampState::Unknown;
+                    status.detail = "正在查询";
+                }
+                should_send_request = true;
+            }
+
+            if (!should_send_request)
+            {
+                continue;
+            }
+
+            auto request = std::make_shared<lifecycle_msgs::srv::GetState::Request>();
+            try
+            {
+                client->async_send_request(
+                    request,
+                    [this, node_name](
+                        rclcpp::Client<lifecycle_msgs::srv::GetState>::SharedFuture future) {
+                        std::lock_guard<std::mutex> lock(statusMutex_);
+                        auto &status = nav2Statuses_[node_name];
+                        status.request_pending = false;
+
+                        try
+                        {
+                            const auto response = future.get();
+                            status.has_response = true;
+                            const auto state_id = response->current_state.id;
+                            const auto &state_label = response->current_state.label;
+                            if (state_id == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE)
+                            {
+                                status.lamp = LampState::Ok;
+                                status.detail = state_label.empty() ? "active" : state_label;
+                            }
+                            else
+                            {
+                                status.lamp = LampState::Error;
+                                status.detail = state_label.empty()
+                                                    ? ("state id=" + std::to_string(state_id))
+                                                    : state_label;
+                            }
+                        }
+                        catch (const std::exception &ex)
+                        {
+                            status.has_response = false;
+                            status.lamp = LampState::Error;
+                            status.detail = std::string("查询失败: ") + ex.what();
+                        }
+                    });
+            }
+            catch (const std::exception &ex)
+            {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                auto &status = nav2Statuses_[node_name];
+                status.request_pending = false;
+                status.has_response = false;
+                status.lamp = LampState::Error;
+                status.detail = std::string("发送请求失败: ") + ex.what();
+            }
+        }
+    }
+
+    void Rviz2Panel::refreshPreflightUi()
+    {
+        if (!node_)
+        {
+            setLamp(nav2Lamp_, LampState::Unknown);
+            setLamp(serialLamp_, LampState::Unknown);
+            setLamp(cmdVelLamp_, LampState::Unknown);
+            return;
+        }
+
+        const auto visible_nodes = getNodeNames();
+        const auto now = std::chrono::steady_clock::now();
+
+        LampState nav_lamp = LampState::Ok;
+        std::size_t active_count = 0;
+        std::vector<std::string> nav_errors;
+        bool has_unknown = false;
+
+        bool referee_received = false;
+        bool cmd_vel_received = false;
+        std::chrono::steady_clock::time_point last_referee;
+        std::chrono::steady_clock::time_point last_cmd_vel;
+        geometry_msgs::msg::Twist last_cmd_vel_msg;
+
+        {
+            std::lock_guard<std::mutex> lock(statusMutex_);
+            for (const auto &node_name : nav2LifecycleNodes_)
+            {
+                const auto status_it = nav2Statuses_.find(node_name);
+                if (status_it == nav2Statuses_.end())
+                {
+                    has_unknown = true;
+                    continue;
+                }
+
+                const auto &status = status_it->second;
+                if (status.lamp == LampState::Ok)
+                {
+                    ++active_count;
+                }
+                else if (status.lamp == LampState::Unknown)
+                {
+                    has_unknown = true;
+                }
+                else
+                {
+                    nav_errors.push_back(
+                        shortNodeName(node_name) + ": " + status.detail);
+                }
+            }
+
+            referee_received = refereeReceived_;
+            cmd_vel_received = cmdVelReceived_;
+            last_referee = lastRefereeTime_;
+            last_cmd_vel = lastCmdVelTime_;
+            last_cmd_vel_msg = lastCmdVel_;
+        }
+
+        if (!nav_errors.empty())
+        {
+            nav_lamp = LampState::Error;
+            nav2Detail_->setText(QString::fromStdString(joinLines(nav_errors)));
+        }
+        else if (has_unknown)
+        {
+            nav_lamp = LampState::Unknown;
+            nav2Detail_->setText(
+                QString("正在检查（%1/%2 ACTIVE）")
+                    .arg(active_count)
+                    .arg(nav2LifecycleNodes_.size()));
+        }
+        else
+        {
+            nav_lamp = LampState::Ok;
+            nav2Detail_->setText(
+                QString("%1/%2 ACTIVE")
+                    .arg(active_count)
+                    .arg(nav2LifecycleNodes_.size()));
+        }
+        setLamp(nav2Lamp_, nav_lamp);
+
+        std::vector<std::string> serial_errors;
+        for (const auto &serial_node : serialNodes_)
+        {
+            if (!containsNode(visible_nodes, serial_node))
+            {
+                serial_errors.push_back(shortNodeName(serial_node) + " 未启动");
+            }
+        }
+
+        if (!referee_received)
+        {
+            serial_errors.emplace_back("尚未收到 /Referee");
+        }
+        else
+        {
+            const auto age =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - last_referee);
+            if (age > refereeTimeout_)
+            {
+                serial_errors.push_back(
+                    "/Referee 超时 " + std::to_string(age.count()) + " ms");
+            }
+        }
+
+        if (serial_errors.empty())
+        {
+            setLamp(serialLamp_, LampState::Ok);
+            serialDetail_->setText("收发节点正常，/Referee 持续更新");
+        }
+        else
+        {
+            setLamp(serialLamp_, LampState::Error);
+            serialDetail_->setText(QString::fromStdString(joinLines(serial_errors)));
+        }
+
+        if (!cmd_vel_received)
+        {
+            setLamp(cmdVelLamp_, LampState::Error);
+            cmdVelDetail_->setText("尚未收到 /cmd_vel_chassis");
+        }
+        else
+        {
+            const auto age =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - last_cmd_vel);
+            if (age > cmdVelTimeout_)
+            {
+                setLamp(cmdVelLamp_, LampState::Error);
+                cmdVelDetail_->setText(
+                    QString("消息超时 %1 ms\nvx=%2  vy=%3  wz=%4")
+                        .arg(age.count())
+                        .arg(last_cmd_vel_msg.linear.x, 0, 'f', 2)
+                        .arg(last_cmd_vel_msg.linear.y, 0, 'f', 2)
+                        .arg(last_cmd_vel_msg.angular.z, 0, 'f', 2));
+            }
+            else
+            {
+                setLamp(cmdVelLamp_, LampState::Ok);
+                cmdVelDetail_->setText(
+                    QString("vx=%1  vy=%2  wz=%3")
+                        .arg(last_cmd_vel_msg.linear.x, 0, 'f', 2)
+                        .arg(last_cmd_vel_msg.linear.y, 0, 'f', 2)
+                        .arg(last_cmd_vel_msg.angular.z, 0, 'f', 2));
+            }
+        }
+    }
+
+    std::vector<std::string> Rviz2Panel::getNodeNames() const
+    {
+        std::vector<std::string> names;
+        if (!node_)
+        {
+            return names;
+        }
+
+        try
+        {
+            const auto graph_names =
+                node_->get_node_graph_interface()->get_node_names_and_namespaces();
+            names.reserve(graph_names.size());
+            for (const auto &item : graph_names)
+            {
+                const auto &name = item.first;
+                const auto &node_namespace = item.second;
+                if (node_namespace.empty() || node_namespace == "/")
+                {
+                    names.push_back("/" + name);
+                }
+                else if (node_namespace.back() == '/')
+                {
+                    names.push_back(node_namespace + name);
+                }
+                else
+                {
+                    names.push_back(node_namespace + "/" + name);
+                }
+            }
+        }
+        catch (const std::exception &ex)
+        {
+            RCLCPP_WARN_THROTTLE(
+                node_->get_logger(),
+                *node_->get_clock(),
+                5000,
+                "Failed to query ROS graph: %s",
+                ex.what());
+        }
+        return names;
+    }
+
+    bool Rviz2Panel::containsNode(
+        const std::vector<std::string> &node_names,
+        const std::string &expected_name)
+    {
+        return std::find(node_names.begin(), node_names.end(), expected_name) !=
+               node_names.end();
+    }
+
+    std::string Rviz2Panel::shortNodeName(const std::string &full_name)
+    {
+        const auto pos = full_name.find_last_of('/');
+        if (pos == std::string::npos || pos + 1 >= full_name.size())
+        {
+            return full_name;
+        }
+        return full_name.substr(pos + 1);
+    }
+
+    std::string Rviz2Panel::joinLines(const std::vector<std::string> &lines)
+    {
+        std::string result;
+        for (std::size_t i = 0; i < lines.size(); ++i)
+        {
+            if (i != 0)
+            {
+                result += "\n";
+            }
+            result += lines[i];
+        }
+        return result;
+    }
+
+    void Rviz2Panel::setLamp(QLabel *lamp, LampState state)
+    {
+        if (lamp == nullptr)
+        {
+            return;
+        }
+
+        QString color = "#8a8a8a";
+        if (state == LampState::Ok)
+        {
+            color = "#2ecc71";
+        }
+        else if (state == LampState::Error)
+        {
+            color = "#e74c3c";
+        }
+
+        lamp->setStyleSheet(
+            QString("background-color: %1; border: 1px solid #555; border-radius: 8px;")
+                .arg(color));
     }
 
     bool Rviz2Panel::loadYamlConfig(double &x, double &y, double &yaw) const
@@ -476,6 +973,6 @@ namespace tf_shift_panel
         rotationSpinBox_->setValue(yaw);
     }
 
-} // namespace tf_shift_panel
+}  // namespace tf_shift_panel
 
 PLUGINLIB_EXPORT_CLASS(tf_shift_panel::Rviz2Panel, rviz_common::Panel)

@@ -16,6 +16,7 @@
 #include <tf2_ros/transform_listener.h>
 
 #include <atomic>
+#include <array>
 #include <cstddef>
 #include <deque>
 #include <limits>
@@ -24,6 +25,8 @@
 #include <string>
 #include <vector>
 
+class QSharedMemory;
+
 namespace small_gicp_localization
 {
 
@@ -31,6 +34,7 @@ class SmallGicpLocalization : public rclcpp::Node
 {
 public:
   explicit SmallGicpLocalization(const rclcpp::NodeOptions & options);
+  ~SmallGicpLocalization() override;
 
 private:
   using InputCloud = pcl::PointCloud<pcl::PointXYZI>;
@@ -87,6 +91,7 @@ private:
     bool require_convergence{false};
     bool publish_before_first_match{false};
     bool publish_aligned_cloud{false};
+    bool enable_tf_modify{true};
 
     std::string map_frame{"map"};
     std::string odom_frame{"odom"};
@@ -95,6 +100,8 @@ private:
     std::string cloud_registered_topic{"cloud_registered"};
     std::string localization_pose_topic{"localization_pose"};
     std::string aligned_cloud_topic{"gicp_aligned_cloud"};
+    std::string modify_shared_memory_key{"direction"};
+    std::array<double, 3> initial_tf_modify{{0.0, 0.0, 0.0}};
   };
 
   struct MapLevel
@@ -147,10 +154,17 @@ private:
   bool manual_seed_pending_{false};
   bool tracking_valid_{false};
   bool transform_available_{false};
+  bool modify_reference_valid_{false};
+  std::array<double, 3> modify_reference_{{0.0, 0.0, 0.0}};
+  std::size_t registration_request_generation_{1};
+  std::size_t processed_registration_generation_{0};
   std::size_t registration_cycle_{0};
   std::size_t consecutive_failures_{0};
 
   std::mutex registration_mutex_;
+  std::mutex modify_mutex_;
+  std::unique_ptr<QSharedMemory> modify_shared_memory_;
+  std::array<double, 3> last_modify_values_{{0.0, 0.0, 0.0}};
 
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr init_pose_sub_;
@@ -175,6 +189,16 @@ private:
     const geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr & msg);
   void publishTransform();
   void performLocalization();
+
+  bool initializeTfModifier();
+  std::array<double, 3> readTfModifyValues();
+  bool writeTfModifyValues(const std::array<double, 3> & values);
+  bool writeTfModifyValuesLocked(const std::array<double, 3> & values);
+  Eigen::Isometry3d transformFromModifyValues(const std::array<double, 3> & values) const;
+  Eigen::Isometry3d applyTfModify(
+    const Eigen::Isometry3d & base,
+    const std::array<double, 3> & values,
+    const std::array<double, 3> & reference) const;
 
   bool lookupTransform(
     const std::string & target_frame, const std::string & source_frame,

@@ -25,3 +25,8 @@ uint8 could_fire
 uint8 whether_buff_activate
 uint8 buff_status
 uint8 dart_status
+uint8 enemy_hero_invincible
+uint8 enemy_engineer_invincible
+uint8 enemy_infantry3_invincible
+uint8 enemy_infantry4_invincible
+uint8 enemy_sentry_invincible

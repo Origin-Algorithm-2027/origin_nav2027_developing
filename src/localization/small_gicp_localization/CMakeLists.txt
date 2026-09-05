@@ -24,6 +24,7 @@ ament_auto_find_build_dependencies()
 find_package(Eigen3 REQUIRED)
 find_package(OpenMP REQUIRED)
 find_package(PCL REQUIRED COMPONENTS common io)
+find_package(Qt5 REQUIRED COMPONENTS Core)
 
 ament_auto_add_library(${PROJECT_NAME} SHARED
   DIRECTORY src
@@ -36,6 +37,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 target_link_libraries(${PROJECT_NAME}
   Eigen3::Eigen
   OpenMP::OpenMP_CXX
+  Qt5::Core
   ${PCL_LIBRARIES}
 )
 target_compile_options(${PROJECT_NAME} PRIVATE
@@ -43,7 +45,7 @@ target_compile_options(${PROJECT_NAME} PRIVATE
   $<$<CONFIG:Release>:-O3>
 )
 if(SMALL_GICP_NATIVE_OPTIMIZATION AND
-   (CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+  (CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
   target_compile_options(${PROJECT_NAME} PRIVATE -march=native)
 endif()
 
@@ -56,6 +58,8 @@ if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   set(ament_cmake_copyright_FOUND TRUE)
   set(ament_cmake_cpplint_FOUND TRUE)
+  # small_gicp is embedded upstream code; lint only this package's integration layer.
+  set(AMENT_LINT_AUTO_FILE_EXCLUDE "include/small_gicp/*/*.hpp")
   ament_lint_auto_find_test_dependencies()
 endif()
 

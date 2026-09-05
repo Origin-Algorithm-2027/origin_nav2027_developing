@@ -12,6 +12,7 @@ from .tree.PubGoal import PubGoal
 from .tree.BasicBehaviour import Condition, IfThenElse, Patrol, Switch
 from .tree.ReachGoalDec import ReachGoalDec
 from .tree.GimbalDec import GimbalDec
+from .tree.PubDec import PubDec
 from .tree.Home import Home
 from std_msgs.msg import Bool, Int32, Float32
 from geometry_msgs.msg import Twist
@@ -194,7 +195,7 @@ def create_attack_outpost_tree_has_energy(node, qos_profile, nav):
         name="enemy_outpost_alive_condition",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].enemy_outpost_hp > 0 and value["Referee"].stage_remain_time <=420                 ##!开局打前哨
+        condition_func=lambda value: value["Referee"].enemy_outpost_hp > 0 and value["Referee"].stage_remain_time <= 420                 ##开局打前哨
     )
 
     if_enemy_outpost_alive.add_children([enemy_outpost_alive_condition, 
@@ -233,7 +234,7 @@ def condition_home(patrol):
         if is_final_minute:
             patrol.got_bullet =(patrol.blackboard.Referee.bullet_remaining_num_17mm - patrol.bullet_remain_last > 50) 
             
-        #  最后一分钟并且拿到过弹后，仅血量不足回家,血回满再走
+        #  最后一分钟并且拿到过弹后，仅血量不足回家,血回满再走 
         if  patrol.got_bullet_in_final_minute :
             if is_hp_low:
                 return True
@@ -261,7 +262,8 @@ def create_buff_tree(node, qos_profile, nav):
     不在行为树中维护打符次数。
     是否可以再次打符，完全由裁判系统中的 buff_status 决定。
     """
-    return py_trees.behaviours.Failure(name=" no buff ")
+
+    # return py_trees.behaviours.Failure(name=" no buff ")
     buff_tree = py_trees.composites.Sequence(
         name="buff_sequence",
         memory=False
@@ -280,7 +282,7 @@ def create_buff_tree(node, qos_profile, nav):
         node=node,
         keys=["Referee"],
         condition_func=lambda values: (
-            240 <= values["Referee"].stage_remain_time<= 420 
+            240 <= values["Referee"].stage_remain_time<= 419 
             and (
                 values["Referee"].whether_buff_activate == 1
                 or values["Referee"].buff_status == 2   
@@ -332,45 +334,20 @@ def create_patrol_tree(node, qos_profile, nav):
 
    # SWITCH 接受云台手cmd
 
-    # patrol_where = Switch(
-    #     name="patrol_where",
-    #     node=node,
-    #     key="Referee.rush_home",                                                ##
-    #     cases={
-    #         "0": py_trees.behaviours.Failure(name="receive_no_cmd"),
-    #         "1": goto_mid_layer,
-    #         "2": goto_ally_base,
-    #     },
-    #     default_child= goto_sw
-    # )
-
-    # return patrol_where
-
-    
-    return_patrol_tree = py_trees.composites.Sequence(
-        name="patrol_tree_sequence",
-        memory=False
-    )
-
-    goto_mid_condition = Condition(
-        name="goto_mid_condition",
+    patrol_where = Switch(
+        name="patrol_where",
         node=node,
-        keys=["Referee"],
-        condition_func=lambda value: value["Referee"].stage_remain_time <= 360 and value["Referee"].enemy_outpost_hp == 0
-
-    )
-        # 保底-高地巡逻
-    goto_mid = Patrol(
-        name= "mid",
-        node=node,
-        nav=nav,
-        random=1,
-        points_key="mid"
+        key="Referee.rush_home",                                                
+        cases={
+            "0": py_trees.behaviours.Failure(name="receive_no_cmd"),
+            "2": goto_mid_layer,
+            "1": goto_ally_base,
+        },
+        default_child= goto_sw
     )
 
-    return_patrol_tree.add_children([goto_mid_condition,goto_mid_layer])
+    return patrol_where
 
-    return return_patrol_tree
 
 
 # ---------------- END 第三层  巡航决策-高地or家  Switch ----------------
@@ -423,7 +400,6 @@ def create_subtree_return_fortress_tree(node, qos_profile, nav):
         keys=["Referee"],
         condition_func=lambda value: value["Referee"].fortress_status == 1
     )
-    #串口还没写
     goto_fortress_home = Patrol(
         name="goto_fortress",
         node=node,
@@ -464,7 +440,7 @@ def create_subtree_return_base_tree(node, qos_profile, nav):
         name="should_back_to_base",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].dart_status == 2
+        condition_func=lambda value: value["Referee"].dart_status == 4 or value["Referee"].dart_status == 5 or value["Referee"].ally_base_hp <=4000
     )
     #串口还没写
 
@@ -508,7 +484,7 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
         name="hero",
         node=node,
         nav=nav,
-        random=2,
+        random=0,
         points_key="hero"
     )
 
@@ -534,7 +510,7 @@ def create_catch_and_patrol_tree(node, qos_profile, nav):
         name="engineer",
         node=node,
         nav=nav,
-        random=2,
+        random=0,
         points_key="engineer"
     )
 
@@ -589,15 +565,26 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
         condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "buff" # 不提取uuid！
     )
     #没有完全写完,这里的buff应该和开始buff的patrol的名字是完全一样的
-
-
-    nav_gimbal = GimbalDec(
-        name="gimbal_dec",
+    attack_posture = PubDec(
+        name="AttackPostureDec",
         node=node,
+        topic_name="/force_posture",
+        value_func=lambda bb: (
+            4 if  (cond := bb.Referee.rush_home == 1 and bb.region_area == 0 ) and  bb.reach_goal
+            else 6 if cond and not bb.reach_goal 
+            else 5 if  bb.Referee.rush_home == 2 and bb.reach_goal
+            else 0
+        ),
+        blackboard_keys=["dec_now", "Referee","region_area","reach_goal"]
     )
 
+    # nav_gimbal = GimbalDec(
+    #     name="gimbal_dec",
+    #     node=node,
+    # )
 
-    pub_goal_and_behaviour.add_children([ nav_gimbal, nav_pitch, pub_goal,buff_dec])
+
+    pub_goal_and_behaviour.add_children([ nav_pitch, pub_goal,buff_dec,attack_posture])
 
     return pub_goal_and_behaviour
 

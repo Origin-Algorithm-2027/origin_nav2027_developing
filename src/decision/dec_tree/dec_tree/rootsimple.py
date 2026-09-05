@@ -206,10 +206,10 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
         name="PitchDec",
         node=node,
         topic_name="/serial/nav_pitch",
-        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "mid" # 不提取uuid！
+        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "mid"  # 不提取uuid！
     )
  
-    pub_goal_and_behaviour.add_children([ pub_goal,nav_pitch])
+    pub_goal_and_behaviour.add_children([ pub_goal])
 
     return pub_goal_and_behaviour
 

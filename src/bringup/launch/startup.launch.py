@@ -372,6 +372,7 @@ def generate_launch_description():
         ),
         launch_arguments={'our_color': self_color}.items()
     )
+   
 
 
     region = Node(
@@ -384,7 +385,13 @@ def generate_launch_description():
             {'yaml_path': selected_region_map_path},
         ]
     )
-
+    check_invincible = Node(
+        package="check_invincible",
+        executable="check_invincible",
+        namespace='',
+        output="screen",
+       
+    )
 
 
     
@@ -392,15 +399,12 @@ def generate_launch_description():
         [
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
-            #modify,
-            # sc_loc,
+            # modify,
             livox_ros_driver2,
-            # icp,
             gicp,
             rm_serial,
             # pointlio,
             ada_lio,
-            # fastlio ,
             container,
             referee_fake,
             tf,
@@ -419,6 +423,7 @@ def generate_launch_description():
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
+            TimerAction(period=8.0, actions=[check_invincible]),
             TimerAction(period=8.0, actions=[calculatepose]),
             TimerAction(period=8.0, actions=[state]),
 

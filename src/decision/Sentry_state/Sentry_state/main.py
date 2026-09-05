@@ -15,7 +15,13 @@ from std_msgs.msg import Int8
 
 from Sentry_state.sentry_mpc import (
     MPCConfig,
+    POSTURE_ATTACK,
+    POSTURE_DEFENSE,
     POSTURE_MOVE,
+    POSTURE_ATTACK_PRO,
+    POSTURE_DEFENSE_PRO,
+    POSTURE_MOVE_PRO,
+    POSTURE_PRO_TO_BASE,
     SentryMPC,
     SentryObservation,
     SentryState,
@@ -90,6 +96,16 @@ class RefereeMPCNode(Node):
         self.time_in_posture: float = 0.0
         self.switch_cd: float = 0.0
 
+        # 一局内各姿态累计时长（3 个基础姿态 + 3 个强化姿态）
+        # 强化姿态的时长同时计入对应基础姿态（15s 包含在 180s 内）
+        self.posture_total_time = self._new_posture_total_time()
+
+        # 上一次 referee 回调时刻（仅在 game_progress==4 期间用于累计）
+        self.last_tick_time: Optional[float] = None
+
+        # 上一帧 game_progress，用于检测比赛开始上升沿
+        self.prev_game_progress: int = 0
+
         # 等待服务器确认超时时间，可按实际链路调整
         self.pending_timeout: float = 1.5
 
@@ -147,6 +163,54 @@ class RefereeMPCNode(Node):
     # =========================================================
     def now_sec(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
+
+    @staticmethod
+    def _new_posture_total_time() -> dict:
+        return {
+            POSTURE_ATTACK: 0.0,
+            POSTURE_DEFENSE: 0.0,
+            POSTURE_MOVE: 0.0,
+            POSTURE_ATTACK_PRO: 0.0,
+            POSTURE_DEFENSE_PRO: 0.0,
+            POSTURE_MOVE_PRO: 0.0,
+        }
+
+    def reset_match_timers(self, now: float) -> None:
+        """
+        game_progress 上升到 4（比赛开始）时调用：
+        清零一局内所有姿态计时，避免程序启动到比赛开始之间的计时污染。
+        """
+        self.posture_enter_time = now
+        self.time_in_posture = 0.0
+        self.last_switch_time = None
+        self.switch_cd = 0.0
+        self.clear_pending()
+        self.posture_total_time = self._new_posture_total_time()
+        self.last_tick_time = now
+
+        self.get_logger().info("[match start] reset all posture timers")
+
+    def accumulate_posture_time(self, now: float, game_progress: int) -> None:
+        """
+        统计一局内各姿态的累计时长。
+        仅在 game_progress==4 期间累计；离开 4 后冻结，
+        下一次上升到 4 时由 reset_match_timers 清零重新累积。
+        """
+        if game_progress == 4:
+            if self.last_tick_time is not None:
+                dt = now - self.last_tick_time
+                # 防止消息丢失/卡顿导致的异常大 dt
+                if 0.0 < dt <= 1.0:
+                    posture = self.confirmed_posture
+                    if posture in self.posture_total_time:
+                        self.posture_total_time[posture] += dt
+                        # 强化姿态的时间同时计入对应基础姿态
+                        base = POSTURE_PRO_TO_BASE.get(posture)
+                        if base is not None:
+                            self.posture_total_time[base] += dt
+            self.last_tick_time = now
+        else:
+            self.last_tick_time = None
 
     def get_effective_posture(self) -> int:
         """
@@ -371,8 +435,18 @@ class RefereeMPCNode(Node):
         self.latest_game_progress = int(msg.game_progress)
         self.latest_referee_state = feedback_posture
 
+        now = self.now_sec()
+
+        # 比赛开始（game_progress 上升到 4）：重置一局内所有姿态计时
+        if self.latest_game_progress == 4 and self.prev_game_progress != 4:
+            self.reset_match_timers(now)
+        self.prev_game_progress = self.latest_game_progress
+
         # 先用反馈更新 confirmed/pending/计时
         self.update_posture_timers(feedback_posture)
+
+        # 统计一局内各姿态累计时长（仅 game_progress==4 期间）
+        self.accumulate_posture_time(now, self.latest_game_progress)
 
         # 给 MPC 的 posture 用 effective_posture
         # 这样在 pending 期间，不会又按旧姿态再切一次
@@ -382,6 +456,12 @@ class RefereeMPCNode(Node):
             heat=shooter_heat_now,
             time_in_posture=max(0.0, self.time_in_posture),
             switch_cd=max(0.0, self.switch_cd),
+            posture_total_time_attack=self.posture_total_time[POSTURE_ATTACK],
+            posture_total_time_defense=self.posture_total_time[POSTURE_DEFENSE],
+            posture_total_time_move=self.posture_total_time[POSTURE_MOVE],
+            posture_total_time_attack_pro=self.posture_total_time[POSTURE_ATTACK_PRO],
+            posture_total_time_defense_pro=self.posture_total_time[POSTURE_DEFENSE_PRO],
+            posture_total_time_move_pro=self.posture_total_time[POSTURE_MOVE_PRO],
         )
 
         obs = SentryObservation(

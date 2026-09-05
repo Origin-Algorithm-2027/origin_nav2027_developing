@@ -24,6 +24,7 @@ class Patrol(py_trees.behaviour.Behaviour):
         self.blackboard.register_key("dec_now",py_trees.common.Access.WRITE)
         self.blackboard.register_key("running",py_trees.common.Access.READ)
         self.blackboard.register_key("reach_goal",py_trees.common.Access.READ)
+        self.blackboard.register_key("reach_goal",py_trees.common.Access.WRITE)
         self.blackboard.register_key("Referee",py_trees.common.Access.READ)
 
 
@@ -60,6 +61,8 @@ class Patrol(py_trees.behaviour.Behaviour):
         random.seed(time.time())
         while not self.nav.isTaskComplete():
             self.nav.cancelTask()
+        self.blackboard.reach_goal = False
+        
 
 
     def go_to_next(self):
@@ -132,12 +135,10 @@ class Patrol(py_trees.behaviour.Behaviour):
                 self.node.get_logger().info("%s: send goal x:%f y:%f" % (self.name, self.point_pos_now['x'], self.point_pos_now['y']))
             else:
                 self.node.get_logger().info("waiting ...")
-                self.node.get_logger().info(" dec_now=%s,reach goal=%f" % (self.blackboard.dec_now,self.blackboard.reach_goal))
-
         # 正常到达目标后等待unique_name
         elif self.blackboard.reach_goal:
             self.waiting = True
-            tmp = 1.5  
+            tmp = 0.5  
             self.wait_until = time.time() + tmp
     
         # 默认情况：发送当前目标点

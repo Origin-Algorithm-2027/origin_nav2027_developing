@@ -5,8 +5,8 @@
     map_frame: map
     odom_frame: odom
     base_link_frame: aft_mapped
-    cloud_registered_topic: /livox/lidar/pointcloud
-    localization_pose_topic: /small_gicp/localization_pose
+    cloud_registered_topic: /livox/scan
+    localization_pose_topic: /initpose
     aligned_cloud_topic: /small_gicp/aligned_cloud
 
     # 0 uses all OpenMP threads. On a NUC, fixing this to physical-core count is often steadier.
@@ -49,7 +49,8 @@
     local_map_z_half_extent: 5.0
     local_map_recenter_distance: 5.0
 
-    # Fast tracking: coarse stage runs on first match, after failure, and every N matches.
+    # GICP runs once at startup and once per /initialpose message.
+    # This frequency only controls how often a pending request is checked.
     coarse_every_n: 10
     localization_frequency: 5.0
     publish_frequency: 30.0
@@ -77,3 +78,14 @@
     max_hessian_condition: 0.0
     publish_before_first_match: false
     publish_aligned_cloud: false
+
+    # Integrated map->odom modifier. Do not launch modify_map_to_odom together with this node.
+    # Before the first accepted match these values are the absolute map->odom initial guess.
+    # /initialpose or the first accepted match clears them to zero. Later RViz panel changes
+    # are applied as persistent dx/dy/dyaw corrections on top of the accepted GICP result.
+    enable_tf_modify: true
+    modify_shared_memory_key: direction
+    X: -10.398292617797852
+    Y: -0.8144226789474487
+    Rotation: 0.0
+

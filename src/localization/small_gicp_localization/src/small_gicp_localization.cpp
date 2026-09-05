@@ -2,6 +2,8 @@
 
 #include <Eigen/Eigenvalues>
 
+#include <QSharedMemory>
+#include <QString>
 #include <pcl/io/pcd_io.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <small_gicp/factors/gicp_factor.hpp>
@@ -17,8 +19,10 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -50,6 +54,12 @@ SmallGicpLocalization::SmallGicpLocalization(const rclcpp::NodeOptions & options
 {
   declareAndLoadParameters();
   validateParameters();
+
+  if (params_.enable_tf_modify && !initializeTfModifier()) {
+    RCLCPP_WARN(
+      get_logger(),
+      "TF modify shared memory is unavailable; using the configured X/Y/Rotation values");
+  }
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -83,13 +93,21 @@ SmallGicpLocalization::SmallGicpLocalization(const rclcpp::NodeOptions & options
   localization_timer_ = create_wall_timer(
     localization_period, std::bind(&SmallGicpLocalization::performLocalization, this));
 
-  transform_available_ = params_.publish_before_first_match;
+  transform_available_ = params_.publish_before_first_match || params_.enable_tf_modify;
   RCLCPP_INFO(
     get_logger(),
     "GICP ready: threads=%d, map(coarse/fine)=%zu/%zu, leaf=%.3f/%.3f m, input='%s'",
     params_.num_threads, coarse_map_.full_cloud->size(), fine_map_.full_cloud->size(),
     params_.map_coarse_leaf_size, params_.map_fine_leaf_size,
     params_.cloud_registered_topic.c_str());
+}
+
+SmallGicpLocalization::~SmallGicpLocalization()
+{
+  std::lock_guard<std::mutex> lock(modify_mutex_);
+  if (modify_shared_memory_ && modify_shared_memory_->isAttached()) {
+    modify_shared_memory_->detach();
+  }
 }
 
 void SmallGicpLocalization::declareAndLoadParameters()
@@ -142,6 +160,7 @@ void SmallGicpLocalization::declareAndLoadParameters()
   declare_parameter("require_convergence", false);
   declare_parameter("publish_before_first_match", false);
   declare_parameter("publish_aligned_cloud", false);
+  declare_parameter("enable_tf_modify", true);
   declare_parameter("map_frame", "map");
   declare_parameter("odom_frame", "odom");
   declare_parameter("base_link_frame", "base_link");
@@ -149,6 +168,10 @@ void SmallGicpLocalization::declareAndLoadParameters()
   declare_parameter("cloud_registered_topic", "cloud_registered");
   declare_parameter("localization_pose_topic", "localization_pose");
   declare_parameter("aligned_cloud_topic", "gicp_aligned_cloud");
+  declare_parameter("modify_shared_memory_key", "direction");
+  declare_parameter("X", 0.0);
+  declare_parameter("Y", 0.0);
+  declare_parameter("Rotation", 0.0);
 
   // Backward-compatible aliases from the original package.
   declare_parameter("global_leaf_size", -1.0);
@@ -188,7 +211,9 @@ void SmallGicpLocalization::declareAndLoadParameters()
   get_parameter("min_inlier_ratio", params_.min_inlier_ratio);
   get_parameter("max_fitness_rmse", params_.max_fitness_rmse);
   get_parameter("max_tracking_translation_correction", params_.max_tracking_translation_correction);
-  get_parameter("max_tracking_rotation_correction_deg", params_.max_tracking_rotation_correction_deg);
+  get_parameter(
+    "max_tracking_rotation_correction_deg",
+    params_.max_tracking_rotation_correction_deg);
   get_parameter("max_initial_translation_correction", params_.max_initial_translation_correction);
   get_parameter("max_initial_rotation_correction_deg", params_.max_initial_rotation_correction_deg);
   get_parameter("max_hessian_condition", params_.max_hessian_condition);
@@ -201,6 +226,7 @@ void SmallGicpLocalization::declareAndLoadParameters()
   get_parameter("require_convergence", params_.require_convergence);
   get_parameter("publish_before_first_match", params_.publish_before_first_match);
   get_parameter("publish_aligned_cloud", params_.publish_aligned_cloud);
+  get_parameter("enable_tf_modify", params_.enable_tf_modify);
   get_parameter("map_frame", params_.map_frame);
   get_parameter("odom_frame", params_.odom_frame);
   get_parameter("base_link_frame", params_.base_link_frame);
@@ -208,6 +234,10 @@ void SmallGicpLocalization::declareAndLoadParameters()
   get_parameter("cloud_registered_topic", params_.cloud_registered_topic);
   get_parameter("localization_pose_topic", params_.localization_pose_topic);
   get_parameter("aligned_cloud_topic", params_.aligned_cloud_topic);
+  get_parameter("modify_shared_memory_key", params_.modify_shared_memory_key);
+  get_parameter("X", params_.initial_tf_modify[0]);
+  get_parameter("Y", params_.initial_tf_modify[1]);
+  get_parameter("Rotation", params_.initial_tf_modify[2]);
 
   double legacy_value = -1.0;
   get_parameter("global_leaf_size", legacy_value);
@@ -223,7 +253,9 @@ void SmallGicpLocalization::declareAndLoadParameters()
   get_parameter("max_dist_sq", legacy_value);
   if (legacy_value > 0.0) {
     params_.fine_max_correspondence_distance = std::sqrt(legacy_value);
-    RCLCPP_WARN(get_logger(), "'max_dist_sq' is deprecated; use 'fine_max_correspondence_distance'");
+    RCLCPP_WARN(
+      get_logger(),
+      "'max_dist_sq' is deprecated; use 'fine_max_correspondence_distance'");
   }
   if (params_.num_threads <= 0) {
     params_.num_threads = std::max(1, omp_get_max_threads());
@@ -253,7 +285,9 @@ void SmallGicpLocalization::validateParameters()
   require_positive(params_.map_fine_leaf_size, "map_fine_leaf_size");
   require_positive(params_.source_coarse_leaf_size, "source_coarse_leaf_size");
   require_positive(params_.source_fine_leaf_size, "source_fine_leaf_size");
-  require_positive(params_.coarse_max_correspondence_distance, "coarse_max_correspondence_distance");
+  require_positive(
+    params_.coarse_max_correspondence_distance,
+    "coarse_max_correspondence_distance");
   require_positive(params_.fine_max_correspondence_distance, "fine_max_correspondence_distance");
   require_positive(params_.rotation_epsilon_deg, "rotation_epsilon_deg");
   require_positive(params_.translation_epsilon, "translation_epsilon");
@@ -290,6 +324,144 @@ void SmallGicpLocalization::validateParameters()
   if (params_.pcd_file.empty()) {
     throw std::invalid_argument("pcd_file is empty");
   }
+  if (params_.enable_tf_modify && params_.modify_shared_memory_key.empty()) {
+    throw std::invalid_argument("modify_shared_memory_key is empty");
+  }
+  for (const double value : params_.initial_tf_modify) {
+    if (!std::isfinite(value)) {
+      throw std::invalid_argument("X, Y and Rotation must be finite");
+    }
+  }
+}
+
+bool SmallGicpLocalization::initializeTfModifier()
+{
+  std::lock_guard<std::mutex> lock(modify_mutex_);
+  last_modify_values_ = params_.initial_tf_modify;
+  modify_shared_memory_ = std::make_unique<QSharedMemory>();
+  modify_shared_memory_->setKey(QString::fromStdString(params_.modify_shared_memory_key));
+
+  if (!modify_shared_memory_->attach() &&
+    !modify_shared_memory_->create(
+      static_cast<int>(sizeof(double) * last_modify_values_.size())))
+  {
+    // Another process can create the segment between attach() and create().
+    if (modify_shared_memory_->error() != QSharedMemory::AlreadyExists ||
+      !modify_shared_memory_->attach())
+    {
+      RCLCPP_ERROR(
+        get_logger(), "Failed to open TF modify shared memory '%s': %s",
+        params_.modify_shared_memory_key.c_str(),
+        modify_shared_memory_->errorString().toStdString().c_str());
+      return false;
+    }
+  }
+
+  if (modify_shared_memory_->size() <
+    static_cast<int>(sizeof(double) * last_modify_values_.size()))
+  {
+    RCLCPP_ERROR(
+      get_logger(), "TF modify shared memory '%s' is too small (%d bytes)",
+      params_.modify_shared_memory_key.c_str(), modify_shared_memory_->size());
+    modify_shared_memory_->detach();
+    return false;
+  }
+  if (!modify_shared_memory_->lock()) {
+    RCLCPP_ERROR(
+      get_logger(), "Failed to lock TF modify shared memory: %s",
+      modify_shared_memory_->errorString().toStdString().c_str());
+    return false;
+  }
+  std::memcpy(
+    modify_shared_memory_->data(), last_modify_values_.data(),
+    sizeof(double) * last_modify_values_.size());
+  modify_shared_memory_->unlock();
+  RCLCPP_INFO(
+    get_logger(),
+    "Integrated TF modify enabled: key='%s', initial=(%.3f, %.3f, %.3f rad). "
+    "Do not run modify_map_to_odom at the same time",
+    params_.modify_shared_memory_key.c_str(), last_modify_values_[0],
+    last_modify_values_[1], last_modify_values_[2]);
+  return true;
+}
+
+std::array<double, 3> SmallGicpLocalization::readTfModifyValues()
+{
+  std::lock_guard<std::mutex> lock(modify_mutex_);
+  if (!params_.enable_tf_modify || !modify_shared_memory_ ||
+    !modify_shared_memory_->isAttached())
+  {
+    return last_modify_values_;
+  }
+  if (!modify_shared_memory_->lock()) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 2000, "Unable to lock TF modify shared memory: %s",
+      modify_shared_memory_->errorString().toStdString().c_str());
+    return last_modify_values_;
+  }
+  std::array<double, 3> values{};
+  std::memcpy(
+    values.data(), modify_shared_memory_->constData(), sizeof(double) * values.size());
+  modify_shared_memory_->unlock();
+  if (!std::all_of(
+      values.begin(), values.end(), [](const double value) {
+        return std::isfinite(value);
+      }))
+  {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 2000, "Ignoring non-finite TF modify values");
+    return last_modify_values_;
+  }
+  last_modify_values_ = values;
+  return values;
+}
+
+bool SmallGicpLocalization::writeTfModifyValues(const std::array<double, 3> & values)
+{
+  std::lock_guard<std::mutex> lock(modify_mutex_);
+  return writeTfModifyValuesLocked(values);
+}
+
+bool SmallGicpLocalization::writeTfModifyValuesLocked(const std::array<double, 3> & values)
+{
+  if (!params_.enable_tf_modify || !modify_shared_memory_ ||
+    !modify_shared_memory_->isAttached())
+  {
+    last_modify_values_ = values;
+    return true;
+  }
+  if (!modify_shared_memory_->lock()) {
+    RCLCPP_WARN(
+      get_logger(), "Unable to reset TF modify shared memory: %s",
+      modify_shared_memory_->errorString().toStdString().c_str());
+    return false;
+  }
+  std::memcpy(
+    modify_shared_memory_->data(), values.data(), sizeof(double) * values.size());
+  modify_shared_memory_->unlock();
+  last_modify_values_ = values;
+  return true;
+}
+
+Eigen::Isometry3d SmallGicpLocalization::transformFromModifyValues(
+  const std::array<double, 3> & values) const
+{
+  Eigen::Isometry3d transform = Eigen::Isometry3d::Identity();
+  transform.translation() = Eigen::Vector3d(values[0], values[1], 0.0);
+  transform.linear() = Eigen::AngleAxisd(values[2], Eigen::Vector3d::UnitZ()).toRotationMatrix();
+  return transform;
+}
+
+Eigen::Isometry3d SmallGicpLocalization::applyTfModify(
+  const Eigen::Isometry3d & base, const std::array<double, 3> & values,
+  const std::array<double, 3> & reference) const
+{
+  Eigen::Isometry3d corrected = base;
+  corrected.translation().x() += values[0] - reference[0];
+  corrected.translation().y() += values[1] - reference[1];
+  corrected.linear() = Eigen::AngleAxisd(
+    values[2] - reference[2], Eigen::Vector3d::UnitZ()).toRotationMatrix() * base.linear();
+  return corrected;
 }
 
 bool SmallGicpLocalization::loadPcdFile(const std::string & pcd_file)
@@ -310,7 +482,9 @@ bool SmallGicpLocalization::loadPcdFile(const std::string & pcd_file)
     }
   }
   if (filtered.size() < static_cast<std::size_t>(params_.min_target_points)) {
-    RCLCPP_ERROR(get_logger(), "Map has too few valid points after filtering: %zu", filtered.size());
+    RCLCPP_ERROR(
+      get_logger(), "Map has too few valid points after filtering: %zu",
+      filtered.size());
     return false;
   }
   if (!buildMapLevel(filtered, params_.map_fine_leaf_size, fine_map_)) {
@@ -326,7 +500,8 @@ bool SmallGicpLocalization::loadPcdFile(const std::string & pcd_file)
     std::chrono::steady_clock::now() - begin).count();
   RCLCPP_INFO(
     get_logger(), "Map preprocessing: raw=%zu, filtered=%zu, coarse=%zu, fine=%zu, %.1f ms",
-    raw.size(), filtered.size(), coarse_map_.full_cloud->size(), fine_map_.full_cloud->size(), elapsed);
+    raw.size(), filtered.size(), coarse_map_.full_cloud->size(),
+    fine_map_.full_cloud->size(), elapsed);
   return true;
 }
 
@@ -336,7 +511,9 @@ bool SmallGicpLocalization::buildMapLevel(
   output.leaf_size = leaf_size;
   output.full_cloud = small_gicp::voxelgrid_sampling_omp<InputCloud, CovCloud>(
     input, leaf_size, params_.num_threads);
-  if (!output.full_cloud || output.full_cloud->size() < static_cast<std::size_t>(params_.min_target_points)) {
+  if (!output.full_cloud ||
+    output.full_cloud->size() < static_cast<std::size_t>(params_.min_target_points))
+  {
     RCLCPP_ERROR(get_logger(), "Map level %.3f m has too few points", leaf_size);
     return false;
   }
@@ -413,7 +590,8 @@ bool SmallGicpLocalization::updateLocalMaps(const Eigen::Vector3d & center)
     std::chrono::steady_clock::now() - begin).count();
   RCLCPP_INFO(
     get_logger(), "Local map: coarse=%zu, fine=%zu, center=(%.2f, %.2f), %.1f ms",
-    coarse_map_.active_cloud->size(), fine_map_.active_cloud->size(), center.x(), center.y(), elapsed);
+    coarse_map_.active_cloud->size(), fine_map_.active_cloud->size(), center.x(),
+    center.y(), elapsed);
   return true;
 }
 
@@ -508,7 +686,8 @@ void SmallGicpLocalization::initialPoseCallback(
     msg->pose.pose.position.x, msg->pose.pose.position.y, msg->pose.pose.position.z);
   frame_T_base.linear() = quaternion.toRotationMatrix();
 
-  const std::string pose_frame = msg->header.frame_id.empty() ? params_.map_frame : msg->header.frame_id;
+  const std::string pose_frame =
+    msg->header.frame_id.empty() ? params_.map_frame : msg->header.frame_id;
   const bool zero_stamp = msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0;
   const rclcpp::Time stamp = zero_stamp ?
     rclcpp::Time(0, 0, get_clock()->get_clock_type()) : rclcpp::Time(msg->header.stamp);
@@ -518,16 +697,29 @@ void SmallGicpLocalization::initialPoseCallback(
   }
   const Eigen::Isometry3d map_T_base = projectTo4DoF(map_T_frame * frame_T_base);
   Eigen::Isometry3d odom_T_base = Eigen::Isometry3d::Identity();
-  const bool have_odom = lookupTransform(params_.odom_frame, params_.base_link_frame, stamp, odom_T_base);
+  const bool have_odom = lookupTransform(
+    params_.odom_frame, params_.base_link_frame, stamp,
+    odom_T_base);
+  std::array<double, 3> modify_zero{};
+  if (params_.enable_tf_modify && !writeTfModifyValues(modify_zero)) {
+    modify_zero = readTfModifyValues();
+  }
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     manual_map_T_base_ = map_T_base;
     manual_seed_pending_ = true;
     tracking_valid_ = false;
     consecutive_failures_ = 0;
+    modify_reference_valid_ = false;
+    ++registration_request_generation_;
     if (have_odom) {
       map_T_odom_ = map_T_base * odom_T_base.inverse();
       transform_available_ = true;
+      if (params_.enable_tf_modify) {
+        // /initialpose starts from the GICP seed with a zero manual correction.
+        modify_reference_ = modify_zero;
+        modify_reference_valid_ = true;
+      }
     }
   }
   RCLCPP_INFO(
@@ -551,7 +743,7 @@ SmallGicpLocalization::InputCloud::Ptr SmallGicpLocalization::assembleSourceClou
     total_points > static_cast<std::size_t>(params_.max_raw_source_points))
   {
     stride = static_cast<std::size_t>(std::ceil(
-      static_cast<double>(total_points) / params_.max_raw_source_points));
+        static_cast<double>(total_points) / params_.max_raw_source_points));
   }
   const Eigen::Isometry3d base_T_odom = frames.back().odom_T_base.inverse();
   const double min_range_sq = params_.min_scan_range * params_.min_scan_range;
@@ -695,9 +887,10 @@ SmallGicpLocalization::StageResult SmallGicpLocalization::runCoarseRegistration(
     pose = projectTo4DoF(pose);
     const auto quality = evaluateAlignment(
       coarse_map_, source, pose, params_.coarse_max_correspondence_distance);
-    hypotheses.push_back({
-      pose, quality.valid ? quality.rmse / std::max(0.05, quality.inlier_ratio) :
-      std::numeric_limits<double>::infinity()});
+    hypotheses.push_back(
+      {
+        pose, quality.valid ? quality.rmse / std::max(0.05, quality.inlier_ratio) :
+        std::numeric_limits<double>::infinity()});
   }
   std::sort(
     hypotheses.begin(), hypotheses.end(),
@@ -724,7 +917,8 @@ SmallGicpLocalization::StageResult SmallGicpLocalization::runCoarseRegistration(
       best_short = candidate;
     }
   }
-  const Eigen::Isometry3d refinement_seed = best_short.finite ? best_short.transform : projected_initial;
+  const Eigen::Isometry3d refinement_seed =
+    best_short.finite ? best_short.transform : projected_initial;
   return runRegistration(
     coarse_map_, source, refinement_seed, params_.coarse_max_correspondence_distance,
     params_.coarse_max_iterations);
@@ -820,10 +1014,20 @@ void SmallGicpLocalization::performLocalization()
   if (!registration_lock.owns_lock() || !map_ready_.load()) {
     return;
   }
+
+  std::size_t request_generation = 0;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (processed_registration_generation_ >= registration_request_generation_) {
+      return;
+    }
+    request_generation = registration_request_generation_;
+  }
+
   std::vector<ScanFrame> frames;
   {
     std::lock_guard<std::mutex> lock(scan_mutex_);
-    if (!new_scan_available_ || scan_buffer_.empty()) {
+    if (scan_buffer_.empty()) {
       return;
     }
     frames.assign(scan_buffer_.begin(), scan_buffer_.end());
@@ -843,6 +1047,9 @@ void SmallGicpLocalization::performLocalization()
   bool seed_pending = false;
   std::size_t cycle = 0;
   std::size_t failures = 0;
+  bool modify_reference_valid = false;
+  std::array<double, 3> modify_reference{};
+  const auto modify_values = readTfModifyValues();
   Eigen::Isometry3d initial_guess = Eigen::Isometry3d::Identity();
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
@@ -850,7 +1057,17 @@ void SmallGicpLocalization::performLocalization()
     seed_pending = manual_seed_pending_;
     cycle = registration_cycle_++;
     failures = consecutive_failures_;
+    modify_reference_valid = modify_reference_valid_;
+    modify_reference = modify_reference_;
     initial_guess = seed_pending ? manual_map_T_base_ : map_T_odom_ * frames.back().odom_T_base;
+  }
+  if (params_.enable_tf_modify && !was_tracking) {
+    if (modify_reference_valid) {
+      initial_guess = applyTfModify(initial_guess, modify_values, modify_reference);
+    } else if (!seed_pending) {
+      // Before the first successful match, X/Y/Rotation are an absolute map->odom guess.
+      initial_guess = transformFromModifyValues(modify_values) * frames.back().odom_T_base;
+    }
   }
   initial_guess = projectTo4DoF(initial_guess);
   if (!updateLocalMaps(initial_guess.translation())) {
@@ -863,6 +1080,12 @@ void SmallGicpLocalization::performLocalization()
   if (!fine_source) {
     RCLCPP_WARN(get_logger(), "Fine source cloud is too small after downsampling");
     return;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    processed_registration_generation_ = std::max(
+      processed_registration_generation_, request_generation);
   }
 
   const bool run_coarse = !was_tracking || failures > 0 || params_.coarse_every_n <= 1 ||
@@ -890,7 +1113,9 @@ void SmallGicpLocalization::performLocalization()
   if (!final_result.finite) {
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      ++consecutive_failures_;
+      if (request_generation == registration_request_generation_) {
+        ++consecutive_failures_;
+      }
     }
     RCLCPP_WARN(get_logger(), "GICP produced a non-finite fine result");
     return;
@@ -915,7 +1140,9 @@ void SmallGicpLocalization::performLocalization()
   if (!passesQualityGates(quality, final_result, initial_guess, was_tracking, rejection_reason)) {
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      ++consecutive_failures_;
+      if (request_generation == registration_request_generation_) {
+        ++consecutive_failures_;
+      }
     }
     RCLCPP_WARN(
       get_logger(), "GICP rejected: %s (source=%zu/%zu, target=%zu, converged=%s, failures=%zu)",
@@ -926,13 +1153,35 @@ void SmallGicpLocalization::performLocalization()
 
   const Eigen::Isometry3d map_T_base = final_result.transform;
   const Eigen::Isometry3d map_T_odom = map_T_base * frames.back().odom_T_base.inverse();
+  bool stale_result = false;
   {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    map_T_odom_ = map_T_odom;
-    manual_seed_pending_ = false;
-    tracking_valid_ = true;
-    transform_available_ = true;
-    consecutive_failures_ = 0;
+    // Lock both state domains so a newer /initialpose cannot be overwritten by this result.
+    std::scoped_lock lock(modify_mutex_, state_mutex_);
+    if (request_generation != registration_request_generation_) {
+      stale_result = true;
+    } else {
+      map_T_odom_ = map_T_odom;
+      if (params_.enable_tf_modify && !modify_reference_valid_) {
+        std::array<double, 3> accepted_modify_reference{};
+        if (!writeTfModifyValuesLocked(accepted_modify_reference)) {
+          accepted_modify_reference = last_modify_values_;
+        }
+        // Once GICP takes ownership, clear the absolute manual seed. Later panel changes are
+        // deltas on top of GICP, and accepting another request never erases those corrections.
+        modify_reference_ = accepted_modify_reference;
+        modify_reference_valid_ = true;
+      }
+      manual_seed_pending_ = false;
+      tracking_valid_ = true;
+      transform_available_ = true;
+      consecutive_failures_ = 0;
+    }
+  }
+  if (stale_result) {
+    RCLCPP_INFO(
+      get_logger(), "Discarding GICP result for generation %zu after a newer /initialpose",
+      request_generation);
+    return;
   }
 
   publishPose(map_T_base, frames.back().stamp, quality);
@@ -951,15 +1200,25 @@ void SmallGicpLocalization::performLocalization()
 
 void SmallGicpLocalization::publishTransform()
 {
+  const auto modify_values = readTfModifyValues();
   Eigen::Isometry3d map_T_odom = Eigen::Isometry3d::Identity();
   bool available = false;
+  bool modify_reference_valid = false;
+  std::array<double, 3> modify_reference{};
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     available = transform_available_;
     map_T_odom = map_T_odom_;
+    modify_reference_valid = modify_reference_valid_;
+    modify_reference = modify_reference_;
   }
   if (!available) {
     return;
+  }
+  if (params_.enable_tf_modify) {
+    map_T_odom = modify_reference_valid ?
+      applyTfModify(map_T_odom, modify_values, modify_reference) :
+      transformFromModifyValues(modify_values);
   }
   auto transform = tf2::eigenToTransform(map_T_odom);
   transform.header.stamp = now();
