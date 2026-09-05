@@ -1,6 +1,0 @@
-[submodule "src/navigation/cmd_vel_speed_test"]
-	path = src/navigation/cmd_vel_speed_test
-	url = https://github.com/movoQAQ/cmd_vel_speed_test.git
-[submodule "src/navigation/teb_local_planner"]
-	path = src/navigation/teb_local_planner
-	url = https://github.com/movoQAQ/teb_local_planner.git
