@@ -440,6 +440,7 @@ namespace tf_shift_panel
             preflightTimer_->stop();
         }
         refereeSub_.reset();
+        serialConnectionTimeSub_.reset();
         cmdVelChassisSub_.reset();
         lifecycleClients_.clear();
         node_.reset();
@@ -533,6 +534,19 @@ namespace tf_shift_panel
                 std::lock_guard<std::mutex> lock(statusMutex_);
                 refereeReceived_ = true;
                 lastRefereeTime_ = std::chrono::steady_clock::now();
+            });
+
+        serialConnectionTimeSub_ = node_->create_subscription<std_msgs::msg::Float64>(
+            "/serial/connection_time",
+            rclcpp::QoS(1).transient_local(),
+            [this](const std_msgs::msg::Float64::SharedPtr msg) {
+                if (!std::isfinite(msg->data) || msg->data < 0.0)
+                {
+                    return;
+                }
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                serialConnectionTimeSeconds_ = msg->data;
+                serialConnectionTimeLogged_ = false;
             });
 
         cmdVelChassisSub_ = node_->create_subscription<geometry_msgs::msg::Twist>(
@@ -696,6 +710,8 @@ namespace tf_shift_panel
         bool has_unknown = false;
 
         bool referee_received = false;
+        double serial_connection_time = -1.0;
+        bool serial_connection_time_logged = false;
         bool cmd_vel_received = false;
         std::chrono::steady_clock::time_point last_referee;
         std::chrono::steady_clock::time_point last_cmd_vel;
@@ -729,6 +745,8 @@ namespace tf_shift_panel
             }
 
             referee_received = refereeReceived_;
+            serial_connection_time = serialConnectionTimeSeconds_;
+            serial_connection_time_logged = serialConnectionTimeLogged_;
             cmd_vel_received = cmdVelReceived_;
             last_referee = lastRefereeTime_;
             last_cmd_vel = lastCmdVelTime_;
@@ -785,10 +803,33 @@ namespace tf_shift_panel
         if (serial_errors.empty())
         {
             setLamp(serialLamp_, LampState::Ok);
-            serialDetail_->setText("收发节点正常，/Referee 持续更新");
+            if (serial_connection_time >= 0.0)
+            {
+                serialDetail_->setText(
+                    QString("收发节点正常，/Referee 持续更新，连接耗时 %1 s")
+                        .arg(serial_connection_time, 0, 'f', 3));
+                if (!serial_connection_time_logged)
+                {
+                    RCLCPP_INFO(
+                        node_->get_logger(),
+                        "串口判断正常：打开到首个有效 /Referee 用时 %.3f s",
+                        serial_connection_time);
+                    std::lock_guard<std::mutex> lock(statusMutex_);
+                    serialConnectionTimeLogged_ = true;
+                }
+            }
+            else
+            {
+                serialDetail_->setText("收发节点正常，/Referee 持续更新");
+            }
         }
         else
         {
+            {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                serialConnectionTimeSeconds_ = -1.0;
+                serialConnectionTimeLogged_ = false;
+            }
             setLamp(serialLamp_, LampState::Error);
             serialDetail_->setText(QString::fromStdString(joinLines(serial_errors)));
         }

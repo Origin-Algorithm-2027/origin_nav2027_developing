@@ -15,6 +15,7 @@ find_package(lifecycle_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(referee_msg REQUIRED)
 find_package(rviz_common REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(Qt5 COMPONENTS Widgets Quick Qml QuickWidgets REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
@@ -50,6 +51,7 @@ ament_target_dependencies(${PROJECT_NAME}
   rclcpp
   referee_msg
   rviz_common
+  std_msgs
 )
 
 install(

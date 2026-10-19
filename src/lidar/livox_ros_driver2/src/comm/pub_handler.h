@@ -36,6 +36,7 @@
 #include <thread>
 
 #include "comm/comm.h"
+#include "comm/device_clock.h"
 #include "livox_lidar_api.h"
 #include "livox_lidar_def.h"
 
@@ -102,7 +103,9 @@ private:
     uint32_t handle, const uint8_t dev_type, LivoxLidarEthernetPacket * data, void * client_data);
 
   static bool GetLidarId(LidarProtoType lidar_type, uint32_t handle, uint32_t & id);
-  static uint64_t GetEthPacketTimestamp(uint8_t timestamp_type, uint8_t * time_stamp, uint8_t size);
+  uint64_t GetEthPacketTimestamp(uint32_t handle, uint8_t timestamp_type, uint8_t * time_stamp, uint8_t size);
+  std::mutex timestamp_mutex_;
+  DeviceClockMapper device_clock_;
 
   PointCloudsCallback points_callback_;
   void * pub_client_data_ = nullptr;

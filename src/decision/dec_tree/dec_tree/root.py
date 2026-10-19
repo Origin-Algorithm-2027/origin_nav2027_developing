@@ -150,10 +150,10 @@ def create_normal_tree(node, qos_profile, nav):
 
     normal_tree.add_children([
         # 回家
-        goto_home,
+        #goto_home,
 
         # 堡垒回防
-        back_to_fortress,
+        #back_to_fortress,
 
         # 基地回防
         back_to_base,
@@ -162,10 +162,10 @@ def create_normal_tree(node, qos_profile, nav):
         buff_hit,
 
         # 打前哨站
-        attack_outpost,
+        #attack_outpost,
 
         # 巡航
-        go_on_patrol,
+        #go_on_patrol,
 
         goto_sw
                               ])

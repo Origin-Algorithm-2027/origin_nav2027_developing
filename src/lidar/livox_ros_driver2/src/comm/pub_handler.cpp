@@ -122,7 +122,7 @@ void PubHandler::OnLivoxLidarPointCloudCallback(
       imu_data.lidar_type = static_cast<uint8_t>(LidarProtoType::kLivoxLidarType);
       imu_data.handle = handle;
       imu_data.time_stamp =
-        GetEthPacketTimestamp(data->time_type, data->timestamp, sizeof(data->timestamp));
+        self->GetEthPacketTimestamp(handle, data->time_type, data->timestamp, sizeof(data->timestamp));
       imu_data.gyro_x = imu->gyro_x * extrinsic_global.rotation[0][0] +
                         imu->gyro_y * extrinsic_global.rotation[0][1] +
                         imu->gyro_z * extrinsic_global.rotation[0][2];
@@ -162,7 +162,7 @@ void PubHandler::OnLivoxLidarPointCloudCallback(
   packet.point_num = data->dot_num;
   packet.point_interval = data->time_interval * 100 / data->dot_num;  // ns
   packet.time_stamp =
-    GetEthPacketTimestamp(data->time_type, data->timestamp, sizeof(data->timestamp));
+    self->GetEthPacketTimestamp(handle, data->time_type, data->timestamp, sizeof(data->timestamp));
   uint32_t length = data->length - sizeof(LivoxLidarEthernetPacket) + 1;
   packet.raw_data.insert(packet.raw_data.end(), data->data, data->data + length);
   {
@@ -287,7 +287,7 @@ bool PubHandler::GetLidarId(LidarProtoType lidar_type, uint32_t handle, uint32_t
 }
 
 uint64_t PubHandler::GetEthPacketTimestamp(
-  uint8_t timestamp_type, uint8_t * time_stamp, uint8_t size)
+  uint32_t handle, uint8_t timestamp_type, uint8_t * time_stamp, uint8_t size)
 {
   LdsStamp time;
   memcpy(time.stamp_bytes, time_stamp, size);
@@ -296,7 +296,10 @@ uint64_t PubHandler::GetEthPacketTimestamp(
     return time.stamp;
   }
 
-  return std::chrono::high_resolution_clock::now().time_since_epoch().count();
+  const auto host_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::system_clock::now().time_since_epoch()).count();
+  std::lock_guard<std::mutex> lock(timestamp_mutex_);
+  return device_clock_.ToHostTime(handle, time.stamp, static_cast<uint64_t>(host_ns));
 }
 
 /*******************************/

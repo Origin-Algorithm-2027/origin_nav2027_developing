@@ -14,7 +14,7 @@ import os
 def generate_launch_description():
     bringup_dir = get_package_share_directory('bringup')
     region_behavior_dir = get_package_share_directory('region_behavior')
-    nav_params_file = os.path.join(bringup_dir, 'params', 'nav2_params.yaml')
+    nav_params_file = os.path.join(bringup_dir, 'params', 'params.yaml')
     globol_config = os.path.join(bringup_dir, 'params', 'global_config.yaml')
 
     with open(globol_config,'r') as f:
@@ -41,7 +41,7 @@ def generate_launch_description():
     region_map_blue_path = os.path.join(region_behavior_dir, 'config', region_map_blue_name)
 
     rviz_cfg = global_params.get('rviz', {})
-    rviz_red_name = rviz_cfg.get('red', 'nav2_red.rviz')
+    rviz_red_name = rviz_cfg.get('red', 'default_view.rviz')
     rviz_blue_name = rviz_cfg.get('blue', 'nav2_blue.rviz')
     rviz_red_path = os.path.join(bringup_dir, 'rviz', rviz_red_name)
     rviz_blue_path = os.path.join(bringup_dir, 'rviz', rviz_blue_name)
@@ -139,7 +139,7 @@ def generate_launch_description():
         ],
     )
 
-    start_nav2_rviz_red = Node(
+    start_rviz_red = Node(
         package="rviz2",
         executable="rviz2",
         namespace='',
@@ -152,7 +152,7 @@ def generate_launch_description():
         ],
     )
 
-    start_nav2_rviz_blue = Node(
+    start_rviz_blue = Node(
         package="rviz2",
         executable="rviz2",
         namespace='',
@@ -204,70 +204,21 @@ def generate_launch_description():
         )
     )
 
-    # load_map_server = LoadComposableNodes(
-    #     target_container='container',
-    #     composable_node_descriptions=[
-    #         ComposableNode(
-    #             package='nav2_map_server',
-    #             plugin='nav2_map_server::MapServer',
-    #             #parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'eight_corner.yaml')}],
-    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0417.yaml')}],
-    #             parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', '0507.yaml')}],
-    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmul.yaml')}],
-    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'gym2.yaml')}],
-    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'blank.yaml')}],
-    #             # parameters=[{'yaml_filename': os.path.join(bringup_dir, 'map', 'rmuc_2025_normalized.yaml')}],
-    #             name='map_server',),
-    #         ComposableNode(
-    #             package='nav2_lifecycle_manager',
-    #             plugin='nav2_lifecycle_manager::LifecycleManager',
-    #             name='lifecycle_manager_localization',
-    #             parameters=[{'autostart': True,
-    #                          'node_names': ['map_server']}]),
-    #      ],
+    load_map_server_red = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('map_server'), 'launch', 'map_server.launch.py')),
+        launch_arguments={
+            'map': os.path.join(bringup_dir, 'map', '601_left.yaml'),
+            'use_sim_time': 'false',
+            'params_file': nav_params_file,
+        }.items(),
+    )
+
+
+    # load_map_server_blue = make_map_server_loader(
+    #     map_blue_path,
+    #     ["'", self_color, "' == 'blue'"]
     # )
-
-    def make_map_server_loader(map_path, condition_expr):
-        return LoadComposableNodes(
-            target_container='container',
-            condition=IfCondition(PythonExpression(condition_expr)),
-            composable_node_descriptions=[
-                ComposableNode(
-                    package='nav2_map_server',
-                    plugin='nav2_map_server::MapServer',
-                    parameters=[{'yaml_filename': map_path}],
-                    name='map_server',
-                ),
-                ComposableNode(
-                    package='nav2_lifecycle_manager',
-                    plugin='nav2_lifecycle_manager::LifecycleManager',
-                    name='lifecycle_manager_localization',
-                    parameters=[{
-                        'autostart': True,
-                        'node_names': ['map_server']
-                    }],
-                ),
-            ],
-        )
-
-    load_map_server_red = make_map_server_loader(
-        map_red_path,
-        ["'", self_color, "' == 'red'"]
-    )
-
-    load_map_server_blue = make_map_server_loader(
-        map_blue_path,
-        ["'", self_color, "' == 'blue'"]
-    )
-
-
-    nav2 = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('nav')+"/launch/bringup_launch.py"        
-        )
-    )
-
-
 
     selected_pcd_map_path = (
         pcd_map_red_path if self_color_yaml == 'red' else pcd_map_blue_path
@@ -291,32 +242,10 @@ def generate_launch_description():
         )
     )
 
-    # cmd_vel_speed_test = IncludeLaunchDescription(
-    #     PythonLaunchDescriptionSource(
-    #         get_package_share_directory('cmd_vel_speed_test') + "/launch/cmd_vel_speed_test.launch.py"
-    #     )
-    # )
-    p_to_l = Node(
-        package="pointcloud_to_laserscan",
-        executable="pointcloud_to_laserscan_node",
-        namespace='',
-        output="screen",
-        parameters=[{
-            'target_frame': 'base_link',
-            'transform_tolerance': 0.1,
-            'min_height': 0.63,
-            'max_height': 0.8,
-            'angle_min': -3.14159,  # -M_PI/2
-            'angle_max': 3.14159,  # M_PI/2
-            'angle_increment': 0.0043,  # M_PI/360.0
-            'scan_time': 0.3333,
-            'range_min': 0.4,
-            'range_max': 15.0,
-            'use_inf': True,
-            'inf_epsilon': 1.0
-        }],
-        remappings=[('cloud_in',  ['/nonground']),
-                ('scan',  ['/scan'])],
+    cmd_vel_speed_test = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            get_package_share_directory('cmd_vel_speed_test') + "/launch/cmd_vel_speed_test.launch.py"
+        )
     )
 
     plan_checker = Node(
@@ -339,12 +268,6 @@ def generate_launch_description():
         launch_arguments={'use_fake_referee': use_fake_referee , 'self_color' : self_color}.items()
     )
 
-    icp = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            
-            get_package_share_directory('icp_registration')+'/launch/icp.launch.py'
-        )
-    )
     gicp = IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 
@@ -372,8 +295,6 @@ def generate_launch_description():
         ),
         launch_arguments={'our_color': self_color}.items()
     )
-   
-
 
     region = Node(
         package="region_behavior",
@@ -385,6 +306,7 @@ def generate_launch_description():
             {'yaml_path': selected_region_map_path},
         ]
     )
+
     check_invincible = Node(
         package="check_invincible",
         executable="check_invincible",
@@ -399,33 +321,31 @@ def generate_launch_description():
         [
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
-            # modify,
+            modify,
             livox_ros_driver2,
-            gicp,
+            # gicp,
             rm_serial,
             # pointlio,
             ada_lio,
             container,
             referee_fake,
             tf,
-            start_nav2_rviz_red,
-            start_nav2_rviz_blue,   
+            start_rviz_red,
+            start_rviz_blue,   
             # seg,
-            pw,
+            # pw,
             load_map_server_red,
-            load_map_server_blue,
-            p_to_l,
+            # load_map_server_blue,
             fake_baselink,
             # cmd_vel_speed_test,
-            region,
-            plan_checker,
-            # TimerAction(period=4.0, actions=[gicp]),
+            # region,
+            # plan_checker,
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),
-            TimerAction(period=8.0, actions=[check_invincible]),
-            TimerAction(period=8.0, actions=[calculatepose]),
-            TimerAction(period=8.0, actions=[state]),
+            # TimerAction(period=8.0, actions=[check_invincible]),
+            # TimerAction(period=8.0, actions=[calculatepose]),
+            # TimerAction(period=8.0, actions=[state]),
 
         ]
     )

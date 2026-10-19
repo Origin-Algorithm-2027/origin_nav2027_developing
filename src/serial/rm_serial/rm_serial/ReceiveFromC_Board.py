@@ -2,6 +2,7 @@ import struct
 import time
 from referee_msg.msg import Referee
 from rm_interfaces.msg import Gimbal
+from std_msgs.msg import Float64
 from rclpy.node import Node
 from tf2_ros import TransformBroadcaster
 from math import pi
@@ -9,6 +10,8 @@ import threading
 import glob
 import rclpy
 import serial
+import socket
+import os
 
 
 ENERGY_THRESHOLDS = [
@@ -21,26 +24,85 @@ ENERGY_THRESHOLDS = [
     (6, 1),    # bit6: 剩余能量 > 1%
 ]
 
-# 连接串口
-ser=0
-def find_usb_devices():
-    global ser
-    usb_devices = glob.glob('/dev/ttyACM*')
-    print(usb_devices)
+# 串口只允许本节点独占。发送节点通过 /serial/tx_bytes 话题提交待发送字节。
+ser = None
+serial_state_lock = threading.Lock()
+serial_opened_at = None
+serial_normal_reported = False
+
+SERIAL_TX_SOCKET_PATH = '/tmp/rm_serial_tx.sock'
+MAX_TX_FRAME_SIZE = 256
+
+
+def open_serial_port(logger=None):
+    """打开第一个可用的 ttyACM 设备，不再依赖 in_waiting 判断设备。"""
+    global ser, serial_opened_at, serial_normal_reported
+
+    with serial_state_lock:
+        if ser is not None and ser.is_open:
+            return True
+
+    usb_devices = sorted(glob.glob('/dev/ttyACM*'))
+    if logger is not None:
+        logger.info(f'发现串口设备: {usb_devices}')
+    else:
+        print(usb_devices)
+
     for device in usb_devices:
-        ser = serial.Serial(device, 921600)
-        if ser.is_open:
-            #print("Trying to connect to:", device)
-            time.sleep(0.1)
-            while ser.in_waiting>0:
-                data = ser.read()
-                if data:
-                    print('device found:%s',ser)
-                    return 1
-            ser.close()
-            continue
-    print("No device found")
-    return 0
+        try:
+            candidate = serial.Serial(
+                port=device,
+                baudrate=921600,
+                timeout=0.02,
+                write_timeout=0.1,
+                exclusive=True,
+            )
+            candidate.reset_input_buffer()
+            with serial_state_lock:
+                # 另一个重连回调可能已经抢先连接成功。
+                if ser is not None and ser.is_open:
+                    candidate.close()
+                    return True
+                ser = candidate
+                serial_opened_at = time.monotonic()
+                serial_normal_reported = False
+            if logger is not None:
+                logger.info(f'串口已连接: {device}')
+            else:
+                print(f'device found: {device}')
+            return True
+        except (serial.SerialException, OSError) as exc:
+            if logger is not None:
+                logger.warning(f'无法打开 {device}: {exc}')
+            else:
+                print(f'Cannot open {device}: {exc}')
+
+    with serial_state_lock:
+        if ser is None or not ser.is_open:
+            ser = None
+    if logger is not None:
+        logger.warning('No device found')
+    else:
+        print('No device found')
+    return False
+
+
+def close_serial_port(expected_port=None):
+    """仅关闭预期的串口对象，避免重连竞态误关新连接。"""
+    global ser, serial_opened_at, serial_normal_reported
+    with serial_state_lock:
+        if expected_port is not None and ser is not expected_port:
+            return
+        port = ser
+        ser = None
+        serial_opened_at = None
+        serial_normal_reported = False
+    if port is not None:
+        try:
+            if port.is_open:
+                port.close()
+        except (serial.SerialException, OSError):
+            pass
 
 
 class RNode(Node):
@@ -50,6 +112,15 @@ class RNode(Node):
         self.br = TransformBroadcaster(self)
         self.publish_gimbal = self.create_publisher(Gimbal,"/serial/gimbal_status",10)
         self.publish_referee = self.create_publisher(Referee,"Referee",10)
+        self.publish_connection_time = self.create_publisher(
+            Float64,
+            "/serial/connection_time",
+            rclpy.qos.QoSProfile(
+                depth=1,
+                reliability=rclpy.qos.ReliabilityPolicy.RELIABLE,
+                durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
+        )
         self.declare_parameter('use_fake_referee', False)
         self.declare_parameter('self_color', 'red')
 
@@ -59,26 +130,143 @@ class RNode(Node):
         if self.use_fake_referee == True:
             self.get_logger().warning("Using fake referee, no referee data will be published")
 
+        # 发送节点通过 Unix Domain Datagram Socket 提交完整串口帧，
+        # 不再使用 ROS 2 Topic 进行进程间 TX 传输。
+        self._stop_event = threading.Event()
+        self._tx_socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            os.unlink(SERIAL_TX_SOCKET_PATH)
+        except FileNotFoundError:
+            pass
+        self._tx_socket.bind(SERIAL_TX_SOCKET_PATH)
+        self._tx_socket.settimeout(0.1)
+        self.get_logger().info(
+            f'串口 TX Unix Socket 已监听: {SERIAL_TX_SOCKET_PATH}'
+        )
+
+        self.reconnect_timer = self.create_timer(1.0, self.ensure_serial_connected)
+
+
+    def ensure_serial_connected(self):
+        if ser is None or not ser.is_open:
+            open_serial_port(self.get_logger())
+
+    def serial_tx_loop(self):
+        """Unix Domain Datagram Socket -> 串口。
+
+        每次收到一帧后会清空当前已积压的数据报，只发送最新一帧，
+        防止控制指令因进程短暂调度延迟而形成旧数据队列。
+        """
+        while rclpy.ok() and not self._stop_event.is_set():
+            try:
+                latest = self._tx_socket.recv(MAX_TX_FRAME_SIZE)
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                if not self._stop_event.is_set():
+                    self.get_logger().error(f'TX Unix Socket 接收失败: {exc}')
+                break
+
+            # 仅保留内核接收队列中的最新完整帧。
+            self._tx_socket.setblocking(False)
+            try:
+                while True:
+                    try:
+                        pending = self._tx_socket.recv(MAX_TX_FRAME_SIZE)
+                        if pending:
+                            latest = pending
+                    except BlockingIOError:
+                        break
+                    except OSError:
+                        break
+            finally:
+                self._tx_socket.settimeout(0.1)
+
+            if not latest:
+                continue
+
+            port = ser
+            if port is None or not port.is_open:
+                self.get_logger().warning(
+                    '串口未连接，丢弃本次发送数据',
+                    throttle_duration_sec=2.0,
+                )
+                continue
+
+            try:
+                written = port.write(latest)
+                if written != len(latest):
+                    self.get_logger().warning(
+                        f'串口发送不完整: {written}/{len(latest)} bytes'
+                    )
+            except (
+                serial.SerialException,
+                serial.SerialTimeoutException,
+                OSError,
+            ) as exc:
+                self.get_logger().error(f'串口写入失败: {exc}')
+                close_serial_port(port)
+
+    def _read_exact(self, port, size):
+        data = bytearray()
+        while len(data) < size and rclpy.ok() and not self._stop_event.is_set():
+            chunk = port.read(size - len(data))
+            if chunk:
+                data.extend(chunk)
+        return bytes(data)
 
     def receive_from_c(self):
-        while 1:
-            head = ser.read()
-            #print(head.hex())
-            if head.hex() == 'aa':
-                rx_buffer = []
-                #print('receive_message')
-                rx_buffer.append(head.hex())
-                length = ser.read()
-                rx_buffer.append(length.hex())
-                while len(rx_buffer) < int.from_bytes(length, byteorder='big'):  # 至少包含帧头、帧长度和CRC校验位的长度
-                    rx_buffer.append(ser.read().hex())
-                # print(rx_buffer)
-                try:
-                    # print(rx_buffer)
-                    self.parse_message(rx_buffer)    # 发布消息
-                except Exception as e:
-                    print("Error:",str(e))
+        while rclpy.ok() and not self._stop_event.is_set():
+            port = ser
+            if port is None or not port.is_open:
+                time.sleep(0.05)
+                continue
 
+            try:
+                head = port.read(1)
+                if not head:
+                    continue
+                if head[0] != 0xAA:
+                    continue
+
+                length_raw = self._read_exact(port, 1)
+                if len(length_raw) != 1:
+                    continue
+
+                frame_length = length_raw[0]
+                if frame_length < 4 or frame_length > 255:
+                    self.get_logger().warning(f'收到非法帧长度: {frame_length}')
+                    continue
+
+                remaining = self._read_exact(port, frame_length - 2)
+                if len(remaining) != frame_length - 2:
+                    continue
+
+                frame = bytes((0xAA, frame_length)) + remaining
+                rx_buffer = [f'{byte:02x}' for byte in frame]
+
+                try:
+                    self.parse_message(rx_buffer)
+                except Exception as exc:
+                    self.get_logger().error(f'解析串口帧失败: {exc}')
+
+            except (serial.SerialException, OSError) as exc:
+                self.get_logger().error(f'串口读取失败: {exc}')
+                close_serial_port(port)
+                time.sleep(0.1)
+
+    def destroy_node(self):
+        self._stop_event.set()
+        try:
+            self._tx_socket.close()
+        except OSError:
+            pass
+        try:
+            os.unlink(SERIAL_TX_SOCKET_PATH)
+        except FileNotFoundError:
+            pass
+        close_serial_port()
+        super().destroy_node()
 
     def pack_ros_message(self, fields, message, ros2_msg):
         """
@@ -158,6 +346,7 @@ class RNode(Node):
             referee_data = self.pack_ros_message(fields, message, referee_data)
             if referee_data != None and self.use_fake_referee == False:
                 self.publish_referee.publish(referee_data)
+                self.report_serial_normal()
                     
 
 
@@ -195,6 +384,21 @@ class RNode(Node):
             # print(gimbal_msg)
             if gimbal_msg != None:
                 self.publish_gimbal.publish(gimbal_msg)
+
+    def report_serial_normal(self):
+        """报告串口打开到首个有效裁判数据帧的耗时。"""
+        global serial_normal_reported
+
+        with serial_state_lock:
+            if serial_opened_at is None or serial_normal_reported:
+                return
+            elapsed = time.monotonic() - serial_opened_at
+            serial_normal_reported = True
+
+        self.publish_connection_time.publish(Float64(data=elapsed))
+        self.get_logger().info(
+            f'串口正常连接，打开到首个有效 /Referee 用时: {elapsed:.3f} s'
+        )
         
         
     def decode_energy_percent(self,raw_value: int) -> int:
@@ -211,10 +415,29 @@ class RNode(Node):
 
 def main(args=None):
     rclpy.init(args=args)
-    find_usb_devices()
     receive_c_node = RNode()
-    thread = threading.Thread(target=receive_c_node.receive_from_c)
-    thread.start()
-    rclpy.spin(receive_c_node)
-    receive_c_node.destroy_node()
-    rclpy.shutdown()
+    open_serial_port(receive_c_node.get_logger())
+
+    receive_thread = threading.Thread(
+        target=receive_c_node.receive_from_c,
+        name='serial_rx_thread',
+        daemon=True,
+    )
+    tx_thread = threading.Thread(
+        target=receive_c_node.serial_tx_loop,
+        name='serial_tx_socket_thread',
+        daemon=True,
+    )
+    receive_thread.start()
+    tx_thread.start()
+
+    try:
+        rclpy.spin(receive_c_node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        receive_c_node.destroy_node()
+        receive_thread.join(timeout=1.0)
+        tx_thread.join(timeout=1.0)
+        if rclpy.ok():
+            rclpy.shutdown()

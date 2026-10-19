@@ -118,7 +118,7 @@ class SNode(Node):
 
 
         #-----------------------模式相关数据---------------------------#
-        self.chassis_mode  = 1              # 底盘模式(1跟头 2陀螺)
+        self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段      ------过洞模式（）
         self.hit_buff = 0                   # 是否进入击打能量机关模式
         self.hit_middle = 0                   # 是否进入基地小吊射
@@ -185,15 +185,25 @@ class SNode(Node):
          self.vx=msg.linear.x
          self.vy=msg.linear.y
 
-    def gimbal_callback(self,msg):
-        self.msg_fire= msg.fire_advice
-        self.big_yaw_aim = msg.big_yaw
-        self.small_yaw_aim = msg.small_yaw
-        self.pitch_aim = msg.pitch
-        self.small_yaw_target_speed = msg.yaw_vel_deg
-        self.small_yaw_target_accel = msg.yaw_acc_deg
-        self.pitch_target_speed = msg.pitch_vel_deg
-        self.pitch_target_accel = msg.pitch_acc_deg
+    # def gimbal_callback(self,msg):
+    #     self.msg_fire= msg.fire_advice
+    #     self.big_yaw_aim = msg.big_yaw
+    #     self.small_yaw_aim = msg.small_yaw
+    #     self.pitch_aim = msg.pitch
+    #     self.small_yaw_target_speed = msg.yaw_vel_deg
+    #     self.small_yaw_target_accel = msg.yaw_acc_deg
+    #     self.pitch_target_speed = msg.pitch_vel_deg
+    #     self.pitch_target_accel = msg.pitch_acc_deg
+    
+    def gimbal_callback(self, msg):
+        self.msg_fire = False
+        self.big_yaw_aim = 0.0
+        self.small_yaw_aim = 0.0
+        self.pitch_aim = 0.0
+        self.small_yaw_target_speed = 0.0
+        self.small_yaw_target_accel = 0.0
+        self.pitch_target_speed = 0.0
+        self.pitch_target_accel = 0.0
 
     def goal_callback(self,msg):
         self.reach_hero=msg.data

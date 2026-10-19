@@ -9,14 +9,6 @@
 
 #include "sophus/so3.hpp"
 
-enum MotionCompensation
-{
-     NONE = 0,
-     CONSTANT_VELOCITY = 1,
-     ITERATIVE = 2,
-     CONTINUOUS = 3
-};
-
 double AngularDistance(const Eigen::Vector3d &qa, const Eigen::Vector3d &qb);
 
 double AngularDistance(const Eigen::Quaterniond &q_a, const Eigen::Quaterniond &q_b);
@@ -29,11 +21,9 @@ void subSampleFrame(std::vector<point3D> &frame, double size_voxel);
 
 void gridSampling(const std::vector<point3D> &frame, std::vector<point3D> &keypoints, double size_voxel_subsampling);
 
-void distortFrame(std::vector<point3D> &points, Eigen::Quaterniond &q_begin, Eigen::Quaterniond &q_end,
-                  Eigen::Vector3d &t_begin, Eigen::Vector3d &t_end, Eigen::Matrix3d &R_imu_lidar, Eigen::Vector3d &t_imu_lidar);
-
-void transformPoint(MotionCompensation compensation, point3D &point_temp, Eigen::Quaterniond &q_begin, Eigen::Quaterniond &q_end,
-                    Eigen::Vector3d &t_begin, Eigen::Vector3d &t_end, Eigen::Matrix3d &R_imu_lidar, Eigen::Vector3d &t_imu_lidar);
+// end_point is already in the IMU frame at frame end; no alpha interpolation here.
+void transformPoint(point3D& point, const Eigen::Quaterniond& rotation,
+                    const Eigen::Vector3d& translation);
 
 #if __cplusplus < 201402L
 // provide make_unique for pre-C++14 compilers (but don't inject into namespace std)

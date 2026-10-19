@@ -94,10 +94,7 @@ TerrainAnalysisNode::TerrainAnalysisNode(const rclcpp::NodeOptions & options)
 
   odometry_sub_ = create_subscription<nav_msgs::msg::Odometry>(
     "odom", 5, std::bind(&TerrainAnalysisNode::odometryHandler, this, std::placeholders::_1));
-  // auto qos = rclcpp::QoS(rclcpp::KeepLast(5)).best_effort().durability_volatile();
-  auto qos = rclcpp::QoS(rclcpp::KeepLast(10))
-             .reliable()
-             .durability_volatile();
+  auto qos = rclcpp::SensorDataQoS().keep_last(10);
 
   laser_cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
     "/livox/scan", qos,
