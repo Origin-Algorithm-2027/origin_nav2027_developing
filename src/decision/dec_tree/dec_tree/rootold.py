@@ -587,7 +587,7 @@ def create_subtree_energy_return_fortress_tree(node, qos_profile, nav):
         name="energy_should_back_to_fortress",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].fortress_status == 1
+        condition_func=lambda value: value["Referee"].defend_fortress == 1
     )
     goto_fortress_home = Patrol(
         name="goto_fortress",
@@ -627,7 +627,7 @@ def create_subtree_no_energy_home_return_fortress_tree(node, qos_profile, nav):
         name="no_energy_home_should_return_fortress",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].fortress_status == 1
+        condition_func=lambda value: value["Referee"].defend_fortress == 1
     )
     goto_fortress_home = Patrol(
         name="goto_fortress",
@@ -650,7 +650,7 @@ def create_subtree_no_energy_mid_return_fortress_tree(node, qos_profile, nav):
         name="no_energy_mid_should_return_fortress",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].fortress_status == 1
+        condition_func=lambda value: value["Referee"].defend_fortress == 1
     )
     goto_fortress_mid = Patrol(
         name="goto_fortress",

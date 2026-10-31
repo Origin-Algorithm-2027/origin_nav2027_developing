@@ -28,7 +28,14 @@ ros2 launch bringup mapping.launch.py scan_min_height:=0.2 scan_max_height:=1.0
 保存路径沿用迁入的配置，可通过 `/save_map_service` 触发保存。
 二维地图使用 SLAM Toolbox 的保存功能。
 
-里程计的传感器话题、IMU 缩放、外参和建图参数均沿用本地 2026 配置。
+`mapping_m.yaml` 的实车硬件参数参考本地
+`origin_sentry_nav2026/src/localization/Adaptive-LIO/config/mapping_m.yaml`：
+主雷达及 IMU 使用 `192.168.1.163` 对应话题，副雷达使用 `192.168.1.160`；
+`aft_mapped → base_link` 安装外参为 `[0.0, 0.257, -0.236, 0, 0, 3.1415]`
+（平移单位米，旋转单位弧度），车身点云过滤范围为 X/Y ±0.3 米、Z ±0.2 米。
+雷达类型、盲区、IMU 缩放和饱和阈值、LiDAR–IMU 外参已与该参考配置核对一致。
+参考配置中的副雷达残差外参和时间偏移目前只记录为 YAML 注释，
+当前 Adaptive-LIO 尚不读取或应用它们。
 需要其他配置时，可传入 `adaptive_lio_cfg_dir:=/绝对路径/配置.yaml`。
 
 仓库目录已更名，旧 `build/`、`install/` 中可能存在指向旧目录的缓存。

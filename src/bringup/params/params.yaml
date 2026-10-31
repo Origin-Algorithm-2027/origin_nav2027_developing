@@ -259,5 +259,5 @@ topology_planner:
       grid:
         tolerance: 0.2
         use_astar: false
-        allow_unknown: true
+        allow_unknown: false
         use_final_approach_orientation: true

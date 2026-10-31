@@ -297,7 +297,7 @@ def create_buff_tree(node, qos_profile, nav):
         小于 240 秒：不再进入打符子树。
 
     不在行为树中维护打符次数。
-    是否可以再次打符，完全由裁判系统中的 buff_status 决定。
+    是否可以再次打符，完全由裁判系统中的 success_buff 决定。
     """
 
     # return py_trees.behaviours.Failure(name=" no buff ")
@@ -311,9 +311,9 @@ def create_buff_tree(node, qos_profile, nav):
     # 判断 buff 当前是否处于可激活状态。
     #
     # 这里暂时假设：
-    # whether_buff_activate == 1 表示可以激活。
-    # buff_status == 1 激活成功。 buff_status == 2 激活中。 buff_status == 0 未激活。
-    # 必须根据 referee.msg 中 buff_status 的实际定义修改状态码。
+    # can_buff == 1 表示可以激活。
+    # success_buff == 1 激活成功。 success_buff == 2 激活中。 success_buff == 0 未激活。
+    # 必须根据 referee.msg 中 success_buff 的实际定义修改状态码。
     buff_can_activate_condition = Condition(
         name="buff_can_activate_condition",
         node=node,
@@ -321,8 +321,8 @@ def create_buff_tree(node, qos_profile, nav):
         condition_func=lambda values: (
             240 <= values["Referee"].stage_remain_time<= 420 
             and (
-                values["Referee"].whether_buff_activate == 1
-                or values["Referee"].buff_status == 2   
+                values["Referee"].can_buff == 1
+                or values["Referee"].success_buff == 2   
             )
         )
     )
@@ -435,7 +435,7 @@ def create_subtree_return_fortress_tree(node, qos_profile, nav):
         name="energy_should_back_to_fortress",
         node=node,
         keys=["Referee"],
-        condition_func=lambda value: value["Referee"].fortress_status == 1
+        condition_func=lambda value: value["Referee"].defend_fortress == 1
     )
     #串口还没写
     goto_fortress_home = Patrol(

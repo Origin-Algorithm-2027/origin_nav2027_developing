@@ -184,7 +184,7 @@ def create_buff_tree(node, qos_profile, nav):
         小于 240 秒：不再进入打符子树。
 
     不在行为树中维护打符次数。
-    是否可以再次打符，完全由裁判系统中的 buff_status 决定。
+    是否可以再次打符，完全由裁判系统中的 success_buff 决定。
     """
 
     buff_tree = py_trees.composites.Sequence(
@@ -208,15 +208,15 @@ def create_buff_tree(node, qos_profile, nav):
     # 判断 buff 当前是否处于可激活状态。
     #
     # 这里暂时假设：
-    # buff_status == 1 表示可以激活。
+    # success_buff == 1 表示可以激活。
     #
-    # 必须根据 referee.msg 中 buff_status 的实际定义修改状态码。
+    # 必须根据 referee.msg 中 success_buff 的实际定义修改状态码。
     buff_can_activate_condition = Condition(
         name="buff_can_activate_condition",
         node=node,
         keys=["Referee"],
         condition_func=lambda value: (
-            value["Referee"].buff_status == 1
+            value["Referee"].success_buff == 1
         )
     )
 

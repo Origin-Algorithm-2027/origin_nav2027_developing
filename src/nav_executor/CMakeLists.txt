@@ -38,4 +38,11 @@ install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 ament_export_include_directories(include)
 ament_export_dependencies(rclcpp geometry_msgs nav_msgs map_server)
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_planner_snapshot test/test_planner_snapshot.cpp)
+  target_compile_features(test_planner_snapshot PRIVATE cxx_std_17)
+  ament_target_dependencies(test_planner_snapshot rclcpp map_server topology_global_planner)
+endif()
+
 ament_package()

@@ -1,0 +1,13 @@
+{
+  "repository": "https://github.com/ECUST-Origin-Sentry-Team/Adaptive-LIO",
+  "branch": "fix/continuous-odom-rebuild",
+  "commit": "1d180a2df08e96b6a205875eb944f5c56c2f72ab",
+  "source_path": "src/Adaptive-LIO",
+  "local_changes": [
+    "Preserved existing config values; added upstream defaults for new options",
+    "Auxiliary residual extrinsics set to identity (previous implementation did not apply them)",
+    "Removed retired map_options and legacy odometry options rejected by upstream",
+    "Removed retired preprocess.degenerate_window_num",
+    "Set common.gnorm to 9.805 at user request"
+  ]
+}

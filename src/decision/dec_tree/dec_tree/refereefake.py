@@ -81,7 +81,7 @@ class Panel_Publisher(Node):
 
         msg.rfid_status = 0
 
-        msg.fortress_status = 0
+        msg.defend_fortress = 0
         msg.enemy_outpost_alive = 1
         msg.catch_hero = 0
         msg.catch_engineer = 0
@@ -91,9 +91,9 @@ class Panel_Publisher(Node):
         msg.could_fire = 1
 
         # 允许值：0、1、2。
-        msg.whether_buff_activate = 0
+        msg.can_buff = 0
 
-        msg.buff_status = 0
+        msg.success_buff = 0
         msg.dart_status = 0
 
         msg.enemy_hero_invincible = 0
@@ -181,7 +181,7 @@ class Panel_Publisher(Node):
             CATCH_TARGET_MAX,
         )
         self._sanitize_range(
-            "whether_buff_activate",
+            "can_buff",
             WHETHER_BUFF_ACTIVATE_MIN,
             WHETHER_BUFF_ACTIVATE_MAX,
         )

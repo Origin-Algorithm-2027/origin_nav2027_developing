@@ -237,12 +237,6 @@ def generate_launch_description():
         )
     )
 
-    cmd_vel_speed_test = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('cmd_vel_speed_test') + "/launch/cmd_vel_speed_test.launch.py"
-        )
-    )
-
     plan_checker = Node(
         package="local_plan_region_checker",
         executable="local_plan_region_checker_node",
@@ -325,7 +319,6 @@ def generate_launch_description():
             load_map_server_red,
             # load_map_server_blue,
             fake_baselink,
-            # cmd_vel_speed_test,
             # region,
             # plan_checker,
             # TimerAction(period=4.0, actions=[nav2]),

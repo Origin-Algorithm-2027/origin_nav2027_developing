@@ -2,8 +2,8 @@ import struct
 import time
 from referee_msg.msg import Referee
 from rm_interfaces.msg import Gimbal
-from std_msgs.msg import Float64
 from rclpy.node import Node
+from std_msgs.msg import UInt8
 from tf2_ros import TransformBroadcaster
 from math import pi
 import threading
@@ -27,8 +27,6 @@ ENERGY_THRESHOLDS = [
 # 串口只允许本节点独占。发送节点通过 /serial/tx_bytes 话题提交待发送字节。
 ser = None
 serial_state_lock = threading.Lock()
-serial_opened_at = None
-serial_normal_reported = False
 
 SERIAL_TX_SOCKET_PATH = '/tmp/rm_serial_tx.sock'
 MAX_TX_FRAME_SIZE = 256
@@ -36,7 +34,7 @@ MAX_TX_FRAME_SIZE = 256
 
 def open_serial_port(logger=None):
     """打开第一个可用的 ttyACM 设备，不再依赖 in_waiting 判断设备。"""
-    global ser, serial_opened_at, serial_normal_reported
+    global ser
 
     with serial_state_lock:
         if ser is not None and ser.is_open:
@@ -64,8 +62,6 @@ def open_serial_port(logger=None):
                     candidate.close()
                     return True
                 ser = candidate
-                serial_opened_at = time.monotonic()
-                serial_normal_reported = False
             if logger is not None:
                 logger.info(f'串口已连接: {device}')
             else:
@@ -89,14 +85,12 @@ def open_serial_port(logger=None):
 
 def close_serial_port(expected_port=None):
     """仅关闭预期的串口对象，避免重连竞态误关新连接。"""
-    global ser, serial_opened_at, serial_normal_reported
+    global ser
     with serial_state_lock:
         if expected_port is not None and ser is not expected_port:
             return
         port = ser
         ser = None
-        serial_opened_at = None
-        serial_normal_reported = False
     if port is not None:
         try:
             if port.is_open:
@@ -112,14 +106,8 @@ class RNode(Node):
         self.br = TransformBroadcaster(self)
         self.publish_gimbal = self.create_publisher(Gimbal,"/serial/gimbal_status",10)
         self.publish_referee = self.create_publisher(Referee,"Referee",10)
-        self.publish_connection_time = self.create_publisher(
-            Float64,
-            "/serial/connection_time",
-            rclpy.qos.QoSProfile(
-                depth=1,
-                reliability=rclpy.qos.ReliabilityPolicy.RELIABLE,
-                durability=rclpy.qos.DurabilityPolicy.TRANSIENT_LOCAL,
-            ),
+        self.publish_head_status = self.create_publisher(
+            UInt8, '/serial/head_status', 10
         )
         self.declare_parameter('use_fake_referee', False)
         self.declare_parameter('self_color', 'red')
@@ -318,35 +306,44 @@ class RNode(Node):
                 (15, 16, '<B', 'remain_energy', '剩余底盘能量百分比', self.decode_energy_percent),
                 (16, 17, '<B', 'health_state', '健康状态'),
                 (17, 18, '<B', 'state_now', '当前姿态'),
-                (18, 20, '<H', 'stage_remain_time', '比赛阶段剩余时间'),
-                (20, 21, '<B', 'game_progress', '比赛阶段'),
-                (21, 23, '<H', 'ally_outpost_hp', '我方前哨站血量'),
-                (23, 25, '<H', 'ally_base_hp', '我方基地血量'),
-                (25, 27, '<H', 'enemy_outpost_hp', '敌方前哨站血量'),
-                (27, 29, '<H', 'enemy_base_hp', '敌方基地血量'),
-                (29, 33, '<I', 'rfid_status', 'rifd'),
-                (33, 34, '<B', 'fortress_status', '守堡垒'),
-                (34, 35, '<B', 'enemy_outpost_alive', '前哨活'),
-                (35, 36, '<B', 'catch_hero', '抓英雄'),
-                (36, 37, '<B', 'catch_engineer', '抓工程'),
-                (37, 38, '<B', 'rush_home', '冲家'),
-                (38, 39, '<B', 'bumpy_exist_enemy', '路段有人'),
-                (39, 40, '<B', 'enemy_base_flower', '对方基地开花'),
-                (40, 41, '<B', 'could_fire', '发射机构'),                         
-                (41, 42, '<B', 'whether_buff_activate', 'buff是否可以被激活 uint8'),
-                (42, 43, '<B', 'buff_status', 'buff状态 uint8'),
-                (43, 44, '<B', 'dart_status', '飞镖命中状态 uint8'),
-                (44, 45, '<B', 'enemy_hero_invincible', '敌方英雄无敌 bool'),
-                (45, 46, '<B', 'enemy_engineer_invincible', '敌方工程无敌 bool'),
-                (46, 47, '<B', 'enemy_infantry3_invincible', '敌方3号步兵无敌 bool'),
-                (47, 48, '<B', 'enemy_infantry4_invincible', '敌方4号步兵无敌 bool'),
-                (48, 49, '<B', 'enemy_sentry_invincible', '敌方哨兵无敌 bool'),
+                (18, 22, '<f', 'big_yaw_c_board', 'C板大yaw值'),
+                (22, 24, '<H', 'stage_remain_time', '比赛阶段剩余时间'),
+                (24, 25, '<B', 'game_progress', '比赛阶段'),
+                (25, 27, '<H', 'ally_outpost_hp', 'ally前哨站血量'),
+                (27, 29, '<H', 'ally_base_hp', 'ally基地血量'),
+                (29, 31, '<H', 'enemy_outpost_hp', 'enemy前哨站血量'),
+                (31, 33, '<H', 'enemy_base_hp', 'enemy基地血量'),
+                (33, 37, '<I', 'rfid_status', 'rifd'),
+                (37, 38, '<B', 'defend_fortress', '守堡垒'),
+                (38, 39, '<B', 'enemy_outpost_alive', '前哨活'),
+                (39, 40, '<B', 'catch_hero', '抓英雄'),
+                (40, 41, '<B', 'catch_engineer', '抓工程'),
+                (41, 42, '<B', 'rush_home', '冲家'),
+                (42, 43, '<B', 'bumpy_exist_enemy', '路段有人'),
+                (43, 44, '<B', 'enemy_base_flower', '对方基地开花'),
+                (44, 45, '<B', 'could_fire', '发射机构'),         
+                
+                #过洞pitch  2展开1折叠
+                (45, 46, '<B', 'head_status', '折叠pitch状态 uint8'),
+                (46, 47, '<B', 'can_buff', 'can_buff uint8'),
+                (47, 48, '<B', 'success_buff', 'sucess_buff uint8'),
+
+                (48, 49, '<B', 'dart_status', '我方基地最后一次被飞镖击中的类型 uint8'),
+                (49, 50, '<B', 'enemy_hero_invincible', '敌方英雄是否无敌，0没无敌，1为无敌，下同 bool'),
+                (50, 51, '<B', 'enemy_engineer_invincible', '敌方工程是否无敌 bool'),
+                (51, 52, '<B', 'enemy_infantry3_invincible', '敌方兵种3是否无敌 bool'),
+                (52, 53, '<B', 'enemy_infantry4_invincible', '敌方兵种4是否无敌 bool'),
+                (53, 54, '<B', 'enemy_sentry_invincible', '敌方哨兵是否无敌 bool')
                 ]    
             referee_data = Referee()
             referee_data = self.pack_ros_message(fields, message, referee_data)
-            if referee_data != None and self.use_fake_referee == False:
-                self.publish_referee.publish(referee_data)
-                self.report_serial_normal()
+            if referee_data is not None:
+                head_status = UInt8()
+                head_status.data = referee_data.head_status
+                self.publish_head_status.publish(head_status)
+
+                if self.use_fake_referee == False:
+                    self.publish_referee.publish(referee_data)
                     
 
 
@@ -384,21 +381,6 @@ class RNode(Node):
             # print(gimbal_msg)
             if gimbal_msg != None:
                 self.publish_gimbal.publish(gimbal_msg)
-
-    def report_serial_normal(self):
-        """报告串口打开到首个有效裁判数据帧的耗时。"""
-        global serial_normal_reported
-
-        with serial_state_lock:
-            if serial_opened_at is None or serial_normal_reported:
-                return
-            elapsed = time.monotonic() - serial_opened_at
-            serial_normal_reported = True
-
-        self.publish_connection_time.publish(Float64(data=elapsed))
-        self.get_logger().info(
-            f'串口正常连接，打开到首个有效 /Referee 用时: {elapsed:.3f} s'
-        )
         
         
     def decode_energy_percent(self,raw_value: int) -> int:

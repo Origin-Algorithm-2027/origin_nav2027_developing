@@ -112,6 +112,11 @@ else()
 endif()
 
 # link libraries
+# Ship the selected SDK with the driver so the installed component can load
+# without adding a source-tree directory to LD_LIBRARY_PATH.
+install(FILES ${LIVOX_LIDAR_SDK_LIBRARY} DESTINATION lib)
+set_target_properties(${PROJECT_NAME} PROPERTIES INSTALL_RPATH "$ORIGIN")
+
 target_link_libraries(${PROJECT_NAME}
   ${LIVOX_LIDAR_SDK_LIBRARY}
   ${LIVOX_INTERFACE_TARGET}   # for custom msgs

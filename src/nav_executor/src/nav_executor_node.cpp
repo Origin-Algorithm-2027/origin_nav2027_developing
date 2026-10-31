@@ -17,6 +17,7 @@
 #include "std_srvs/srv/trigger.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "topology_global_planner/topology_global_planner.hpp"
+#include "map_server/costmap_snapshot.hpp"
 #include "yaml-cpp/yaml.h"
 
 namespace
@@ -159,7 +160,7 @@ public:
     if (use_topology) {validateTopology(yaml);}
     planner_ = std::make_unique<topology_global_planner::TopologyGlobalPlanner>();
     planner_->initialize(planner_node_, costmap_->getTfBuffer(), &snapshot_,
-      global_frame_, costmap_->getBaseFrameID());
+      global_frame_, costmap_->getBaseFrameID(), "TopoPlanner", path_clearance_);
     planner_executor_.add_node(planner_node_);
     worker_ = std::make_unique<PathPlanner>(
       [this](const PlanningRequest & request, PathPlanner::CancelChecker cancelled) {
@@ -167,30 +168,20 @@ public:
         geometry_msgs::msg::PoseStamped start;
         if (!costmap_->getRobotPose(start)) {throw std::runtime_error("Robot pose TF unavailable");}
         // One snapshot for ALL topology segments. Live map updates keep running.
-        auto * live = costmap_->getCostmap();
-        {
-          std::unique_lock<map_server::Costmap2D::mutex_t> lock(*live->getMutex());
-          snapshot_ = *live;
-        }
-        if (snapshot_.getSizeInCellsX() < 3 || snapshot_.getSizeInCellsY() < 3) {
+        snapshot_ = map_server::makeCostmapSnapshot(*costmap_->getCostmap(), path_clearance_);
+        if (snapshot_.geometry().width < 3 || snapshot_.geometry().height < 3) {
           throw std::runtime_error("Global costmap has no usable map");
         }
-        // Reuse the existing inflation implementation on the worker's private snapshot.
-        // NavFn must have room for the same swept footprint used during validation.
-        map_server::InflationOptions clearance;
-        clearance.radius = path_clearance_ + 2.0 * snapshot_.getResolution();
-        clearance.inscribed_radius = clearance.radius;
-        map_server::inflate(snapshot_, clearance);
         const auto deadline = TaskManager::Clock::now() +
           std::chrono::duration<double>(planning_timeout_);
         auto timed_cancel = [cancelled, deadline]() {
             return cancelled() || !rclcpp::ok() || TaskManager::Clock::now() >= deadline;
           };
-        auto path = planner_->plan(start, request.goal, timed_cancel);
+        auto plan = planner_->plan(start, request.goal, std::nullopt, timed_cancel);
         if (TaskManager::Clock::now() >= deadline) {
           throw std::runtime_error("Global planning timed out");
         }
-        return path;
+        return plan.full_path;
       },
       [this]() {
         if (!rclcpp::ok()) {return;}
@@ -455,7 +446,7 @@ private:
   double planning_timeout_;
   double path_clearance_{0.0};
   std::atomic<bool> ready_{false};
-  map_server::Costmap2D snapshot_;
+  map_server::MapView snapshot_;
   rclcpp::Node::SharedPtr planner_node_;
   rclcpp::executors::SingleThreadedExecutor planner_executor_;
   std::unique_ptr<topology_global_planner::TopologyGlobalPlanner> planner_;

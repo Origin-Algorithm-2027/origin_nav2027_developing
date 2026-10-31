@@ -21,6 +21,8 @@ def generate_launch_description():
         executable="send_to_c",
         name="send_to_c",
         output='screen',
+        emulate_tty = True,
+
     )
     return LaunchDescription(
         [

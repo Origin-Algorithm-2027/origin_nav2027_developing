@@ -30,5 +30,7 @@ ament_auto_package(
   rviz
   params
   map
-  pcd_map
 )
+
+# Site-specific PCD maps are not tracked in Git or supplied by OriginSim.
+install(DIRECTORY pcd_map DESTINATION share/${PROJECT_NAME} OPTIONAL)

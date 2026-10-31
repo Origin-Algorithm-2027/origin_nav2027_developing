@@ -18,7 +18,6 @@
 #include <rclcpp/rclcpp.hpp>
 #include <referee_msg/msg/referee.hpp>
 #include <rviz_common/panel.hpp>
-#include <std_msgs/msg/float64.hpp>
 
 #include <chrono>
 #include <map>
@@ -127,7 +126,6 @@ private:
 
     rclcpp::Node::SharedPtr node_;
     rclcpp::Subscription<referee_msg::msg::Referee>::SharedPtr refereeSub_;
-    rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr serialConnectionTimeSub_;
     rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmdVelChassisSub_;
     std::unordered_map<
         std::string,
@@ -151,8 +149,6 @@ private:
     mutable std::mutex statusMutex_;
     std::map<std::string, NavNodeStatus> nav2Statuses_;
     bool refereeReceived_{false};
-    double serialConnectionTimeSeconds_{-1.0};
-    bool serialConnectionTimeLogged_{false};
     bool cmdVelReceived_{false};
     std::chrono::steady_clock::time_point lastRefereeTime_{};
     std::chrono::steady_clock::time_point lastCmdVelTime_{};

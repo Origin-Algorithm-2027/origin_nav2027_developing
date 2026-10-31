@@ -392,9 +392,9 @@ class ControlPanelGui(QMainWindow):
         layout = QFormLayout(w)
         layout.setLabelAlignment(Qt.AlignRight)
 
-        self.combo_fields["fortress_status"] = self._add_combo(
+        self.combo_fields["defend_fortress"] = self._add_combo(
             layout,
-            "fortress_status",
+            "defend_fortress",
             BOOL_ITEMS,
         )
 
@@ -440,15 +440,15 @@ class ControlPanelGui(QMainWindow):
             BOOL_ITEMS,
         )
 
-        self.combo_fields["whether_buff_activate"] = self._add_combo(
+        self.combo_fields["can_buff"] = self._add_combo(
             layout,
-            "whether_buff_activate",
+            "can_buff",
             WHETHER_BUFF_ACTIVATE_ITEMS,
         )
 
-        self.combo_fields["buff_status"] = self._add_combo(
+        self.combo_fields["success_buff"] = self._add_combo(
             layout,
-            "buff_status",
+            "success_buff",
             BUFF_STATUS_ITEMS,
         )
 
@@ -562,7 +562,7 @@ class ControlPanelGui(QMainWindow):
         self._set_combo_value("health_state", 0)
         self._set_combo_value("state_now", 0)
 
-        self._set_combo_value("fortress_status", 0)
+        self._set_combo_value("defend_fortress", 0)
         self._set_combo_value("enemy_outpost_alive", 1)
         self._set_combo_value("catch_hero", 0)
         self._set_combo_value("catch_engineer", 0)
@@ -570,8 +570,8 @@ class ControlPanelGui(QMainWindow):
         self._set_combo_value("bumpy_exist_enemy", 0)
         self._set_combo_value("enemy_base_flower", 0)
         self._set_combo_value("could_fire", 1)
-        self._set_combo_value("whether_buff_activate", 0)
-        self._set_combo_value("buff_status", 0)
+        self._set_combo_value("can_buff", 0)
+        self._set_combo_value("success_buff", 0)
         self._set_combo_value("dart_status", 0)
 
         self._set_combo_value("enemy_hero_invincible", 0)
@@ -733,8 +733,8 @@ class ControlPanelGui(QMainWindow):
 
             msg.rfid_status = self._get_uint_value("rfid_status")
 
-            msg.fortress_status = self._get_combo_value(
-                "fortress_status"
+            msg.defend_fortress = self._get_combo_value(
+                "defend_fortress"
             )
             msg.enemy_outpost_alive = self._get_combo_value(
                 "enemy_outpost_alive"
@@ -751,10 +751,10 @@ class ControlPanelGui(QMainWindow):
                 "enemy_base_flower"
             )
             msg.could_fire = self._get_combo_value("could_fire")
-            msg.whether_buff_activate = self._get_combo_value(
-                "whether_buff_activate"
+            msg.can_buff = self._get_combo_value(
+                "can_buff"
             )
-            msg.buff_status = self._get_combo_value("buff_status")
+            msg.success_buff = self._get_combo_value("success_buff")
             msg.dart_status = self._get_combo_value("dart_status")
 
             msg.enemy_hero_invincible = self._get_combo_value(
@@ -816,7 +816,7 @@ class ControlPanelGui(QMainWindow):
                 "game_progress",
                 "health_state",
                 "state_now",
-                "fortress_status",
+                "defend_fortress",
                 "enemy_outpost_alive",
                 "catch_hero",
                 "catch_engineer",
@@ -824,8 +824,8 @@ class ControlPanelGui(QMainWindow):
                 "bumpy_exist_enemy",
                 "enemy_base_flower",
                 "could_fire",
-                "whether_buff_activate",
-                "buff_status",
+                "can_buff",
+                "success_buff",
                 "dart_status",
                 "enemy_hero_invincible",
                 "enemy_engineer_invincible",
@@ -867,13 +867,13 @@ class ControlPanelGui(QMainWindow):
                 f"remain_hp={getattr(msg, 'remain_hp', 0)}, "
                 f"heat={getattr(msg, 'shooter_heat_now', 0)}, "
                 f"energy={getattr(msg, 'remain_energy', 0)}, "
-                f"fortress_status="
-                f"{getattr(msg, 'fortress_status', 0)}, "
+                f"defend_fortress="
+                f"{getattr(msg, 'defend_fortress', 0)}, "
                 f"could_fire={getattr(msg, 'could_fire', 0)}, "
-                f"whether_buff_activate="
-                f"{getattr(msg, 'whether_buff_activate', 0)}, "
-                f"buff_status="
-                f"{getattr(msg, 'buff_status', 0)}, "
+                f"can_buff="
+                f"{getattr(msg, 'can_buff', 0)}, "
+                f"success_buff="
+                f"{getattr(msg, 'success_buff', 0)}, "
                 f"dart_status="
                 f"{getattr(msg, 'dart_status', 0)}"
             )

@@ -32,10 +32,10 @@ class BuffPatrol(Patrol):
         self.hold_deadline = 0.0
 
     def _should_leave_buff(self):
-        return self.blackboard.Referee.buff_status == 2
+        return self.blackboard.Referee.success_buff == 2
 
     def _clear_timeout_latch_if_needed(self):
-        if self.timeout_latched and self.blackboard.Referee.buff_status != 1:
+        if self.timeout_latched and self.blackboard.Referee.success_buff != 1:
             self.timeout_latched = False
 
     def update(self):
@@ -50,10 +50,10 @@ class BuffPatrol(Patrol):
 
         self._clear_timeout_latch_if_needed()
 
-        # 超时后如果 buff_status 还保持 1，则持续拒绝重新进入，直到状态变化
+        # 超时后如果 success_buff 还保持 1，则持续拒绝重新进入，直到状态变化
         if self.timeout_latched:
             self.node.get_logger().warn(
-                f"{self.name}: buff hold timed out, wait for buff_status to change"
+                f"{self.name}: buff hold timed out, wait for success_buff to change"
             )
             return Status.FAILURE
 
@@ -95,7 +95,7 @@ class BuffPatrol(Patrol):
             self.holding_at_buff = True
             self.hold_deadline = time.time() + self.leave_timeout
             self.node.get_logger().info(
-                f"{self.name}: reached buff point, wait for buff_status == 2 or timeout"
+                f"{self.name}: reached buff point, wait for success_buff == 2 or timeout"
             )
             return Status.SUCCESS
 

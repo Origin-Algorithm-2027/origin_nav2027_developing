@@ -1,24 +1,23 @@
 import struct
-import serial
-import time
+import socket
 import random
 import rclpy
 from rclpy.node import Node
 from rm_interfaces.msg import GimbalCmd
 from rm_interfaces.msg import Gimbal
-from std_msgs.msg import Bool,Float32,Int8
+from std_msgs.msg import Bool, Float32, Int8
 from rm_interfaces.msg import GimbalRegionCmd
 from geometry_msgs.msg import Twist
-import glob
+from referee_msg.msg import Referee
 
 
 
 # 定义帧头和命令字
 HEADER = 0xAA
 CMD_ID_AUTOAIM_DATA_RX= 0x81
+SERIAL_TX_SOCKET_PATH = '/tmp/rm_serial_tx.sock'
 
 
-ser=0
 
              
 # CRC-8 校验表
@@ -47,26 +46,6 @@ def crc8(data):
         crc = CRC08_Table[crc ^ byte]
     return crc
 
-# 连接串口
-def find_usb_devices():
-    global ser
-    usb_devices = glob.glob('/dev/ttyACM*')
-    for device in usb_devices:
-        ser = serial.Serial(device, 921600)
-        if ser.is_open:
-            #print("Trying to connect to:", device)
-            time.sleep(0.1)
-            while ser.in_waiting>0:
-                data = ser.read()
-                if data:
-                    print('device found:%s',ser)
-                    return 1
-            ser.close()
-            continue
-    print("No device found")
-    return 0
-
-
 
 # 打包结构体为字节流
 def pack_all(field_values):
@@ -83,7 +62,6 @@ def pack_all(field_values):
 def build_all_message(data):
     data_bytes = pack_all(data)
     length = len(data_bytes) + 4  # 包含帧头、帧长度、命令字和校验位
-    #print(length)
     crc = crc8(struct.pack('<BBB', HEADER, length, CMD_ID_AUTOAIM_DATA_RX) + data_bytes)
     return struct.pack('<BBB', HEADER, length, CMD_ID_AUTOAIM_DATA_RX) + data_bytes + struct.pack('<B', crc)
 
@@ -92,9 +70,11 @@ def build_all_message(data):
 class SNode(Node):
     def __init__(self):
         super().__init__("send_c_node")
-        # self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
+        # 使用本机 Unix Domain Datagram Socket 向串口所有者提交完整帧。
+        # 该 TX 路径不经过 ROS 2 DDS。
+        self._tx_socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self._tx_socket.setblocking(False)
         self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
-        
         self.publisher_timer = self.create_timer(0.0067,self.send_all)
 
         #导航
@@ -106,25 +86,26 @@ class SNode(Node):
         self.sub_super_cap = self.create_subscription(Bool,'/serial/super_cap',self.super_cap_callback,10)
         self.sub_reach_goal = self.create_subscription(Bool,"/reach_hero",self.goal_callback,10)
         self.sub_state = self.create_subscription(Int8, '/serial/request_state_change', self.request_state_change,10)
-        self.sub_buff = self.create_subscription(Bool,'/serial/buff_status_req',self.buff_status_callback,10)
+        self.lob_base = self.create_subscription(Bool,'/serial/lob_base_status_req',self.lob_base_status_callback,10)
         self.head_base = self.create_subscription(Bool,'/serial/head_down_cmd',self.head_callback,10)
+        self.sub_reach_patrol_goal = self.create_subscription(Bool,"/serial/reach_patrol_goal",self.reach_patrol_goal_callback,10)
 
-        self.publish_gimbal = self.create_subscription(Gimbal,"/serial/gimbal_status",self.yaw_C_board_callback,10)
+        self.publish_gimbal = self.create_subscription(Referee,"/Referee",self.yaw_C_board_callback,10)
 
         #----------------------辅助变量-------------------------------#
         self.yaw_C_board = 0.0              # 从C板传来的距离零点的距离 
         self.in_region = False              # 判断是否为刚进入特殊路段
-        self.yaw_angle_follow_head = 0.0    # 当为跟头模式时云台预期角度（由region_behaviour得到)
+        self.yaw_angle_follow_head = 0.0    # 当为跟头模式  时云台预期角度（由region_behaviour得到)
 
 
         #-----------------------模式相关数据---------------------------#
-        self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
+        self.chassis_mode  = 1              # 底盘模式(1跟轮子 2陀螺 3跟底盘)
         self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段      ------过洞模式（）
-        self.hit_buff = 0                   # 是否进入击打能量机关模式
-        self.hit_middle = 0                   # 是否进入基地小吊射
+        self.middle_hit_home =  0         # 中央高地冲家的云台模式
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         self.request_state = 3              # 哨兵姿态数据 1进攻 2 防守 3 移动
         self.rmul_occupy_middle = 0        # 是否为第一次抢中
+        self.big_pitch_cmd = 0              # 折叠pitch指令 0展开 1折叠
 
         #-----------------------自瞄相关数据---------------------------#
         self.small_yaw_aim = 0.0            # 自瞄大yaw角
@@ -141,7 +122,7 @@ class SNode(Node):
         self.exp_gimbal_angle = 0.0         # 当前时刻期望的加上云台零点的云台方向（实际应该朝向方向）
         self.super_cap_mode = 0             # 是否正在上坡
         self.reach_hero = False             # 是否到达抓英雄点位
-
+        self.reach_patrol_goal = 0           # 是否到达巡逻点位
 
 
     def pitch_callback(self,msg:Bool):
@@ -149,67 +130,60 @@ class SNode(Node):
             self.pitch = 1
         else:
             self.pitch = 0
+    def reach_patrol_goal_callback(self,msg:Bool):
+        if msg.data == True:
+            self.reach_patrol_goal = 1
+        else:
+            self.reach_patrol_goal = 0
     def head_callback(self,msg:Bool):
         if msg.data == True:
             self.big_pitch_cmd = 1
         else:
-            self.big_pitch_cmd = 0  
+            self.big_pitch_cmd = 0
     
     def super_cap_callback(self,msg:Bool):
         if msg.data == True:
             self.rmul_occupy_middle = 1
         else:
             self.rmul_occupy_middle = 0
-    def yaw_C_board_callback(self,msg:Gimbal):
-        self.yaw_C_board = msg.yaw
+    def yaw_C_board_callback(self,msg:Referee):
+        self.yaw_C_board = msg.big_yaw_c_board
 
     def chassis_mode_callback(self,msg:GimbalRegionCmd):
         self.chassis_mode = msg.chassis_mode
         self.pass_bumpy_mode = msg.pass_special_region
         self.yaw_angle_follow_head =msg.pass_region_angle
+        special_chassis_mode = msg.chassis_mode != 2
         if self.chassis_mode == 2 and self.pass_bumpy_mode == 0 : # 离开颠簸路段
-            self.in_region = False
             self.exp_gimbal_angle = 0.0
-        elif self.chassis_mode == 1 and self.pass_bumpy_mode == 1 and self.yaw_angle_follow_head == 500.0: # 需要停止小陀螺
-            self.in_region = False
+        elif special_chassis_mode and self.pass_bumpy_mode == 1 and self.yaw_angle_follow_head == 500.0: # 需要停止小陀螺
             self.exp_gimbal_angle = self.yaw_C_board
-        elif self.chassis_mode == 1 and self.pass_bumpy_mode == 1 and not self.in_region:
-            self.in_region = True
+        elif special_chassis_mode and self.pass_bumpy_mode == 1 :
             self.exp_gimbal_angle = msg.pass_region_angle + self.yaw_C_board
         
 
     def uphill_callback(self, msg:Bool):
-        self.super_cap_mode = 1 if msg.data == True else 0
+        self.super_cap_mode = msg.data
             
     def nav_callback(self, msg:Twist):
-         self.vx=msg.linear.x
-         self.vy=msg.linear.y
+        self.vx=msg.linear.x 
+        self.vy=msg.linear.y
 
-    # def gimbal_callback(self,msg):
-    #     self.msg_fire= msg.fire_advice
-    #     self.big_yaw_aim = msg.big_yaw
-    #     self.small_yaw_aim = msg.small_yaw
-    #     self.pitch_aim = msg.pitch
-    #     self.small_yaw_target_speed = msg.yaw_vel_deg
-    #     self.small_yaw_target_accel = msg.yaw_acc_deg
-    #     self.pitch_target_speed = msg.pitch_vel_deg
-    #     self.pitch_target_accel = msg.pitch_acc_deg
-    
-    def gimbal_callback(self, msg):
-        self.msg_fire = False
-        self.big_yaw_aim = 0.0
-        self.small_yaw_aim = 0.0
-        self.pitch_aim = 0.0
-        self.small_yaw_target_speed = 0.0
-        self.small_yaw_target_accel = 0.0
-        self.pitch_target_speed = 0.0
-        self.pitch_target_accel = 0.0
+    def gimbal_callback(self,msg):
+        self.msg_fire= msg.fire_advice
+        self.big_yaw_aim = msg.big_yaw
+        self.small_yaw_aim = msg.small_yaw
+        self.pitch_aim = msg.pitch
+        self.small_yaw_target_speed = msg.yaw_vel_deg
+        self.small_yaw_target_accel = msg.yaw_acc_deg
+        self.pitch_target_speed = msg.pitch_vel_deg
+        self.pitch_target_accel = msg.pitch_acc_deg
 
     def goal_callback(self,msg):
         self.reach_hero=msg.data
 
-    def buff_status_callback(self,msg):
-        self.hit_buff = msg.data
+    def lob_base_status_callback(self,msg):
+        self.middle_hit_home = msg.data
 
     def request_state_change(self,msg):
         self.request_state = msg.data
@@ -234,11 +208,10 @@ class SNode(Node):
             
             (self.chassis_mode,'B'),
             (self.pass_bumpy_mode,'B'),
-            (0,'B'),
+            (self.middle_hit_home,'B'),
             (self.pitch, 'B'),
             (self.request_state,'B'),
             (self.rmul_occupy_middle,'B'),
-            (self.hit_buff,'B'),
 
             (self.small_yaw_aim, 'f'),
             (self.big_yaw_aim, 'f'),
@@ -253,17 +226,46 @@ class SNode(Node):
 
             (self.vx, 'f'),
             (self.vy, 'f'),
-            (self.exp_gimbal_angle - 180,'f'), 
+            # (0.0, 'f'),
+            # (0.0, 'f'),
+
+            (self.exp_gimbal_angle,'f'), 
+            (self.big_pitch_cmd, 'B'),
 
             (self.super_cap_mode, 'B'),
             (self.reach_hero, 'B'),
+            (self.reach_patrol_goal, 'B'),
         ]
         message = build_all_message(field_values)
         # print(field_values)
-        ser.write(message)
+        try:
+            self._tx_socket.sendto(message, SERIAL_TX_SOCKET_PATH)
+        except (FileNotFoundError, ConnectionRefusedError):
+            self.get_logger().warning(
+                '串口接收节点的 Unix Socket 尚未就绪，丢弃本帧',
+                throttle_duration_sec=2.0,
+            )
+        except BlockingIOError:
+            # 本帧是完整状态，下一周期会再次发送最新状态；不要阻塞控制线程。
+            self.get_logger().warning(
+                'TX Unix Socket 队列已满，丢弃本帧',
+                throttle_duration_sec=2.0,
+            )
+        except OSError as exc:
+            self.get_logger().error(
+                f'TX Unix Socket 发送失败: {exc}',
+                throttle_duration_sec=2.0,
+            )
+
+    def destroy_node(self):
+        try:
+            self._tx_socket.close()
+        except OSError:
+            pass
+        super().destroy_node()
+
 def main(args=None):
     rclpy.init(args=args)
-    find_usb_devices()
     send_c_node = SNode()
     rclpy.spin(send_c_node)
     send_c_node.destroy_node()

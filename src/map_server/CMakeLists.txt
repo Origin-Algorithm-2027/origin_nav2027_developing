@@ -17,6 +17,7 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
+find_package(Eigen3 REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME} "msg/Costmap.msg" "msg/DynamicObstacles.msg"
   DEPENDENCIES std_msgs nav_msgs geometry_msgs builtin_interfaces)
@@ -24,7 +25,8 @@ rosidl_get_typesupport_target(typesupport_target ${PROJECT_NAME} rosidl_typesupp
 
 add_library(origin_map_server_core SHARED src/map_geometry.cpp src/costmap_client.cpp
   src/static_layer.cpp src/inflation_layer.cpp src/footprint_layer.cpp src/static_map_loader.cpp
-  src/dynamic_memory.cpp src/dynamic_layer.cpp)
+  src/dynamic_memory.cpp src/dynamic_layer.cpp src/costmap_snapshot.cpp
+  src/distance_field.cpp src/edt_2d.cpp)
 target_compile_features(origin_map_server_core PUBLIC cxx_std_17)
 target_include_directories(origin_map_server_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -34,6 +36,7 @@ ament_target_dependencies(origin_map_server_core PUBLIC rclcpp nav_msgs std_msgs
   tf2 tf2_ros tf2_geometry_msgs)
 target_link_libraries(origin_map_server_core PRIVATE yaml-cpp ${OpenCV_LIBS})
 target_link_libraries(origin_map_server_core PUBLIC ${typesupport_target})
+target_link_libraries(origin_map_server_core PUBLIC Eigen3::Eigen)
 
 add_executable(map_server_node src/static_map_node.cpp)
 add_executable(costmap_server_node src/costmap_node.cpp)
@@ -81,6 +84,7 @@ ament_export_dependencies(
   nav_msgs
   builtin_interfaces
   PCL
+  Eigen3
 )
 
 ament_package()
