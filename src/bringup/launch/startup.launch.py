@@ -198,11 +198,6 @@ def generate_launch_description():
             parameters=[{'self_color': self_color}]
         )
     
-    seg = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('linefit_ground_segmentation_ros')+"/launch/segmentation.launch.py"
-        )
-    )
 
     load_map_server_red = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
@@ -255,11 +250,6 @@ def generate_launch_description():
         output="screen",
     )
 
-    pw=IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('pw_for_livox')+"/launch/pw.launch.py"
-        )
-    )
 
     rm_serial = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -332,8 +322,6 @@ def generate_launch_description():
             tf,
             start_rviz_red,
             start_rviz_blue,   
-            # seg,
-            # pw,
             load_map_server_red,
             # load_map_server_blue,
             fake_baselink,

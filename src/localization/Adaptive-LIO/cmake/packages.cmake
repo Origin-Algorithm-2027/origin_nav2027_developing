@@ -84,6 +84,7 @@ FetchContent_Declare(
 	SOURCE_DIR ${PROJECT_SOURCE_DIR}/thirdparty/tessil-src)
 
 if (NOT tessil_POPULATED)
+    set(BUILD_TESTING OFF)
     FetchContent_Populate(tessil)
 
     add_library(robin_map INTERFACE)

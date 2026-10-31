@@ -7,12 +7,12 @@
 
 #include "common/eigen_types.h"
 #include "tools/imu.h"
-#include "algo/lidar_observation.h"
-// Core filter deliberately has no ROS, OpenCV or logging dependency.
+#include "common/math_utils.h"
 #include "tools/nav_state.h"
+#include "tools/odom.h"
 
-#include <cmath>
-#include <limits>
+#include <glog/logging.h>
+#include <iomanip>
 
 namespace zjloc
 {
@@ -34,6 +34,7 @@ namespace zjloc
         using Vec18T = Eigen::Matrix<S, 18, 1>;        // 18维向量类型
         using Mat3T = Eigen::Matrix<S, 3, 3>;          // 3x3矩阵类型
         using MotionNoiseT = Eigen::Matrix<S, 18, 18>; // 运动噪声类型
+        using OdomNoiseT = Eigen::Matrix<S, 3, 3>;     // 里程计噪声类型
         using Mat18T = Eigen::Matrix<S, 18, 18>;       // 18维方差类型
         using NavStateT = NavState<S>;                 // 整体名义状态变量类型
 
@@ -43,63 +44,22 @@ namespace zjloc
 
             /// IMU 测量与零偏参数
             double imu_dt_ = 0.01; // IMU测量间隔
-            // Legacy discrete covariance increments at imu_dt_; scale by dt/imu_dt_.
-            // Values are variances/increments, NOT standard deviations or calibrated PSD.
-            double gyro_var_ = 1e-5;      // 姿态离散协方差增量
-            double acce_var_ = 1e-2;      // 速度离散协方差增量
-            double bias_gyro_var_ = 1e-6; // 陀螺零偏离散协方差增量
-            double bias_acce_var_ = 1e-4; // 加计零偏离散协方差增量
+            // NOTE IMU噪声项都为离散时间，不需要再乘dt，可以由初始化器指定IMU噪声
+            double gyro_var_ = 1e-5;      // 陀螺测量标准差
+            double acce_var_ = 1e-2;      // 加计测量标准差
+            double bias_gyro_var_ = 1e-6; // 陀螺零偏游走标准差
+            double bias_acce_var_ = 1e-4; // 加计零偏游走标准差
+
+            /// 里程计参数
+            double odom_var_ = 0.5;
+            double odom_span_ = 0.1;       // 里程计测量间隔
+            double wheel_radius_ = 0.155;  // 轮子半径
+            double circle_pulse_ = 1024.0; // 编码器每圈脉冲数
 
             /// 其他配置
             bool update_bias_gyro_ = true; // 是否更新陀螺bias
             bool update_bias_acce_ = true; // 是否更新加计bias
         };
-
-        struct Snapshot {
-            NavStateT nav;
-            VecT gravity;
-            Mat18T covariance;
-            Options options;
-            MotionNoiseT process_noise;
-        };
-
-        Snapshot ExportSnapshot() const {
-            return {GetNominalState(), g_, cov_, options_, Q_};
-        }
-
-        static bool ValidSnapshot(const Snapshot& s) {
-            const auto& n = s.nav;
-            if (!std::isfinite(n.timestamp_) || !n.p_.allFinite() || !n.v_.allFinite() ||
-                !n.bg_.allFinite() || !n.ba_.allFinite() || !s.gravity.allFinite() ||
-                !n.R_.matrix().allFinite() || !s.covariance.allFinite() ||
-                !s.process_noise.allFinite() || !std::isfinite(s.options.imu_dt_) ||
-                s.options.imu_dt_ <= 0 ||
-                !std::isfinite(s.options.gyro_var_) || s.options.gyro_var_ < 0 ||
-                !std::isfinite(s.options.acce_var_) || s.options.acce_var_ < 0 ||
-                !std::isfinite(s.options.bias_gyro_var_) || s.options.bias_gyro_var_ < 0 ||
-                !std::isfinite(s.options.bias_acce_var_) || s.options.bias_acce_var_ < 0)
-                return false;
-            const Mat3T r = n.R_.matrix();
-            if ((r.transpose()*r - Mat3T::Identity()).norm() > 1e-5 ||
-                std::abs(r.determinant()-1) > 1e-5) return false;
-            for (const Mat18T* m : {&s.covariance, &s.process_noise}) {
-                const S tol = S(100)*std::numeric_limits<S>::epsilon()*std::max(S(1), m->norm());
-                if ((*m-m->transpose()).norm() > tol) return false;
-                Eigen::SelfAdjointEigenSolver<Mat18T> es((*m+m->transpose())*S(0.5));
-                if (es.info() != Eigen::Success || es.eigenvalues().minCoeff() < -tol) return false;
-            }
-            return true;
-        }
-
-        bool RestoreSnapshot(const Snapshot& s) {
-            if (!ValidSnapshot(s)) return false; // validate before any mutation
-            current_time_ = s.nav.timestamp_;
-            p_ = s.nav.p_; v_ = s.nav.v_; R_ = s.nav.R_;
-            bg_ = s.nav.bg_; ba_ = s.nav.ba_; g_ = s.gravity;
-            cov_ = s.covariance; options_ = s.options; Q_ = s.process_noise;
-            dx_.setZero();
-            return true;
-        }
 
         /**
          * 初始零偏取零
@@ -127,21 +87,88 @@ namespace zjloc
         /// 使用IMU递推
         bool Predict(const IMU &imu);
 
-        // R order: world position (m), prior right SO(3) innovation (rad).
-        // Entries are variances/cross covariances, not standard deviations.
-        bool ObserveSE3(const SE3 &pose, const Mat6d& observation_covariance);
+        /// 后向递推
+        bool Back_Predict(const IMU &imu);
+        /// 前向递推
+        bool Predict_Cont(const IMU &imu);
+
+        /// 使用轮速计观测
+        bool ObserveWheelSpeed(const Odom &odom);
+
+        /**
+         * 使用SE3进行观测
+         * @param pose  观测位姿
+         * @param trans_noise 平移噪声
+         * @param ang_noise   角度噪声
+         * @return
+         */
+        bool ObserveSE3(const SE3 &pose, double trans_noise = 0.1, double ang_noise = 1.0 * math::kDEG2RAD);
+        bool ObserveSE3(const SE3 &pose, const Vec6d noise);
 
         /// accessors
         /// 获取全量状态
         NavStateT GetNominalState() const { return NavStateT(current_time_, R_, p_, v_, bg_, ba_); }
 
+        NavStateT GetBackPredictState() const { return NavStateT(current_time_unc, R_unc, p_unc, v_unc, bg_, ba_); }
+        NavStateT GetPredictContState() const { return NavStateT(current_time_cont, R_cont, p_cont, v_cont, bg_, ba_); }
+
         /// 获取SE3 状态
         SE3 GetNominalSE3() const { return SE3(R_, p_); }
+
+        SE3 GetBackPredictSE3() const { return SE3(R_unc, p_unc); }
+        SE3 GetPredictContSE3() const { return SE3(R_cont, p_cont); }
 
         /// 获取速度
         VecT GetNominalVel() const { return v_; }
 
+        VecT GetBackPredictVel() const { return v_unc; }
+        VecT GetPredictContVel() const { return v_cont; }
+
+        /// 设置状态X
+        void SetX(const NavStated &x, const Vec3d &grav)
+        {
+            current_time_ = x.timestamp_;
+            R_ = x.R_;
+            p_ = x.p_;
+            v_ = x.v_;
+            bg_ = x.bg_;
+            ba_ = x.ba_;
+            g_ = grav;
+        }
+
+        void SetX(const SE3 &pose, const Vec3d &v)
+        {
+            p_ = pose.translation();
+            v_ = v;
+            R_ = pose.so3();
+        }
+
+        void prepareBack()
+        {
+            current_time_unc = current_time_;
+            R_unc = R_;
+            p_unc = p_;
+            v_unc = v_;
+        }
+
+        void prepareCont()
+        {
+            current_time_cont = current_time_;
+            R_cont = R_;
+            p_cont = p_;
+            v_cont = v_;
+        }
+
         void SetInitialTime(const double t) { current_time_ = t; }
+
+        /// 设置协方差
+        void SetCov(const Mat18T &cov)
+        {
+            cov_ = cov;
+        }
+
+        /// 获取重力
+        Vec3d GetGravity() const { return g_; }
 
     private:
         void BuildNoise(const Options &options)
@@ -159,6 +186,9 @@ namespace zjloc
             // 设置过程噪声
             Q_.diagonal() << 0, 0, 0, ev2, ev2, ev2, et2, et2, et2, eg2, eg2, eg2, ea2, ea2, ea2, 0, 0, 0;
 
+            // 设置里程计噪声
+            double o2 = options_.odom_var_ * options_.odom_var_;
+            odom_noise_.diagonal() << o2, o2, o2;
         }
 
         /// 更新名义状态变量，重置error state
@@ -204,6 +234,18 @@ namespace zjloc
         VecT ba_ = VecT::Zero();
         VecT g_{0, 0, -9.8};
 
+        //
+        double current_time_unc = 0.0;
+        VecT p_unc = VecT::Zero();
+        VecT v_unc = VecT::Zero();
+        SO3 R_unc;
+
+        //
+        double current_time_cont = 0.0;
+        VecT p_cont = VecT::Zero();
+        VecT v_cont = VecT::Zero();
+        SO3 R_cont;
+
         /// 误差状态
         Vec18T dx_ = Vec18T::Zero();
 
@@ -212,6 +254,7 @@ namespace zjloc
 
         /// 噪声阵
         MotionNoiseT Q_ = MotionNoiseT::Zero();
+        OdomNoiseT odom_noise_ = OdomNoiseT::Zero();
 
         /// 配置项
         Options options_;
@@ -221,66 +264,178 @@ namespace zjloc
     using ESKFF = ESKF<float>;
 
     template <typename S>
+    bool ESKF<S>::Back_Predict(const IMU &imu)
+    {
+        double dt = imu.timestamp_ - current_time_unc;
+        // std::cout << "----[]" << dt << std::endl;
+        assert(imu.timestamp_ <= current_time_unc);
+        if (dt > 0 || fabs(dt) > (5 * options_.imu_dt_))
+        {
+            LOG(INFO) << std::setprecision(18) << "[back]skip this imu because dt_ = " << dt << "[" << imu.timestamp_ << ", " << current_time_unc << "]";
+            current_time_unc = imu.timestamp_;
+            return false;
+        }
+        R_unc = R_unc * SO3::exp((imu.gyro_ - bg_) * dt);
+        v_unc = v_unc + (R_unc * (imu.acce_ - ba_) + g_) * dt;
+        p_unc = p_unc + v_unc * dt -
+                0.5 * (R_unc * (imu.acce_ - ba_) + g_) * dt * dt;
+
+        current_time_unc = imu.timestamp_;
+    }
+
+    template <typename S>
+    bool ESKF<S>::Predict_Cont(const IMU &imu)
+    {
+        assert(imu.timestamp_ >= current_time_cont);
+        double dt = imu.timestamp_ - current_time_cont;
+        if (dt > (5 * options_.imu_dt_) || dt < 0)
+        {
+            // 时间间隔不对，可能是第一个IMU数据，没有历史信息
+            LOG(INFO) << std::setprecision(18) << "[continue]skip this imu because dt_ = " << dt << "[" << imu.timestamp_ << ", " << current_time_cont << "]";
+            current_time_cont = imu.timestamp_;
+            return false;
+        }
+
+        // nominal state 递推
+        VecT new_p = p_cont + v_cont * dt + 0.5 * (R_cont * (imu.acce_ - ba_)) * dt * dt + 0.5 * g_ * dt * dt;
+        VecT new_v = v_cont + R_cont * (imu.acce_ - ba_) * dt + g_ * dt;
+        SO3 new_R = R_cont * SO3::exp((imu.gyro_ - bg_) * dt);
+
+        R_cont = new_R;
+        v_cont = new_v;
+        p_cont = new_p;
+        current_time_cont = imu.timestamp_;
+    }
+
+    template <typename S>
     bool ESKF<S>::Predict(const IMU &imu)
     {
-        const double dt = imu.timestamp_ - current_time_;
-        if (!imu.quality_.Usable() || !std::isfinite(dt) || !imu.gyro_.allFinite() || !imu.acce_.allFinite() ||
-            !(options_.imu_dt_ > 0) || dt <= 0 || dt > 5*options_.imu_dt_) return false;
-        const Mat3T old_r = R_.matrix();
-        const VecT a = old_r * (imu.acce_ - ba_) + g_;
-        const VecT new_p = p_ + v_*dt + S(0.5)*a*dt*dt;
-        const VecT new_v = v_ + a*dt;
-        const SO3 new_r = R_*SO3::exp((imu.gyro_-bg_)*dt);
-        Mat18T F = Mat18T::Identity();
-        F.template block<3,3>(0,3) = Mat3T::Identity()*dt;
-        F.template block<3,3>(0,6) = -S(0.5)*old_r*SO3::hat(imu.acce_-ba_)*dt*dt;
-        F.template block<3,3>(0,12) = -S(0.5)*old_r*dt*dt;
-        F.template block<3,3>(0,15) = S(0.5)*Mat3T::Identity()*dt*dt;
-        F.template block<3,3>(3,6) = -old_r*SO3::hat(imu.acce_-ba_)*dt;
-        F.template block<3,3>(3,12) = -old_r*dt;
-        F.template block<3,3>(3,15) = Mat3T::Identity()*dt;
-        F.template block<3,3>(6,6) = SO3::exp(-(imu.gyro_-bg_)*dt).matrix();
-        F.template block<3,3>(6,9) = -Mat3T::Identity()*dt;
-        // Compatibility approximation: retain reference-period discrete Q,
-        // scale short/irregular intervals by duration; not a continuous Qc model.
-        Mat18T noise_scale=Mat18T::Identity();
-        noise_scale.template block<3,3>(3,3)=imu.quality_.accel_noise_scale.cwiseSqrt().template cast<S>().asDiagonal();
-        noise_scale.template block<3,3>(6,6)=imu.quality_.gyro_noise_scale.cwiseSqrt().template cast<S>().asDiagonal();
-        Mat18T new_cov = F*cov_*F.transpose() + noise_scale*Q_*noise_scale*S(dt/options_.imu_dt_);
-        new_cov = ((new_cov+new_cov.transpose())*S(0.5)).eval();
-        if (!new_p.allFinite() || !new_v.allFinite() || !new_r.matrix().allFinite() ||
-            !new_cov.allFinite()) return false;
-        p_=new_p; v_=new_v; R_=new_r; cov_=new_cov;
-        dx_=F*dx_; current_time_=imu.timestamp_;
+        assert(imu.timestamp_ >= current_time_);
+
+        double dt = imu.timestamp_ - current_time_;
+        if (dt > (5 * options_.imu_dt_) || dt < 0)
+        {
+            // 时间间隔不对，可能是第一个IMU数据，没有历史信息
+            LOG(INFO) << std::setprecision(18) << "skip this imu because dt_ = " << dt << "[" << imu.timestamp_ << ", " << current_time_ << "]";
+            current_time_ = imu.timestamp_;
+            return false;
+        }
+
+        // nominal state 递推
+        VecT new_p = p_ + v_ * dt + 0.5 * (R_ * (imu.acce_ - ba_)) * dt * dt + 0.5 * g_ * dt * dt;
+        VecT new_v = v_ + R_ * (imu.acce_ - ba_) * dt + g_ * dt;
+        SO3 new_R = R_ * SO3::exp((imu.gyro_ - bg_) * dt);
+
+        R_ = new_R;
+        v_ = new_v;
+        p_ = new_p;
+        // 其余状态维度不变
+
+        // error state 递推
+        // 计算运动过程雅可比矩阵 F，见(3.47)
+        // F实际上是稀疏矩阵，也可以不用矩阵形式进行相乘而是写成散装形式，这里为了教学方便，使用矩阵形式
+        Mat18T F = Mat18T::Identity();                                                // 主对角线
+        F.template block<3, 3>(0, 3) = Mat3T::Identity() * dt;                        // p 对 v
+        F.template block<3, 3>(3, 6) = -R_.matrix() * SO3::hat(imu.acce_ - ba_) * dt; // v对theta
+        F.template block<3, 3>(3, 12) = -R_.matrix() * dt;                            // v 对 ba
+        F.template block<3, 3>(3, 15) = Mat3T::Identity() * dt;                       // v 对 g
+        F.template block<3, 3>(6, 6) = SO3::exp(-(imu.gyro_ - bg_) * dt).matrix();    // theta 对 theta
+        F.template block<3, 3>(6, 9) = -Mat3T::Identity() * dt;                       // theta 对 bg
+
+        // mean and cov prediction
+        dx_ = F * dx_; // 这行其实没必要算，dx_在重置之后应该为零，因此这步可以跳过，但F需要参与Cov部分计算，所以保留
+        cov_ = F * cov_.eval() * F.transpose() + Q_;
+        current_time_ = imu.timestamp_;
         return true;
     }
 
     template <typename S>
-    bool ESKF<S>::ObserveSE3(const SE3 &pose, const Mat6d& observation_covariance)
+    bool ESKF<S>::ObserveWheelSpeed(const Odom &odom)
     {
-        Mat6d validated;
-        if (!pose.matrix().allFinite() || !ValidateObservationCovariance(observation_covariance,validated)) return false;
-        Eigen::Matrix<S,6,18> H = Eigen::Matrix<S,6,18>::Zero();
-        H.template block<3,3>(0,0)=Mat3T::Identity();
-        H.template block<3,3>(3,6)=Mat3T::Identity();
-        const Eigen::Matrix<S,6,6> V = validated.template cast<S>();
-        const Eigen::Matrix<S,6,6> innovation_cov=H*cov_*H.transpose()+V;
-        Eigen::LDLT<Eigen::Matrix<S,6,6>> ldlt(innovation_cov);
-        if (ldlt.info()!=Eigen::Success || !ldlt.isPositive()) return false;
-        const Eigen::Matrix<S,18,6> K=ldlt.solve((cov_*H.transpose()).transpose()).transpose();
-        Eigen::Matrix<S,6,1> innovation;
-        innovation.template head<3>()=pose.translation().template cast<S>()-p_;
-        innovation.template tail<3>()=(R_.inverse()*SO3(pose.unit_quaternion().template cast<S>())).log();
-        ESKF candidate=*this;
-        candidate.dx_=K*innovation;
-        const Mat18T A=Mat18T::Identity()-K*H;
-        candidate.cov_=A*cov_*A.transpose()+K*V*K.transpose();
-        candidate.UpdateAndReset();
-        candidate.cov_=((candidate.cov_+candidate.cov_.transpose())*S(0.5)).eval();
-        if (!ValidSnapshot(candidate.ExportSnapshot())) return false;
-        *this=candidate;
+        assert(odom.timestamp_ >= current_time_);
+        // odom 修正以及雅可比
+        // 使用三维的轮速观测，H为3x18，大部分为零
+        Eigen::Matrix<S, 3, 18> H = Eigen::Matrix<S, 3, 18>::Zero();
+        H.template block<3, 3>(0, 3) = Mat3T::Identity();
+
+        // 卡尔曼增益
+        Eigen::Matrix<S, 18, 3> K = cov_ * H.transpose() * (H * cov_ * H.transpose() + odom_noise_).inverse();
+
+        // velocity obs
+        double velo_l = options_.wheel_radius_ * odom.left_pulse_ / options_.circle_pulse_ * 2 * M_PI / options_.odom_span_;
+        double velo_r =
+            options_.wheel_radius_ * odom.right_pulse_ / options_.circle_pulse_ * 2 * M_PI / options_.odom_span_;
+        double average_vel = 0.5 * (velo_l + velo_r);
+
+        VecT vel_odom(average_vel, 0.0, 0.0);
+        VecT vel_world = R_ * vel_odom;
+
+        dx_ = K * (vel_world - v_);
+
+        // update cov
+        cov_ = (Mat18T::Identity() - K * H) * cov_;
+
+        UpdateAndReset();
+        return true;
+    }
+
+    template <typename S>
+    bool ESKF<S>::ObserveSE3(const SE3 &pose, double trans_noise, double ang_noise)
+    {
+        /// 既有旋转，也有平移
+        /// 观测状态变量中的p, V，H为6x18，其余为零
+        Eigen::Matrix<S, 6, 18> H = Eigen::Matrix<S, 6, 18>::Zero();
+        H.template block<3, 3>(0, 0) = Mat3T::Identity(); // P部分
+        H.template block<3, 3>(3, 6) = Mat3T::Identity(); // R部分（3.66)
+
+        // 卡尔曼增益和更新过程
+        Vec6d noise_vec;
+        noise_vec << trans_noise, trans_noise, trans_noise, ang_noise, ang_noise, ang_noise;
+
+        Mat6d V = noise_vec.asDiagonal();
+        Eigen::Matrix<S, 18, 6> K = cov_ * H.transpose() * (H * cov_ * H.transpose() + V).inverse();
+
+        // 更新x和cov
+        Vec6d innov = Vec6d::Zero();
+        innov.template head<3>() = (pose.translation() - p_);         // 平移部分
+        innov.template tail<3>() = (R_.inverse() * pose.so3()).log(); // 旋转部分(3.67)
+
+        dx_ = K * innov;
+        cov_ = (Mat18T::Identity() - K * H) * cov_;
+
+        UpdateAndReset();
+        return true;
+    }
+
+    template <typename S>
+    bool ESKF<S>::ObserveSE3(const SE3 &pose, const Vec6d noise)
+    {
+        /// 既有旋转，也有平移
+        /// 观测状态变量中的p, V，H为6x18，其余为零
+        Eigen::Matrix<S, 6, 18> H = Eigen::Matrix<S, 6, 18>::Zero();
+        H.template block<3, 3>(0, 0) = Mat3T::Identity(); // P部分
+        H.template block<3, 3>(3, 6) = Mat3T::Identity(); // R部分（3.66)
+
+        // 卡尔曼增益和更新过程
+        // Vec6d noise_vec;
+        // noise_vec << trans_noise, trans_noise, trans_noise, ang_noise, ang_noise, ang_noise;
+
+        // Mat6d V = noise_vec.asDiagonal();
+        Mat6d V = noise.asDiagonal();
+        Eigen::Matrix<S, 18, 6> K = cov_ * H.transpose() * (H * cov_ * H.transpose() + V).inverse();
+
+        // 更新x和cov
+        Vec6d innov = Vec6d::Zero();
+        innov.template head<3>() = (pose.translation() - p_);         // 平移部分
+        innov.template tail<3>() = (R_.inverse() * pose.so3()).log(); // 旋转部分(3.67)
+
+        dx_ = K * innov;
+        cov_ = (Mat18T::Identity() - K * H) * cov_;
+
+        UpdateAndReset();
         return true;
     }
 
 } // namespace zjloc
-#endif
+
+#endif // SLAM_IN_AUTO_DRIVING_ESKF_HPP

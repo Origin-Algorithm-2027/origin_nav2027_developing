@@ -10,7 +10,6 @@
 
 // eigen
 #include <Eigen/Core>
-#include <limits>
 
 // robin_map
 #include <tsl/robin_map.h>
@@ -19,17 +18,15 @@ struct point3D
 {
      EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-     Eigen::Vector3d raw_point = Eigen::Vector3d::Zero(); // metres, main LiDAR frame at sampling time (aux extrinsic applied once).
-     Eigen::Vector3d end_point = Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
-     // end_point: metres, IMU frame at frame end; computed once from frozen predicted trajectory.
-     Eigen::Vector3d point = Eigen::Vector3d::Zero(); // metres, world; scratch before commit, posterior registration after commit.
+     Eigen::Vector3d raw_point; //  raw point
+     Eigen::Vector3d point;     //  global frame
 
-     double intensity = 0.0;
-     double alpha_time = 0.0; // dimensionless sampling metadata only, NEVER used by registration.
-     double relative_time = 0.0; // seconds from packet/frame start
-     double timespan = 0.0; // seconds
-     double timestamp = 0.0; // sensor clock seconds; preserved through deskew
-     int ring = 0;                   //   ring
+     double intensity;           //   intensity
+     double alpha_time = 0.0;    //  reference to last point of current frame [0,1]
+     double relative_time = 0.0; //  feference to current frame
+     double timespan;            //   total time of current frame
+     double timestamp = 0.0;     //   global timestamp
+     int ring;                   //   ring
      int lid = 0;                //  for different lidar
 
      point3D() = default;

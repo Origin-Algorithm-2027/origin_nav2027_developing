@@ -1,111 +1,99 @@
-from launch import LaunchDescription
-from launch_ros.actions import Node
-from ament_index_python.packages import get_package_share_directory
-from launch.launch_description_sources import PythonLaunchDescriptionSource
+"""Build maps from Adaptive-LIO clouds without a ground-segmentation node."""
+
 import os
-from launch_ros.actions import ComposableNodeContainer,LoadComposableNodes
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
-from launch.actions import (DeclareLaunchArgument, GroupAction,
-                            IncludeLaunchDescription, SetEnvironmentVariable)
-from launch_ros.descriptions import ComposableNode
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
 def generate_launch_description():
+    bringup_dir = get_package_share_directory('bringup')
+    adaptive_lio_dir = get_package_share_directory('adaptive_lio')
+    params_file = os.path.join(bringup_dir, 'params', 'mapper_params_online_async.yaml')
 
-    rviz_config_file = get_package_share_directory('bringup')+'/rviz/mapping.rviz'
-    map_dir = get_package_share_directory('bringup')+'/map/'
-    params_file = get_package_share_directory('nav')+'/params/mapper_params_online_async.yaml'
-
-    container = ComposableNodeContainer(
-        name='container',
-        namespace='',
-        package='rclcpp_components',
-        executable='component_container',
-        output='screen',
-        #parameters=[params_file, {'autostart': True}],
-    )
-    slam_toolbox = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(get_package_share_directory('nav')+'/launch/online_async_launch.py'),
-        launch_arguments={'map':map_dir+'rmuc'}.items()
-    )
-
-    tf_bringup = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('bringup')+"/launch/tf.launch.py"
-        )
-    )
+    scan_min_height = LaunchConfiguration('scan_min_height')
+    scan_max_height = LaunchConfiguration('scan_max_height')
+    rviz = LaunchConfiguration('rviz')
+    adaptive_lio_cfg_dir = LaunchConfiguration('adaptive_lio_cfg_dir')
 
     livox = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('livox_ros_driver2')+"/launch/msg_MID360_launch.py"
-        )
+        PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('livox_ros_driver2'),
+            'launch', 'msg_MID360_launch.py')),
     )
-
-    pointlio = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('point_lio_with_grid_map')+"/launch/point_lio.launch.py"
-        ),
+    adaptive_lio = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(
+            adaptive_lio_dir, 'launch', 'run.launch.py')),
         launch_arguments={
-                        'preprocess.blind':'2.0',
-                          'point_filter_num': '4',  
-                        #   'space_down_sample': 'True',
-                          'filter_size_surf': '0.3',  
-                          'filter_size_map': '0.3',
-                          'pcd_save.pcd_save_en': 'True', 
-                          }.items()
+            'adaptive_lio_cfg_dir': adaptive_lio_cfg_dir,
+            'rviz': 'false',
+        }.items(),
     )
-    
-    p_to_l = LoadComposableNodes(
-        target_container='container',
-        composable_node_descriptions=[
-            ComposableNode(
-                package='pointcloud_to_laserscan',
-                plugin="pointcloud_to_laserscan::PointCloudToLaserScanNode",
-                name='pointcloud_to_laserscan_node',
-                parameters=[{
-                    'target_frame': 'base_litruenk',
-                    'transform_tolerance': 0.1,
-                    'min_height': 0.2,
-                    'max_height': 1.0,
-                    'angle_min': -3.14159,  # -M_PI/2
-                    'angle_max': 3.14159,  # M_PI/2
-                    'angle_increment': 0.0043,  # M_PI/360.0
-                    'scan_time': 0.3333,
-                    'range_min': 0.4,
-                    'range_max': 15.0,
-                    'use_inf': True,
-                    'inf_epsilon': 1.0
-                }],
-                remappings=[('cloud_in',  ['/segmentation/obstacle']),
-                        ('scan',  ['/scan'])],
-            )
-        ]
-    )
-    segment = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('linefit_ground_segmentation_ros')+"/launch/segmentation.launch.py"
-        )
+    tf_bringup = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(bringup_dir, 'launch', 'tf.launch.py')),
     )
 
-    # lidar_transform = IncludeLaunchDescription(
-    #     PythonLaunchDescriptionSource(
-    #         get_package_share_directory('lidar_transform')+"/launch/lidar_transform.launch.py"
-    #     )
-    # )
-
-    start_rviz_cmd = Node(
+    # Project a configurable height band in base_link into a 2D scan.
+    # This is a geometric height cutoff, not terrain classification.
+    pointcloud_to_scan = Node(
+        package='pointcloud_to_laserscan',
+        executable='pointcloud_to_laserscan_node',
+        name='pointcloud_to_laserscan_node',
+        output='screen',
+        parameters=[{
+            'target_frame': 'base_link',
+            'transform_tolerance': 0.1,
+            'min_height': ParameterValue(scan_min_height, value_type=float),
+            'max_height': ParameterValue(scan_max_height, value_type=float),
+            'angle_min': -3.14159,
+            'angle_max': 3.14159,
+            'angle_increment': 0.0043,
+            'scan_time': 0.3333,
+            'range_min': 0.4,
+            'range_max': 15.0,
+            'use_inf': True,
+            'inf_epsilon': 1.0,
+        }],
+        remappings=[('cloud_in', '/livox/scan'), ('scan', '/scan')],
+    )
+    slam_toolbox = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('slam_toolbox'), 'launch', 'online_async_launch.py')),
+        launch_arguments={
+            'slam_params_file': params_file,
+            'use_sim_time': 'false',
+        }.items(),
+    )
+    start_rviz = Node(
         package='rviz2',
         executable='rviz2',
-        arguments=['-d', rviz_config_file],
-        output='screen')
+        arguments=['-d', os.path.join(bringup_dir, 'rviz', 'mapping.rviz')],
+        output='screen',
+        condition=IfCondition(rviz),
+    )
 
     return LaunchDescription([
-        container,
-        # lidar_transform,
+        DeclareLaunchArgument(
+            'adaptive_lio_cfg_dir',
+            default_value=os.path.join(adaptive_lio_dir, 'config', 'mapping_m.yaml'),
+            description='Adaptive-LIO configuration file'),
+        DeclareLaunchArgument(
+            'scan_min_height', default_value='0.2',
+            description='Minimum point height in base_link for /scan (meters)'),
+        DeclareLaunchArgument(
+            'scan_max_height', default_value='1.0',
+            description='Maximum point height in base_link for /scan (meters)'),
+        DeclareLaunchArgument('rviz', default_value='true', description='Launch mapping RViz'),
         tf_bringup,
         livox,
-        pointlio,
-        p_to_l,
-        segment,
+        adaptive_lio,
+        pointcloud_to_scan,
         slam_toolbox,
-        start_rviz_cmd,
+        start_rviz,
     ])
-

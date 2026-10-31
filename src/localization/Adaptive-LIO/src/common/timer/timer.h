@@ -8,7 +8,6 @@
 #include <map>
 #include <string>
 #include <vector>
-#include <mutex>
 #include <cstdlib>
 #include "tools/tool_color_printf.hpp"
 
@@ -29,7 +28,7 @@ namespace zjloc::common
                 time_usage_in_ms_.emplace_back(time_usage);
             }
             std::string func_name_;
-            std::vector<double> time_usage_in_ms_; // All samples from this run (legacy statistics).
+            std::vector<double> time_usage_in_ms_;
         };
 
         /**
@@ -46,17 +45,9 @@ namespace zjloc::common
             auto t2 = std::chrono::steady_clock::now();
             auto time_used = std::chrono::duration_cast<std::chrono::duration<double>>(t2 - t1).count() * 1000;
 
-            Record(func_name,time_used);
-        }
-
-        // Accept aggregated stage durations (e.g. all KNN calls in one ICP iteration).
-        static void Record(const std::string& func_name,double time_used)
-        {
-            std::lock_guard<std::mutex> lock(records_mutex_);
             if (records_.find(func_name) != records_.end())
             {
-                auto& samples=records_[func_name].time_usage_in_ms_;
-                samples.emplace_back(time_used);
+                records_[func_name].time_usage_in_ms_.emplace_back(time_used);
             }
             else
             {
@@ -74,11 +65,10 @@ namespace zjloc::common
         static double GetMeanTime(const std::string &func_name);
 
         /// 清理记录
-        static void Clear() { std::lock_guard<std::mutex> lock(records_mutex_); records_.clear(); }
+        static void Clear() { records_.clear(); }
 
     private:
         static std::map<std::string, TimerRecord> records_;
-        inline static std::mutex records_mutex_;
     };
 
     class TicToc
