@@ -79,7 +79,7 @@ namespace zjloc
                 point3D point_temp;
                 point_temp.raw_point = Eigen::Vector3d(msg->points[i].x, msg->points[i].y, msg->points[i].z);
                 point_temp.point = point_temp.raw_point;
-                point_temp.relative_time = msg->points[i].offset_time / tm_scale; // curvature unit: ms
+                point_temp.relative_time = msg->points[i].offset_time / tm_scale; // seconds after conversion by tm_scale
                 point_temp.intensity = msg->points[i].reflectivity;
 
                 point_temp.timestamp = headertime + point_temp.relative_time;
@@ -128,7 +128,7 @@ namespace zjloc
             point3D point_temp;
             point_temp.raw_point = Eigen::Vector3d(pl_orig.points[i].x, pl_orig.points[i].y, pl_orig.points[i].z);
             point_temp.point = point_temp.raw_point;
-            point_temp.relative_time = pl_orig.points[i].t / tm_scale; // curvature unit: ms
+            point_temp.relative_time = pl_orig.points[i].t / tm_scale; // seconds after conversion by tm_scale
             point_temp.intensity = pl_orig.points[i].intensity;
 
             point_temp.timestamp = headertime + point_temp.relative_time;

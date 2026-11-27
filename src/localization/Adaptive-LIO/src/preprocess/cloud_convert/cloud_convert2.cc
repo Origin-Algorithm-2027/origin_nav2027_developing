@@ -107,7 +107,7 @@ namespace zjloc
                 point3D point_temp;
                 point_temp.raw_point = Eigen::Vector3d(msg->points[i].x, msg->points[i].y, msg->points[i].z);
                 point_temp.point = point_temp.raw_point;
-                point_temp.relative_time = msg->points[i].offset_time / tm_scale; // curvature unit: ms
+                point_temp.relative_time = msg->points[i].offset_time / tm_scale; // seconds after conversion by tm_scale
                 point_temp.intensity = msg->points[i].reflectivity;
                 // 绝对时间戳
                 point_temp.timestamp = headertime + point_temp.relative_time;
@@ -216,7 +216,7 @@ namespace zjloc
             point3D point_temp;
             point_temp.raw_point = Eigen::Vector3d(pl_orig.points[i].x, pl_orig.points[i].y, pl_orig.points[i].z);
             point_temp.point = point_temp.raw_point;
-            point_temp.relative_time = pl_orig.points[i].t / tm_scale; // curvature unit: ms
+            point_temp.relative_time = pl_orig.points[i].t / tm_scale; // seconds after conversion by tm_scale
             point_temp.intensity = pl_orig.points[i].intensity;
 
             point_temp.timestamp = headertime + point_temp.relative_time;
@@ -448,14 +448,6 @@ namespace zjloc
         }
     }
 
-    void CloudConvert2::AddData(Eigen::Vector3d in)
-    {
-        // TODO: 考虑处理效率差异，增加时间戳
-        vecDeque.push_back(in);
-        if (vecDeque.size() > degenerate_window_num)
-            vecDeque.pop_front();
-    }
-
     void CloudConvert2::reset()
     {
         if (sweep_cut_num <= 0)
@@ -490,9 +482,9 @@ namespace zjloc
         point_filter_num_ = yaml["preprocess"]["point_filter_num"].as<int>();
         sweep_cut_num = yaml["preprocess"]["sweep_cut_num"].as<int>();
         blind = yaml["preprocess"]["blind"].as<double>();
-        degenerate_window_num = yaml["preprocess"]["degenerate_window_num"].as<double>();
-        LOG(INFO) << "Sweep cut num: " << sweep_cut_num << ", degenerate_window_num: "
-                  << degenerate_window_num << std::endl;
+        if(yaml["preprocess"]["degenerate_window_num"])
+            throw std::runtime_error("Retired preprocess.degenerate_window_num; geometry diagnostic is frame-local");
+
 
         if (lidar_type == 1)
         {

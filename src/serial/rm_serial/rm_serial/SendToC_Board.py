@@ -1,5 +1,4 @@
 import struct
-import serial
 import time
 import random
 import rclpy
@@ -9,16 +8,12 @@ from rm_interfaces.msg import Gimbal
 from std_msgs.msg import Bool,Float32,Int8
 from rm_interfaces.msg import GimbalRegionCmd
 from geometry_msgs.msg import Twist
-import glob
-
+import socket
 
 
 # 定义帧头和命令字
 HEADER = 0xAA
 CMD_ID_AUTOAIM_DATA_RX= 0x81
-
-
-ser=0
 
              
 # CRC-8 校验表
@@ -40,32 +35,16 @@ CRC08_Table = [
     0xe9, 0xb7, 0x55, 0x0b, 0x88, 0xd6, 0x34, 0x6a, 0x2b, 0x75, 0x97, 0xc9, 0x4a, 0x14, 0xf6, 0xa8,
     0x74, 0x2a, 0xc8, 0x96, 0x15, 0x4b, 0xa9, 0xf7, 0xb6, 0xe8, 0x0a, 0x54, 0xd7, 0x89, 0x6b, 0x35,
 ]
+
+
+SERIAL_TX_SOCKET_PATH = '/tmp/rm_serial_tx.sock'
+
 # 计算CRC校验位
 def crc8(data):
     crc = 0xff
     for byte in data:
         crc = CRC08_Table[crc ^ byte]
     return crc
-
-# 连接串口
-def find_usb_devices():
-    global ser
-    usb_devices = glob.glob('/dev/ttyACM*')
-    for device in usb_devices:
-        ser = serial.Serial(device, 921600)
-        if ser.is_open:
-            #print("Trying to connect to:", device)
-            time.sleep(0.1)
-            while ser.in_waiting>0:
-                data = ser.read()
-                if data:
-                    print('device found:%s',ser)
-                    return 1
-            ser.close()
-            continue
-    print("No device found")
-    return 0
-
 
 
 # 打包结构体为字节流
@@ -92,11 +71,14 @@ def build_all_message(data):
 class SNode(Node):
     def __init__(self):
         super().__init__("send_c_node")
+        
+        self._tx_socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self._tx_socket.setblocking(False)
+
+
         # self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
         self.subscription = self.create_subscription(GimbalCmd, '/serial/process_gimbal_aft_inv', self.gimbal_callback, qos_profile=rclpy.qos.qos_profile_sensor_data)  # CHANGE
         
-        self.publisher_timer = self.create_timer(0.0067,self.send_all)
-
         #导航
         self.sub_nav = self.create_subscription(Twist, '/cmd_vel_chassis', self.nav_callback,rclpy.qos.qos_profile_sensor_data)
         self.sub_dip_angle = self.create_subscription(Bool,"/serial/uphill",self.uphill_callback,10)
@@ -111,6 +93,7 @@ class SNode(Node):
 
         self.publish_gimbal = self.create_subscription(Gimbal,"/serial/gimbal_status",self.yaw_C_board_callback,10)
 
+        self.publisher_timer = self.create_timer(0.0067,self.send_all)
         #----------------------辅助变量-------------------------------#
         self.yaw_C_board = 0.0              # 从C板传来的距离零点的距离 
         self.in_region = False              # 判断是否为刚进入特殊路段
@@ -258,13 +241,26 @@ class SNode(Node):
             (self.super_cap_mode, 'B'),
             (self.reach_hero, 'B'),
         ]
+
         message = build_all_message(field_values)
-        # print(field_values)
-        ser.write(message)
+
+        try:
+            self._tx_socket.sendto(message, SERIAL_TX_SOCKET_PATH)
+        except OSError as exc:
+            self.get_logger().warning(f'串口 TX Socket 发送失败: {exc}', throttle_duration_sec=2.0)
+
+
 def main(args=None):
     rclpy.init(args=args)
-    find_usb_devices()
     send_c_node = SNode()
-    rclpy.spin(send_c_node)
-    send_c_node.destroy_node()
-    rclpy.shutdown()
+
+    try:
+        rclpy.spin(send_c_node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        send_c_node._tx_socket.close()
+        send_c_node.destroy_node()
+
+        if rclpy.ok():
+            rclpy.shutdown()

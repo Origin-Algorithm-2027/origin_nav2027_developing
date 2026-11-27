@@ -5,21 +5,19 @@ preprocess:
   lidar_type: 1 # 1-AVIA 2-velodyne 3-ouster  4-robosense 5-pandar
   blind: 0.1
   sweep_cut_num: 1 # 不要动
-  degenerate_window_num: 10
 
 common:
   # imu_topic: /livox/imu #/imu_raw   /gps/gtimu
   # lid_topic: /livox/lidar #/points_raw  /rslidar_points /velodyne_points
   imu_topic: /livox/imu_192_168_1_173 #/imu_raw   /gps/gtimu
   lid_topic: /livox/lidar_192_168_1_173 #/points_raw  /rslidar_points /velodyne_points
-  aux_lidar_topic: /livox/lidar_192_168_1_160
-  gnorm: 1 # 9.805    # 部分数据，加速度模长为1->9.805gnorm
+  aux_lidar_topic: /livox/lidar_192_168_1_160 # 副雷达暂不接入；当前仅使用 163 点云和 IMU
+  gnorm: 9.805 # Livox IMU reports acceleration in g; convert to m/s^2 before ESKF integration
   # Fusion frame alignment
   # Assume IMU frame == aft_mapped frame.
   # Relative transform aft_mapped -> base_link: [x, y, z, roll, pitch, yaw] (m, rad)
-  fusion_aft_to_base_xyzrpy: [-0.04, 0.165, -0.33, 0, 0, 0]
+  fusion_aft_to_base_xyzrpy: [0.00292, -0.18463, -0.22094, 0, 0, 0]
   fusion_base_link_frame: base_link
-  fusion_restamp_tf_to_now: true   # 发布 TF 时使用当前 ROS 时间，避免处理积压导致 TF 越跑越旧
   fusion_max_path_poses: 300       # 限制 odometry_path 长度，避免路径消息无限增大拖慢发布链路
 
 mapping:
@@ -27,35 +25,38 @@ mapping:
   extrinsic_T: [0, 0, 0]
   extrinsic_R: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
-map_options:
-  map_type: MULTI_RESOLUTION_VOXEL_HASHMAP
-  resolutions:
-    - resolution: 0.2
-      max_num_points: 20
-      min_distance_between_points: 0.05
-    - resolution: 0.5
-      max_num_points: 20
-      min_distance_between_points: 0.15
-    - resolution: 1.2
-      max_num_points: 40
-      min_distance_between_points: 0.2
-  neig_options:
-    distance_max: 80
-    radius_min: 0.2
-    radius_max: 1.2
-    exponent: 1.0
-
-delay_time: 0.05
+delay_time: 0.05 # 暂保留实车基线等待；验证新传播后可改 0.0，按 IMU 覆盖触发
 
 aux_lidar:
+  # Bundle fusion: crop aux points by main-LiDAR frame time, transform to
+  # main-LiDAR output frame, then merge before buildFrame()/addSurfCostFactor().
+  # Your current Livox driver already applies IMU/extrinsic compensation to both
+  # topics, so identity is the correct default. Put calibration residuals here.
+  enable_bundle_fusion: false
   min_points_per_measurement: 1000
+  time_offset: 0.0       # corrected_aux_time = raw_aux_time + time_offset, seconds
+  sync_margin: 0.01      # only for finding overlapping aux packets; residual points use true main window
+  extrinsic_xyz: [0.0069221555, 0.0377462450, 0.0100252707]
+  extrinsic_rpy_deg: [-0.1115011650, -0.0249020116, 0.6677653321]
 
 odometry:
+  lidar_covariance_mode: fixed # adaptive is uncalibrated; requires independent replay acceptance
+  diagnostic_stride: 10 # accepted frames; seed/rejection always reported
+  match_max_translation: 2.0 # m, same-time innovation hard bound (engineering, not calibrated)
+  match_max_rotation: 1.0 # rad, same-time innovation hard bound; < pi
+  geometry:
+    reference_length_m: 1.0
+    variance_floor: 0.01 # normalized z variance; p=l_ref*z_p, angle=z_angle
+    variance_ceiling: 100.0 # null directions get ceiling, never zero
+    residual_variance_m2: 1.0 # experimental scale, not estimated from training residual alone
+    correlation_inflation: 1.0 # experimental; account for shared neighbors/map/time during calibration
+  point_time_model: IMU_DESKEW_END # frozen IMU deskew + end-pose 6-DoF registration
+  match_max_innovation_score: 100.0 # 同时刻先验创新工程门限，非标定卡方阈值
+
   surf_res: 0.5
   log_print: false
   max_num_iteration: 4
-  # ct_icp
-  icpmodel: CT_POINT_TO_PLANE # Options: [CT_POINT_TO_PLANE, POINT_TO_PLANE]
+  # End-pose Ceres registration
   size_voxel_map: 0.5 # The voxel size of in the voxel map
   min_distance_points: 0.15
   max_num_points_in_voxel: 20 # The maximum number of points per voxel of the map
@@ -75,11 +76,6 @@ odometry:
   sampling_rate: 0.8
   max_num_residuals: 500
   min_num_residuals: 50
-  motion_compensation: CONSTANT_VELOCITY #NONE, CONSTANT_VELOCITY, ITERATIVE, CONTINUOUSnonground
-  beta_location_consistency: 0.001
-  beta_orientation_consistency: 0.1
-  beta_constant_velocity: 0.001
-  beta_small_velocity: 0.01
 
   thres_translation_norm: 0.01 # m
   thres_orientation_norm: 0.1 # deg
@@ -91,26 +87,23 @@ odometry:
   map_update_rotation_trigger: 0.03 # rad，转动不足时跳过部分地图维护
   map_update_max_skip_frames: 3 # 最多连续跳过多少帧地图维护
 
-  satu_acc: 19.5 # the saturation value of IMU's acceleration. not related to the units
-  satu_gyro: 16 # the saturation value of IMU's angular velocity. not related to the units
-
 cloud_pub:
-  max_z_filter: 3.5 # the roof must be filtered
+  max_z_filter: 2.0 # the roof must be filtered
   min_z_filter: -1.0 
-  space_down_sample: 0.05 # should not larger than 0.05
+  space_down_sample: 0.01 # should not larger than 0.05
   enable_body_filter: true
-  body_filter_x_min: -0.6 # 车体系盒滤波范围，可按车体前后尺寸调整
-  body_filter_x_max: 0.6
-  body_filter_y_min: -0.6
-  body_filter_y_max: 0.6
-  body_filter_z_min: -0.3
-  body_filter_z_max: 0.3
+  body_filter_x_min: -0.3 # 车体系盒滤波范围，可按车体前后尺寸调整
+  body_filter_x_max: 0.3
+  body_filter_y_min: -0.3
+  body_filter_y_max: 0.3
+  body_filter_z_min: -0.2
+  body_filter_z_max: 0.2
 
 mapping_module:
-  enable_mapping: true # false 时直接关闭 Scan Context 回调与后台 worker
+  enable_mapping: false # false 时直接关闭 Scan Context 回调与后台 worker
   keyframe_dist_thresh: 1.0
   keyframe_angle_thresh: 0.8
-  map_save_path: "./map_scantext07093.pcd"
+  map_save_path: "./2026_11_26.pcd"
   auto_save_interval: 20.0 # meters
   
   scantext:
@@ -123,3 +116,12 @@ mapping_module:
     cart_y_unit: 2.0
     cart_x_max: 100.0
     cart_y_max: 40.0
+
+# SI limits must come from actual sensor configuration. 0 disables that axis detector.
+imu_quality:
+  gyro_limit_rad_s: [0.0, 0.0, 0.0]
+  accel_limit_m_s2: [0.0, 0.0, 0.0] # AFTER common.gnorm conversion
+  saturation_ratio: 0.95
+  hold_seconds: 0.0 # default fail closed; >0 enables experimental bounded per-axis hold (max 0.05 s)
+  noise_multiplier: 100.0 # held-axis process variance multiplier; never modifies baseline Q
+  recovery_samples: 3

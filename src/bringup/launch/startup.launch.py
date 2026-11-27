@@ -243,14 +243,6 @@ def generate_launch_description():
         )
     )
 
-    plan_checker = Node(
-        package="local_plan_region_checker",
-        executable="local_plan_region_checker_node",
-        namespace='',
-        output="screen",
-    )
-
-
     rm_serial = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('rm_serial')+"/launch/rm_serial.launch.py"
@@ -305,7 +297,6 @@ def generate_launch_description():
        
     )
 
-
     
     return LaunchDescription(
         [
@@ -327,7 +318,6 @@ def generate_launch_description():
             fake_baselink,
             # cmd_vel_speed_test,
             # region,
-            # plan_checker,
             # TimerAction(period=4.0, actions=[nav2]),
             # TimerAction(period=4.0, actions=[dec]),
             # TimerAction(period=8.0, actions=[dec_simple]),

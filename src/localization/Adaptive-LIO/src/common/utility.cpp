@@ -129,42 +129,8 @@ void gridSampling(const std::vector<point3D> &frame, std::vector<point3D> &keypo
      keypoints = std::move(frame_sub);
 }
 
-void distortFrame(std::vector<point3D> &points, Eigen::Quaterniond &q_begin, Eigen::Quaterniond &q_end, Eigen::Vector3d &t_begin, Eigen::Vector3d &t_end,
-                  Eigen::Matrix3d &R_imu_lidar, Eigen::Vector3d &t_imu_lidar)
+void transformPoint(point3D& point, const Eigen::Quaterniond& rotation,
+                    const Eigen::Vector3d& translation)
 {
-     Eigen::Quaterniond q_end_inv = q_end.inverse();         // Rotation of the inverse pose
-     Eigen::Vector3d t_end_inv = -1.0 * (q_end_inv * t_end); // Translation of the inverse pose
-     for (auto &point_temp : points)
-     {
-          double alpha_time = point_temp.alpha_time;
-          Eigen::Quaterniond q_alpha = q_begin.slerp(alpha_time, q_end);
-          q_alpha.normalize();
-          Eigen::Vector3d t_alpha = (1.0 - alpha_time) * t_begin + alpha_time * t_end;
-
-          point_temp.raw_point = R_imu_lidar.transpose() *
-                                     (q_end_inv * (q_alpha * (R_imu_lidar * point_temp.raw_point + t_imu_lidar) + t_alpha) + t_end_inv) -
-                                 R_imu_lidar.transpose() * t_imu_lidar;
-     }
-}
-
-void transformPoint(MotionCompensation compensation, point3D &point_temp, Eigen::Quaterniond &q_begin, Eigen::Quaterniond &q_end,
-                    Eigen::Vector3d &t_begin, Eigen::Vector3d &t_end, Eigen::Matrix3d &R_imu_lidar, Eigen::Vector3d &t_imu_lidar)
-{
-     Eigen::Vector3d t;
-     Eigen::Matrix3d R;
-     double alpha_time = point_temp.alpha_time;
-     switch (compensation)
-     {
-     case MotionCompensation::NONE:
-     case MotionCompensation::CONSTANT_VELOCITY:
-          R = q_end.toRotationMatrix();
-          t = t_end;
-          break;
-     case MotionCompensation::CONTINUOUS:
-     case MotionCompensation::ITERATIVE:
-          R = q_begin.slerp(alpha_time, q_end).normalized().toRotationMatrix();
-          t = (1.0 - alpha_time) * t_begin + alpha_time * t_end;
-          break;
-     }
-     point_temp.point = R * (R_imu_lidar * point_temp.raw_point + t_imu_lidar) + t;
+     point.point = rotation * point.end_point + translation;
 }
