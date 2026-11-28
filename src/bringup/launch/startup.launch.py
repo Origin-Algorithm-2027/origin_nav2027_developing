@@ -203,7 +203,7 @@ def generate_launch_description():
         PythonLaunchDescriptionSource(os.path.join(
             get_package_share_directory('map_server'), 'launch', 'map_server.launch.py')),
         launch_arguments={
-            'map': os.path.join(bringup_dir, 'map', '601_left.yaml'),
+            'map': os.path.join(bringup_dir, 'map', 'whr.yaml'),
             'use_sim_time': 'false',
             'params_file': nav_params_file,
         }.items(),
