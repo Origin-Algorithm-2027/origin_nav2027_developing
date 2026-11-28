@@ -14,18 +14,16 @@
 #include <QWidget>
 
 #include <geometry_msgs/msg/twist.hpp>
-#include <lifecycle_msgs/srv/get_state.hpp>
+#include <map_server/msg/map_status.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <referee_msg/msg/referee.hpp>
 #include <rviz_common/panel.hpp>
 #include <std_msgs/msg/float64.hpp>
 
 #include <chrono>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace tf_shift_panel
@@ -101,24 +99,14 @@ private:
         Error
     };
 
-    struct NavNodeStatus
-    {
-        bool node_present{false};
-        bool request_pending{false};
-        bool has_response{false};
-        LampState lamp{LampState::Unknown};
-        std::string detail{"未检测"};
-        std::chrono::steady_clock::time_point request_time{};
-    };
-
     DirectionalControlWidget *controlWidget_{nullptr};
     QDoubleSpinBox *xSpinBox_{nullptr};
     QDoubleSpinBox *ySpinBox_{nullptr};
     QDoubleSpinBox *rotationSpinBox_{nullptr};
     QPushButton *forceYamlButton_{nullptr};
 
-    QLabel *nav2Lamp_{nullptr};
-    QLabel *nav2Detail_{nullptr};
+    QLabel *mapServerLamp_{nullptr};
+    QLabel *mapServerDetail_{nullptr};
     QLabel *serialLamp_{nullptr};
     QLabel *serialDetail_{nullptr};
     QLabel *cmdVelLamp_{nullptr};
@@ -126,30 +114,18 @@ private:
     QTimer *preflightTimer_{nullptr};
 
     rclcpp::Node::SharedPtr node_;
+    rclcpp::Subscription<map_server::msg::MapStatus>::SharedPtr mapStatusSub_;
     rclcpp::Subscription<referee_msg::msg::Referee>::SharedPtr refereeSub_;
     rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr serialConnectionTimeSub_;
     rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmdVelChassisSub_;
-    std::unordered_map<
-        std::string,
-        rclcpp::Client<lifecycle_msgs::srv::GetState>::SharedPtr>
-        lifecycleClients_;
-
-    const std::vector<std::string> nav2LifecycleNodes_{
-        "/map_server",
-        "/controller_server",
-        "/smoother_server",
-        "/planner_server",
-        // "/route_server",
-        "/behavior_server",
-        "/bt_navigator",
-        "/waypoint_follower",
-        "/velocity_smoother"};
     const std::vector<std::string> serialNodes_{
         "/receive_from_c",
         "/send_to_c"};
 
     mutable std::mutex statusMutex_;
-    std::map<std::string, NavNodeStatus> nav2Statuses_;
+    bool mapStatusReceived_{false};
+    map_server::msg::MapStatus lastMapStatus_{};
+    std::chrono::steady_clock::time_point lastMapStatusTime_{};
     bool refereeReceived_{false};
     double serialConnectionTimeSeconds_{-1.0};
     bool serialConnectionTimeLogged_{false};
@@ -159,7 +135,7 @@ private:
     geometry_msgs::msg::Twist lastCmdVel_{};
 
     const std::chrono::milliseconds checkPeriod_{500};
-    const std::chrono::milliseconds lifecycleRequestTimeout_{1500};
+    const std::chrono::milliseconds mapStatusTimeout_{1500};
     const std::chrono::milliseconds refereeTimeout_{1200};
     const std::chrono::milliseconds cmdVelTimeout_{700};
 
@@ -168,8 +144,6 @@ private:
 
     void buildPreflightUi(QVBoxLayout *layout);
     void initializeRosChecks();
-    void pollPreflightChecks();
-    void pollNav2LifecycleStates();
     void refreshPreflightUi();
 
     std::vector<std::string> getNodeNames() const;

@@ -7,7 +7,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 
-#include <lifecycle_msgs/msg/state.hpp>
+#include <map_server/msg/dynamic_health.hpp>
 #include <rviz_common/display_context.hpp>
 
 #include <algorithm>
@@ -427,7 +427,6 @@ namespace tf_shift_panel
         preflightTimer_ = new QTimer(this);
         preflightTimer_->setInterval(static_cast<int>(checkPeriod_.count()));
         connect(preflightTimer_, &QTimer::timeout, this, [this]() {
-            pollPreflightChecks();
             refreshPreflightUi();
         });
         preflightTimer_->start();
@@ -442,7 +441,7 @@ namespace tf_shift_panel
         refereeSub_.reset();
         serialConnectionTimeSub_.reset();
         cmdVelChassisSub_.reset();
-        lifecycleClients_.clear();
+        mapStatusSub_.reset();
         node_.reset();
     }
 
@@ -451,10 +450,10 @@ namespace tf_shift_panel
         auto node_abstraction = getDisplayContext()->getRosNodeAbstraction().lock();
         if (!node_abstraction)
         {
-            nav2Detail_->setText("无法取得 RViz ROS 节点");
+            mapServerDetail_->setText("无法取得 RViz ROS 节点");
             serialDetail_->setText("无法取得 RViz ROS 节点");
             cmdVelDetail_->setText("无法取得 RViz ROS 节点");
-            setLamp(nav2Lamp_, LampState::Error);
+            setLamp(mapServerLamp_, LampState::Error);
             setLamp(serialLamp_, LampState::Error);
             setLamp(cmdVelLamp_, LampState::Error);
             return;
@@ -462,7 +461,6 @@ namespace tf_shift_panel
 
         node_ = node_abstraction->get_raw_node();
         initializeRosChecks();
-        pollPreflightChecks();
         refreshPreflightUi();
     }
 
@@ -498,7 +496,7 @@ namespace tf_shift_panel
             grid->addWidget(detail, row, 2, Qt::AlignTop);
         };
 
-        add_row(0, "Nav2", nav2Lamp_, nav2Detail_);
+        add_row(0, "MapServer", mapServerLamp_, mapServerDetail_);
         add_row(1, "串口", serialLamp_, serialDetail_);
         add_row(2, "cmd_vel_chassis", cmdVelLamp_, cmdVelDetail_);
 
@@ -512,20 +510,14 @@ namespace tf_shift_panel
             return;
         }
 
-        {
-            std::lock_guard<std::mutex> lock(statusMutex_);
-            for (const auto &node_name : nav2LifecycleNodes_)
-            {
-                nav2Statuses_.try_emplace(node_name, NavNodeStatus{});
-            }
-        }
-
-        for (const auto &node_name : nav2LifecycleNodes_)
-        {
-            lifecycleClients_[node_name] =
-                node_->create_client<lifecycle_msgs::srv::GetState>(
-                    node_name + "/get_state");
-        }
+        mapStatusSub_ = node_->create_subscription<map_server::msg::MapStatus>(
+            "/map_server/status", rclcpp::QoS(1).reliable().transient_local(),
+            [this](const map_server::msg::MapStatus::SharedPtr msg) {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                lastMapStatus_ = *msg;
+                lastMapStatusTime_ = std::chrono::steady_clock::now();
+                mapStatusReceived_ = true;
+            });
 
         refereeSub_ = node_->create_subscription<referee_msg::msg::Referee>(
             "/Referee",
@@ -560,142 +552,11 @@ namespace tf_shift_panel
             });
     }
 
-    void Rviz2Panel::pollPreflightChecks()
-    {
-        if (!node_)
-        {
-            return;
-        }
-        pollNav2LifecycleStates();
-    }
-
-    void Rviz2Panel::pollNav2LifecycleStates()
-    {
-        if (!node_)
-        {
-            return;
-        }
-
-        const auto visible_nodes = getNodeNames();
-        const auto now = std::chrono::steady_clock::now();
-
-        for (const auto &node_name : nav2LifecycleNodes_)
-        {
-            const bool node_present = containsNode(visible_nodes, node_name);
-            const auto client_it = lifecycleClients_.find(node_name);
-            if (client_it == lifecycleClients_.end())
-            {
-                continue;
-            }
-            const auto client = client_it->second;
-            bool should_send_request = false;
-
-            {
-                std::lock_guard<std::mutex> lock(statusMutex_);
-                auto &status = nav2Statuses_[node_name];
-                status.node_present = node_present;
-
-                if (!node_present)
-                {
-                    status.request_pending = false;
-                    status.has_response = false;
-                    status.lamp = LampState::Error;
-                    status.detail = "节点未启动";
-                    continue;
-                }
-
-                if (!client->service_is_ready())
-                {
-                    status.request_pending = false;
-                    status.lamp = LampState::Error;
-                    status.detail = "get_state 服务不可用";
-                    continue;
-                }
-
-                if (status.request_pending)
-                {
-                    if ((now - status.request_time) > lifecycleRequestTimeout_)
-                    {
-                        status.request_pending = false;
-                        status.lamp = LampState::Error;
-                        status.detail = "get_state 请求超时";
-                    }
-                    else
-                    {
-                        continue;
-                    }
-                }
-
-                status.request_pending = true;
-                status.request_time = now;
-                if (!status.has_response)
-                {
-                    status.lamp = LampState::Unknown;
-                    status.detail = "正在查询";
-                }
-                should_send_request = true;
-            }
-
-            if (!should_send_request)
-            {
-                continue;
-            }
-
-            auto request = std::make_shared<lifecycle_msgs::srv::GetState::Request>();
-            try
-            {
-                client->async_send_request(
-                    request,
-                    [this, node_name](
-                        rclcpp::Client<lifecycle_msgs::srv::GetState>::SharedFuture future) {
-                        std::lock_guard<std::mutex> lock(statusMutex_);
-                        auto &status = nav2Statuses_[node_name];
-                        status.request_pending = false;
-
-                        try
-                        {
-                            const auto response = future.get();
-                            status.has_response = true;
-                            const auto state_id = response->current_state.id;
-                            const auto &state_label = response->current_state.label;
-                            if (state_id == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE)
-                            {
-                                status.lamp = LampState::Ok;
-                                status.detail = state_label.empty() ? "active" : state_label;
-                            }
-                            else
-                            {
-                                status.lamp = LampState::Error;
-                                status.detail = state_label.empty()
-                                                    ? ("state id=" + std::to_string(state_id))
-                                                    : state_label;
-                            }
-                        }
-                        catch (const std::exception &ex)
-                        {
-                            status.has_response = false;
-                            status.lamp = LampState::Error;
-                            status.detail = std::string("查询失败: ") + ex.what();
-                        }
-                    });
-            }
-            catch (const std::exception &ex)
-            {
-                std::lock_guard<std::mutex> lock(statusMutex_);
-                auto &status = nav2Statuses_[node_name];
-                status.request_pending = false;
-                status.has_response = false;
-                status.lamp = LampState::Error;
-                status.detail = std::string("发送请求失败: ") + ex.what();
-            }
-        }
-    }
-
     void Rviz2Panel::refreshPreflightUi()
     {
         if (!node_)
         {
-            setLamp(nav2Lamp_, LampState::Unknown);
+            setLamp(mapServerLamp_, LampState::Unknown);
             setLamp(serialLamp_, LampState::Unknown);
             setLamp(cmdVelLamp_, LampState::Unknown);
             return;
@@ -704,10 +565,9 @@ namespace tf_shift_panel
         const auto visible_nodes = getNodeNames();
         const auto now = std::chrono::steady_clock::now();
 
-        LampState nav_lamp = LampState::Ok;
-        std::size_t active_count = 0;
-        std::vector<std::string> nav_errors;
-        bool has_unknown = false;
+        bool map_status_received = false;
+        map_server::msg::MapStatus map_status;
+        std::chrono::steady_clock::time_point last_map_status;
 
         bool referee_received = false;
         double serial_connection_time = -1.0;
@@ -719,30 +579,9 @@ namespace tf_shift_panel
 
         {
             std::lock_guard<std::mutex> lock(statusMutex_);
-            for (const auto &node_name : nav2LifecycleNodes_)
-            {
-                const auto status_it = nav2Statuses_.find(node_name);
-                if (status_it == nav2Statuses_.end())
-                {
-                    has_unknown = true;
-                    continue;
-                }
-
-                const auto &status = status_it->second;
-                if (status.lamp == LampState::Ok)
-                {
-                    ++active_count;
-                }
-                else if (status.lamp == LampState::Unknown)
-                {
-                    has_unknown = true;
-                }
-                else
-                {
-                    nav_errors.push_back(
-                        shortNodeName(node_name) + ": " + status.detail);
-                }
-            }
+            map_status_received = mapStatusReceived_;
+            map_status = lastMapStatus_;
+            last_map_status = lastMapStatusTime_;
 
             referee_received = refereeReceived_;
             serial_connection_time = serialConnectionTimeSeconds_;
@@ -753,28 +592,30 @@ namespace tf_shift_panel
             last_cmd_vel_msg = lastCmdVel_;
         }
 
-        if (!nav_errors.empty())
-        {
-            nav_lamp = LampState::Error;
-            nav2Detail_->setText(QString::fromStdString(joinLines(nav_errors)));
-        }
-        else if (has_unknown)
-        {
-            nav_lamp = LampState::Unknown;
-            nav2Detail_->setText(
-                QString("正在检查（%1/%2 ACTIVE）")
-                    .arg(active_count)
-                    .arg(nav2LifecycleNodes_.size()));
-        }
+        std::vector<std::string> map_errors;
+        if (!containsNode(visible_nodes, "/map_server"))
+            map_errors.emplace_back("/map_server 未启动");
+        if (!map_status_received)
+            map_errors.emplace_back("尚未收到 /map_server/status");
         else
         {
-            nav_lamp = LampState::Ok;
-            nav2Detail_->setText(
-                QString("%1/%2 ACTIVE")
-                    .arg(active_count)
-                    .arg(nav2LifecycleNodes_.size()));
+            const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_map_status);
+            if (age > mapStatusTimeout_)
+                map_errors.push_back("/map_server/status 超时 " + std::to_string(age.count()) + " ms");
+            if (map_status.derived_version == 0)
+                map_errors.emplace_back("派生地图未就绪");
+            if (!map_status.worker_error.empty())
+                map_errors.push_back("地图计算异常: " + map_status.worker_error);
+            if (map_status.health.map_error)
+                map_errors.emplace_back("地图健康状态异常");
+            if (map_status.health.cloud == map_server::msg::DynamicHealth::STALE ||
+                map_status.health.cloud == map_server::msg::DynamicHealth::ERROR)
+                map_errors.emplace_back("动态点云过期或异常");
         }
-        setLamp(nav2Lamp_, nav_lamp);
+        setLamp(mapServerLamp_, map_errors.empty() ? LampState::Ok : LampState::Error);
+        mapServerDetail_->setText(map_errors.empty()
+            ? QString("派生地图版本 %1").arg(static_cast<qulonglong>(map_status.derived_version))
+            : QString::fromStdString(joinLines(map_errors)));
 
         std::vector<std::string> serial_errors;
         for (const auto &serial_node : serialNodes_)
