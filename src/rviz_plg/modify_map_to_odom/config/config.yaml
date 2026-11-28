@@ -9,4 +9,4 @@
 
 
     Rotation : 0.0 #0.0
-    use_sim_time : True
+    use_sim_time : False

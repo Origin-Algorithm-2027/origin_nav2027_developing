@@ -237,12 +237,6 @@ def generate_launch_description():
         )
     )
 
-    cmd_vel_speed_test = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('cmd_vel_speed_test') + "/launch/cmd_vel_speed_test.launch.py"
-        )
-    )
-
     rm_serial = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('rm_serial')+"/launch/rm_serial.launch.py"

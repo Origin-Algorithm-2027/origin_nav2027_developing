@@ -91,7 +91,7 @@ def create_main_tree(node, qos_profile, nav):
             name="has_energy",
             node=node,
             keys=["Referee"],
-            condition_func=lambda value: value["Referee"].remain_energy > 5
+            condition_func=lambda value: value["Referee"].remain_energy >= 0
         ),
         then_child=create_energy_tree(node, qos_profile, nav),
         else_child=create_no_energy_tree(node, qos_profile, nav)

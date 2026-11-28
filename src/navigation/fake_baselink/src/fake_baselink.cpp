@@ -85,25 +85,77 @@ public:
         ready = true;
     }
 
-    void cmd_vel_callback(const geometry_msgs::msg::Twist::SharedPtr cmd_vel)
+    void publish_zero_velocity()
     {
-        if (!ready) return;
+        geometry_msgs::msg::Twist zero_vel;
+        cmd_vel_after_pub->publish(zero_vel);
+        publish_cmd_vel_marker(zero_vel);
+    }
+    void cmd_vel_callback(
+        const geometry_msgs::msg::Twist::SharedPtr cmd_vel)
+    {
+        // 零速度无需坐标变换，不受 TF 容错窗口限制。
+        if (!ready || (cmd_vel->linear.x == 0.0 &&
+                    cmd_vel->linear.y == 0.0 &&
+                    cmd_vel->angular.z == 0.0))
+        {
+            cmd_tf_failure_.clear();
+            publish_zero_velocity();
+            return;
+        }
+
         geometry_msgs::msg::TransformStamped odom_to_base_link;
+
         try
         {
             odom_to_base_link = tf2_buffer->lookupTransform(
-                odom_frame_id, base_link_frame_id, rclcpp::Time(0));
+                odom_frame_id,
+                base_link_frame_id,
+                rclcpp::Time(0));
         }
         catch (...)
         {
+            const auto now = SteadyClock::now();
+
+            cmd_tf_failure_.record_failure(now);
+
+            if (tf_failure_timed_out(now))
+            {
+                publish_zero_velocity();
+            }
+
             return;
         }
-        double base_link_angle = tf2::getYaw(odom_to_base_link.transform.rotation);
-        double angle_diff = base_link_angle - tf2::getYaw(fake_q);
+
+        // TF 查询成功，清除速度回调的异常状态。
+        cmd_tf_failure_.clear();
+
+        // 如果定时器的 TF 查询仍处于持续故障状态，
+        // 则禁止输出非零速度。
+        if (tf_failure_timed_out(SteadyClock::now()))
+        {
+            publish_zero_velocity();
+            return;
+        }
+
+        double base_link_angle =
+            tf2::getYaw(odom_to_base_link.transform.rotation);
+
+        double angle_diff =
+            base_link_angle - tf2::getYaw(fake_q);
+
         geometry_msgs::msg::Twist cmd_vel_after;
+
         cmd_vel_after.angular.z = cmd_vel->angular.z;
-        cmd_vel_after.linear.x = cmd_vel->linear.x * std::cos(angle_diff) + cmd_vel->linear.y * std::sin(angle_diff);
-        cmd_vel_after.linear.y = -cmd_vel->linear.x * std::sin(angle_diff) + cmd_vel->linear.y * std::cos(angle_diff);
+
+        cmd_vel_after.linear.x =
+            cmd_vel->linear.x * std::cos(angle_diff)
+            + cmd_vel->linear.y * std::sin(angle_diff);
+
+        cmd_vel_after.linear.y =
+            -cmd_vel->linear.x * std::sin(angle_diff)
+            + cmd_vel->linear.y * std::cos(angle_diff);
+
         cmd_vel_after_pub->publish(cmd_vel_after);
         publish_cmd_vel_marker(cmd_vel_after);
     }
@@ -146,23 +198,106 @@ public:
     void pub_fake_callback()
     {
         if (!ready) return;
-        geometry_msgs::msg::TransformStamped fake_trans, odom_to_base_link;
+
+        geometry_msgs::msg::TransformStamped
+            fake_trans, odom_to_base_link;
+
         try
         {
             odom_to_base_link = tf2_buffer->lookupTransform(
-                odom_frame_id, base_link_frame_id, rclcpp::Time(0));
-            base_link_translation = odom_to_base_link.transform.translation;
+                odom_frame_id,
+                base_link_frame_id,
+                rclcpp::Time(0));
+
+            base_link_translation =
+                odom_to_base_link.transform.translation;
         }
-        catch (...) {}
-        fake_trans.header.stamp = odom_to_base_link.header.stamp;
-        fake_trans.header.frame_id = odom_frame_id;
-        fake_trans.child_frame_id = base_link_fake_frame_id;
-        fake_trans.transform.translation = base_link_translation;
-        fake_trans.transform.rotation = fake_q;
+        catch (...)
+        {
+            const auto now = SteadyClock::now();
+
+            timer_tf_failure_.record_failure(now);
+
+            if (tf_failure_timed_out(now))
+            {
+                publish_zero_velocity();
+            }
+
+            // 查询失败时禁止广播无效 TF。
+            return;
+        }
+
+        // TF 查询成功，清除定时器的异常状态。
+        timer_tf_failure_.clear();
+
+        // 即使速度回调不再触发，
+        // 也检查其尚未恢复的 TF 故障。
+        if (tf_failure_timed_out(SteadyClock::now()))
+        {
+            publish_zero_velocity();
+        }
+
+        fake_trans.header.stamp =
+            odom_to_base_link.header.stamp;
+
+        fake_trans.header.frame_id =
+            odom_frame_id;
+
+        fake_trans.child_frame_id =
+            base_link_fake_frame_id;
+
+        fake_trans.transform.translation =
+            base_link_translation;
+
+        fake_trans.transform.rotation =
+            fake_q;
+
         tf2_broadcaster->sendTransform(fake_trans);
     }
 
 private:
+    using SteadyClock = std::chrono::steady_clock;
+
+    struct TfFailureState
+    {
+        bool active = false;
+
+        SteadyClock::time_point first_failure{};
+
+        void record_failure(SteadyClock::time_point now)
+        {
+            if (!active)
+            {
+                active = true;
+                first_failure = now;
+            }
+        }
+
+        void clear()
+        {
+            active = false;
+        }
+
+        bool timed_out(
+            SteadyClock::time_point now) const
+        {
+            return active &&
+                   now - first_failure >=
+                       std::chrono::milliseconds(100);
+        }
+    };
+
+    bool tf_failure_timed_out(
+        SteadyClock::time_point now) const
+    {
+        return cmd_tf_failure_.timed_out(now) ||
+               timer_tf_failure_.timed_out(now);
+    }
+
+    TfFailureState cmd_tf_failure_;
+    TfFailureState timer_tf_failure_;
+
+    // 以下保留原有的全部成员变量。
     std::string odom_frame_id, base_link_frame_id, base_link_fake_frame_id;
     std::string cmd_vel_topic_name, cmd_vel_after_topic_name;
     std::string cmd_vel_marker_topic_name_, cmd_vel_marker_frame_id_;
