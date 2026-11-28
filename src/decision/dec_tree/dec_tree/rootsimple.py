@@ -78,31 +78,19 @@ def create_get_data(node, qos_profile, nav):
 
 ###################### MAIN TREE START ######################
 
-# ------------- START 主树 第一层 自己的能量 Sequence ------------
+# ------------- START 主树 第一层 Sequence ------------
 def create_main_tree(node, qos_profile, nav):
     first_layer = py_trees.composites.Sequence(
         name="first_layer_sequence",
         memory=False
     )
 
-    if_has_energy = IfThenElse(
-        name="if_has_energy",
-        condition_child=Condition(
-            name="has_energy",
-            node=node,
-            keys=["Referee"],
-            condition_func=lambda value: value["Referee"].remain_energy >= 0
-        ),
-        then_child=create_energy_tree(node, qos_profile, nav),
-        else_child=create_no_energy_tree(node, qos_profile, nav)
-    )
-
     first_layer.add_children(
-        [if_has_energy]
+        [create_energy_tree(node, qos_profile, nav)]
     )
 
     return first_layer
-# ------------- END 主树 第一层 自己的能量 Sequence ------------
+# ------------- END 主树 第一层 Sequence ------------
 
 
 # ------------- START 主树 第二层 有能量 Selector ------------
@@ -131,27 +119,6 @@ def create_energy_tree(node, qos_profile, nav):
 
     return energy_tree
 # ------------- END 主树 第二层 有能量 Selector ------------
-
-
-# ------------- START 主树 第二层 无能量 Sequence ------------
-def create_no_energy_tree(node, qos_profile, nav):
-    no_energy_tree = py_trees.composites.Sequence(
-        name="no_energy_sequence",
-        memory=False
-    )
-
-    go_home = Home(
-        name="home",
-        nav=nav,
-        condition_func=condition_home
-    )
-
-    no_energy_tree.add_children(
-        [go_home]
-    )
-
-    return no_energy_tree
-# ------------- END 主树 第二层 无能量 Sequence ------------
 
 
 # ------------- START SUBTREE 回家 ------------
