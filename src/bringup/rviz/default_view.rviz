@@ -1,4 +1,6 @@
 Panels:
+  - Class: tf_shift_panel/Rviz2Panel
+    Name: Rviz2Panel
   - Class: rviz_common/Displays
     Help Height: 0
     Name: Displays
@@ -43,8 +45,6 @@ Panels:
     Name: Navigation 2
   - Class: slam_toolbox::SlamToolboxPlugin
     Name: SlamToolboxPlugin
-  - Class: tf_shift_panel/Rviz2Panel
-    Name: Rviz2Panel
 Visualization Manager:
   Class: ""
   Displays:

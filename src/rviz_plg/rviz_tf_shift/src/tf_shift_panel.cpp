@@ -3,9 +3,14 @@
 #include <pluginlib/class_list_macros.hpp>
 #include <yaml-cpp/yaml.h>
 
+#include <QDockWidget>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
+#include <QMainWindow>
+#include <QScrollArea>
+#include <QSizePolicy>
 
 #include <map_server/msg/dynamic_health.hpp>
 #include <rviz_common/display_context.hpp>
@@ -23,7 +28,7 @@ namespace tf_shift_panel
         : QWidget(parent)
     {
 
-        setFixedSize(200, 200);
+        setFixedSize(132, 132);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
         XYR_memory_list.setKey(QString::fromStdString("direction"));
@@ -75,7 +80,7 @@ namespace tf_shift_panel
         painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
 
         QPoint centerPoint = rect().center();
-        double radius = (std::min(width(), height()) - 20) / 2.0;
+        double radius = (std::min(width(), height()) - 12) / 2.0;
         drawRect_ = QRectF(centerPoint.x() - radius, centerPoint.y() - radius,
                            radius * 2, radius * 2);
         double arcHeight = radius / 2.0;
@@ -111,7 +116,7 @@ namespace tf_shift_panel
 
         painter.setPen(QPen(Qt::black, 2));
         QFont font = painter.font();
-        font.setPixelSize(16);
+        font.setPixelSize(std::max(11, static_cast<int>(radius * 0.24)));
         painter.setFont(font);
 
         painter.drawText(QRectF(drawRect_.x(), centerRect_.y(), radius / 2, radius),
@@ -125,7 +130,7 @@ namespace tf_shift_panel
                                 centerRect_.bottomLeft().y(), radius, radius / 2),
                          Qt::AlignCenter, "v");
 
-        font.setPixelSize(24);
+        font.setPixelSize(std::max(14, static_cast<int>(radius * 0.34)));
         painter.setFont(font);
         painter.drawText(cwPath_.boundingRect(), Qt::AlignCenter, "↻");
         painter.drawText(ccwPath_.boundingRect(), Qt::AlignCenter, "↺");
@@ -386,12 +391,28 @@ namespace tf_shift_panel
     Rviz2Panel::Rviz2Panel(QWidget *parent)
         : rviz_common::Panel(parent)
     {
-        auto *layout = new QVBoxLayout(this);
-        controlWidget_ = new DirectionalControlWidget();
-        xSpinBox_ = new QDoubleSpinBox();
-        ySpinBox_ = new QDoubleSpinBox();
-        rotationSpinBox_ = new QDoubleSpinBox();
-        forceYamlButton_ = new QPushButton("强制发布");
+        auto *outerLayout = new QVBoxLayout(this);
+        outerLayout->setContentsMargins(0, 0, 0, 0);
+        outerLayout->setSpacing(0);
+
+        auto *scrollArea = new QScrollArea(this);
+        scrollArea->setWidgetResizable(true);
+        scrollArea->setFrameShape(QFrame::NoFrame);
+        scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scrollArea->setMinimumHeight(80);
+        setMinimumHeight(80);
+
+        auto *contentWidget = new QWidget(scrollArea);
+        auto *layout = new QVBoxLayout(contentWidget);
+        layout->setContentsMargins(6, 6, 6, 6);
+        layout->setSpacing(6);
+
+        controlWidget_ = new DirectionalControlWidget(contentWidget);
+        xSpinBox_ = new QDoubleSpinBox(contentWidget);
+        ySpinBox_ = new QDoubleSpinBox(contentWidget);
+        rotationSpinBox_ = new QDoubleSpinBox(contentWidget);
+        forceYamlButton_ = new QPushButton("强制发布", contentWidget);
         forceYamlButton_->setToolTip("将当前输入的 X/Y/Rotation 写入 map->odom 发布参数");
 
         for (QDoubleSpinBox *spin_box : {xSpinBox_, ySpinBox_, rotationSpinBox_})
@@ -399,19 +420,37 @@ namespace tf_shift_panel
             spin_box->setRange(-10000.0, 10000.0);
             spin_box->setDecimals(6);
             spin_box->setSingleStep(0.05);
+            spin_box->setMinimumWidth(90);
         }
         rotationSpinBox_->setSingleStep(0.017);
 
         auto *inputLayout = new QFormLayout();
+        inputLayout->setContentsMargins(0, 0, 0, 0);
+        inputLayout->setHorizontalSpacing(6);
+        inputLayout->setVerticalSpacing(4);
         inputLayout->addRow("X", xSpinBox_);
         inputLayout->addRow("Y", ySpinBox_);
-        inputLayout->addRow("Rotation", rotationSpinBox_);
+        inputLayout->addRow("Rot", rotationSpinBox_);
 
-        layout->addWidget(controlWidget_);
-        layout->addLayout(inputLayout);
-        layout->addWidget(forceYamlButton_);
+        auto *rightControlLayout = new QVBoxLayout();
+        rightControlLayout->setContentsMargins(0, 0, 0, 0);
+        rightControlLayout->setSpacing(6);
+        rightControlLayout->addLayout(inputLayout);
+        rightControlLayout->addWidget(forceYamlButton_);
+        rightControlLayout->addStretch();
+
+        auto *topLayout = new QHBoxLayout();
+        topLayout->setContentsMargins(0, 0, 0, 0);
+        topLayout->setSpacing(8);
+        topLayout->addWidget(controlWidget_, 0, Qt::AlignVCenter);
+        topLayout->addLayout(rightControlLayout, 1);
+
+        layout->addLayout(topLayout);
         buildPreflightUi(layout);
-        layout->addStretch();
+        layout->addStretch(1);
+
+        scrollArea->setWidget(contentWidget);
+        outerLayout->addWidget(scrollArea);
 
         controlWidget_->installEventFilter(controlWidget_);
         controlWidget_->setFocus();
@@ -450,6 +489,32 @@ namespace tf_shift_panel
 
     void Rviz2Panel::onInitialize()
     {
+        // A saved QMainWindow state can override the order in Panels. Run
+        // after layout restoration, including when ROS is not available.
+        QTimer::singleShot(0, this, [this]() {
+            QDockWidget *panelDock = nullptr;
+            for (auto *parent = parentWidget(); parent != nullptr; parent = parent->parentWidget())
+            {
+                panelDock = qobject_cast<QDockWidget *>(parent);
+                if (panelDock)
+                    break;
+            }
+            if (!panelDock || panelDock->isFloating())
+                return;
+
+            auto *mainWindow = qobject_cast<QMainWindow *>(panelDock->window());
+            auto *displaysDock = mainWindow
+                ? mainWindow->findChild<QDockWidget *>("Displays") : nullptr;
+            if (!displaysDock || displaysDock->isFloating() ||
+                mainWindow->dockWidgetArea(panelDock) != Qt::LeftDockWidgetArea ||
+                mainWindow->dockWidgetArea(displaysDock) != Qt::LeftDockWidgetArea ||
+                panelDock->geometry().top() < displaysDock->geometry().top())
+                return;
+
+            mainWindow->splitDockWidget(panelDock, displaysDock, Qt::Vertical);
+            mainWindow->resizeDocks({panelDock, displaysDock}, {290, 600}, Qt::Vertical);
+        });
+
         auto node_abstraction = getDisplayContext()->getRosNodeAbstraction().lock();
         if (!node_abstraction)
         {
@@ -471,11 +536,12 @@ namespace tf_shift_panel
 
     void Rviz2Panel::buildPreflightUi(QVBoxLayout *layout)
     {
-        auto *group = new QGroupBox("赛前自检", this);
+        auto *group = new QGroupBox("赛前自检", layout->parentWidget());
         auto *grid = new QGridLayout(group);
         grid->setColumnStretch(2, 1);
+        grid->setContentsMargins(8, 6, 8, 6);
         grid->setHorizontalSpacing(8);
-        grid->setVerticalSpacing(8);
+        grid->setVerticalSpacing(4);
 
         auto add_row = [grid, group](
                            int row,
@@ -494,6 +560,7 @@ namespace tf_shift_panel
 
             detail = new QLabel("等待检测", group);
             detail->setWordWrap(true);
+            detail->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
             detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
             grid->addWidget(lamp, row, 0, Qt::AlignTop);

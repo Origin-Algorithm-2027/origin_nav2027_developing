@@ -94,6 +94,7 @@ public:
     explicit Rviz2Panel(QWidget *parent = nullptr);
     ~Rviz2Panel() override;
     void onInitialize() override;
+    QSize sizeHint() const override { return QSize(340, 290); }
 
 private:
     enum class LampState
