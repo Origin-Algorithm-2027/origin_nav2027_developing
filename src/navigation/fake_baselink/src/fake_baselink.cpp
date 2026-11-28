@@ -283,7 +283,7 @@ private:
         {
             return active &&
                    now - first_failure >=
-                       std::chrono::milliseconds(100);
+                       std::chrono::milliseconds(500);
         }
     };
 
