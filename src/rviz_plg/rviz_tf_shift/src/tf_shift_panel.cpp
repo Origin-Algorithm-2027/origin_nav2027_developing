@@ -442,6 +442,9 @@ namespace tf_shift_panel
         serialConnectionTimeSub_.reset();
         cmdVelChassisSub_.reset();
         mapStatusSub_.reset();
+        navStateSub_.reset();
+        navFootprintSub_.reset();
+        navServiceClients_.clear();
         node_.reset();
     }
 
@@ -451,9 +454,11 @@ namespace tf_shift_panel
         if (!node_abstraction)
         {
             mapServerDetail_->setText("无法取得 RViz ROS 节点");
+            navExecutorDetail_->setText("无法取得 RViz ROS 节点");
             serialDetail_->setText("无法取得 RViz ROS 节点");
             cmdVelDetail_->setText("无法取得 RViz ROS 节点");
             setLamp(mapServerLamp_, LampState::Error);
+            setLamp(navExecutorLamp_, LampState::Error);
             setLamp(serialLamp_, LampState::Error);
             setLamp(cmdVelLamp_, LampState::Error);
             return;
@@ -479,7 +484,7 @@ namespace tf_shift_panel
                            QLabel *&detail) {
             lamp = new QLabel(group);
             lamp->setFixedSize(16, 16);
-            lamp->setToolTip("灰色：检测中；绿色：正常；红色：异常");
+            lamp->setToolTip("灰色：检测中；绿色：正常；黄色：恢复中；红色：异常");
             setLamp(lamp, LampState::Unknown);
 
             auto *name_label = new QLabel(name, group);
@@ -497,8 +502,9 @@ namespace tf_shift_panel
         };
 
         add_row(0, "MapServer", mapServerLamp_, mapServerDetail_);
-        add_row(1, "串口", serialLamp_, serialDetail_);
-        add_row(2, "cmd_vel_chassis", cmdVelLamp_, cmdVelDetail_);
+        add_row(1, "NavExecutor", navExecutorLamp_, navExecutorDetail_);
+        add_row(2, "串口", serialLamp_, serialDetail_);
+        add_row(3, "cmd_vel_chassis", cmdVelLamp_, cmdVelDetail_);
 
         layout->addWidget(group);
     }
@@ -518,6 +524,29 @@ namespace tf_shift_panel
                 lastMapStatusTime_ = std::chrono::steady_clock::now();
                 mapStatusReceived_ = true;
             });
+
+        navStateSub_ = node_->create_subscription<std_msgs::msg::String>(
+            "/nav_executor/state", rclcpp::QoS(1).reliable().transient_local(),
+            [this](const std_msgs::msg::String::SharedPtr msg) {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                navState_ = msg->data;
+                navStateReceived_ = true;
+            });
+
+        navFootprintSub_ = node_->create_subscription<visualization_msgs::msg::Marker>(
+            "/nav_executor/footprint", rclcpp::QoS(1).reliable(),
+            [this](const visualization_msgs::msg::Marker::SharedPtr) {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                lastNavFootprintTime_ = std::chrono::steady_clock::now();
+                navFootprintReceived_ = true;
+            });
+
+        for (const char *service : {
+                 "/nav_executor/cancel", "/nav_executor/replan",
+                 "/nav_executor/emergency_stop", "/nav_executor/reset_emergency_stop"})
+        {
+            navServiceClients_[service] = node_->create_client<std_srvs::srv::Trigger>(service);
+        }
 
         refereeSub_ = node_->create_subscription<referee_msg::msg::Referee>(
             "/Referee",
@@ -557,6 +586,7 @@ namespace tf_shift_panel
         if (!node_)
         {
             setLamp(mapServerLamp_, LampState::Unknown);
+            setLamp(navExecutorLamp_, LampState::Unknown);
             setLamp(serialLamp_, LampState::Unknown);
             setLamp(cmdVelLamp_, LampState::Unknown);
             return;
@@ -568,6 +598,10 @@ namespace tf_shift_panel
         bool map_status_received = false;
         map_server::msg::MapStatus map_status;
         std::chrono::steady_clock::time_point last_map_status;
+        bool nav_state_received = false;
+        std::string nav_state;
+        bool nav_footprint_received = false;
+        std::chrono::steady_clock::time_point last_nav_footprint;
 
         bool referee_received = false;
         double serial_connection_time = -1.0;
@@ -582,6 +616,10 @@ namespace tf_shift_panel
             map_status_received = mapStatusReceived_;
             map_status = lastMapStatus_;
             last_map_status = lastMapStatusTime_;
+            nav_state_received = navStateReceived_;
+            nav_state = navState_;
+            nav_footprint_received = navFootprintReceived_;
+            last_nav_footprint = lastNavFootprintTime_;
 
             referee_received = refereeReceived_;
             serial_connection_time = serialConnectionTimeSeconds_;
@@ -616,6 +654,46 @@ namespace tf_shift_panel
         mapServerDetail_->setText(map_errors.empty()
             ? QString("派生地图版本 %1").arg(static_cast<qulonglong>(map_status.derived_version))
             : QString::fromStdString(joinLines(map_errors)));
+
+        std::vector<std::string> nav_errors;
+        for (const char *name : {
+                 "/nav_executor", "/navigation_map_client", "/topology_planner"})
+        {
+            if (!containsNode(visible_nodes, name))
+                nav_errors.push_back(std::string(name) + " 未启动");
+        }
+        for (const auto &service : navServiceClients_)
+        {
+            if (!service.second->service_is_ready())
+                nav_errors.push_back(service.first + " 服务不可用");
+        }
+        if (!nav_footprint_received)
+            nav_errors.emplace_back("尚未收到 /nav_executor/footprint");
+        else
+        {
+            const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_nav_footprint);
+            if (age > navFootprintTimeout_)
+                nav_errors.push_back("/nav_executor/footprint 超时 " + std::to_string(age.count()) + " ms");
+        }
+        if (!nav_state_received)
+            nav_errors.emplace_back("尚未收到 /nav_executor/state");
+
+        LampState nav_lamp = LampState::Error;
+        if (nav_errors.empty())
+        {
+            if (nav_state == "IDLE" || nav_state == "PLANNING" ||
+                nav_state == "PATH_READY" || nav_state == "SUCCEEDED")
+                nav_lamp = LampState::Ok;
+            else if (nav_state == "RECOVERING" || nav_state == "RECOVERY_PENDING" ||
+                     nav_state == "FAILED")
+                nav_lamp = LampState::Warning;
+            else
+                nav_errors.push_back("导航状态异常: " + nav_state);
+        }
+        setLamp(navExecutorLamp_, nav_lamp);
+        navExecutorDetail_->setText(nav_errors.empty()
+            ? QString::fromStdString("状态 " + nav_state)
+            : QString::fromStdString(joinLines(nav_errors)));
 
         std::vector<std::string> serial_errors;
         for (const auto &serial_node : serialNodes_)
@@ -792,6 +870,10 @@ namespace tf_shift_panel
         if (state == LampState::Ok)
         {
             color = "#2ecc71";
+        }
+        else if (state == LampState::Warning)
+        {
+            color = "#f39c12";
         }
         else if (state == LampState::Error)
         {

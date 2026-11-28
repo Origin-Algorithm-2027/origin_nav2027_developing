@@ -16,6 +16,8 @@
   <depend>referee_msg</depend>
   <depend>rviz_common</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>visualization_msgs</depend>
   <depend>yaml-cpp</depend>
 
   <test_depend>ament_lint_auto</test_depend>

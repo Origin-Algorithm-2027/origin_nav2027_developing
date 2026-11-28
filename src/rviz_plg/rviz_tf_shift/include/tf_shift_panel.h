@@ -19,8 +19,12 @@
 #include <referee_msg/msg/referee.hpp>
 #include <rviz_common/panel.hpp>
 #include <std_msgs/msg/float64.hpp>
+#include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/trigger.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 
 #include <chrono>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -96,6 +100,7 @@ private:
     {
         Unknown,
         Ok,
+        Warning,
         Error
     };
 
@@ -107,6 +112,8 @@ private:
 
     QLabel *mapServerLamp_{nullptr};
     QLabel *mapServerDetail_{nullptr};
+    QLabel *navExecutorLamp_{nullptr};
+    QLabel *navExecutorDetail_{nullptr};
     QLabel *serialLamp_{nullptr};
     QLabel *serialDetail_{nullptr};
     QLabel *cmdVelLamp_{nullptr};
@@ -115,6 +122,9 @@ private:
 
     rclcpp::Node::SharedPtr node_;
     rclcpp::Subscription<map_server::msg::MapStatus>::SharedPtr mapStatusSub_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr navStateSub_;
+    rclcpp::Subscription<visualization_msgs::msg::Marker>::SharedPtr navFootprintSub_;
+    std::map<std::string, rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr> navServiceClients_;
     rclcpp::Subscription<referee_msg::msg::Referee>::SharedPtr refereeSub_;
     rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr serialConnectionTimeSub_;
     rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmdVelChassisSub_;
@@ -126,6 +136,10 @@ private:
     bool mapStatusReceived_{false};
     map_server::msg::MapStatus lastMapStatus_{};
     std::chrono::steady_clock::time_point lastMapStatusTime_{};
+    bool navStateReceived_{false};
+    std::string navState_;
+    bool navFootprintReceived_{false};
+    std::chrono::steady_clock::time_point lastNavFootprintTime_{};
     bool refereeReceived_{false};
     double serialConnectionTimeSeconds_{-1.0};
     bool serialConnectionTimeLogged_{false};
@@ -136,6 +150,7 @@ private:
 
     const std::chrono::milliseconds checkPeriod_{500};
     const std::chrono::milliseconds mapStatusTimeout_{1500};
+    const std::chrono::milliseconds navFootprintTimeout_{1500};
     const std::chrono::milliseconds refereeTimeout_{1200};
     const std::chrono::milliseconds cmdVelTimeout_{700};
 
