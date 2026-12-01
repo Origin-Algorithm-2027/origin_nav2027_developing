@@ -6,10 +6,13 @@
 #include <string>
 #include <vector>
 
+#include "tf2_ros/buffer.hpp"
+
 #include "topology_global_planner/topology_plan.hpp"
 
 namespace nav_executor
 {
+
 struct ConnectorConfig
 {
   double region_half_width{0.8};
@@ -20,17 +23,24 @@ struct ConnectorConfig
   double pose_timeout{0.5};
 };
 
+
 // 由串行回调管理几何与指令切换，旧区域保留至完整车体轮廓离开
 class ConnectorExecutor
 {
 public:
   using Clock = std::chrono::steady_clock;
+
   ConnectorExecutor(
       ConnectorConfig config,
       std::string frame,
-      std::vector<geometry_msgs::msg::Point> footprint);
+      std::vector<geometry_msgs::msg::Point> footprint
+  );
+
   void setPlan(const topology_global_planner::TopologyPlan & plan);
-  std::optional<float> observePose(const geometry_msgs::msg::PoseStamped & pose, Clock::time_point now);
+  int observePose(
+    tf2_ros::Buffer & tf_buffer,
+    Clock::time_point now,
+    float & angle);
   void localizationLost();
 
   size_t regionCount() const
@@ -64,5 +74,6 @@ private:
   std::vector<geometry_msgs::msg::Point> footprint_;
   std::vector<Region> regions_;
   std::optional<Clock::time_point> last_pose_at_;
+  std::unique_ptr<tf2_ros::Buffer> tf2_buffer;
 };
-} // 命名空间 nav_executor
+} // namespace nav_executor

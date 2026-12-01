@@ -17,8 +17,10 @@
 #include "tf2/utils.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
+
 namespace nav_executor
 {
+
 bool finiteTwist(const geometry_msgs::msg::Twist & speed)
 {
   return std::isfinite(speed.linear.x) && std::isfinite(speed.linear.y) &&
@@ -26,19 +28,24 @@ bool finiteTwist(const geometry_msgs::msg::Twist & speed)
          std::isfinite(speed.angular.y) && std::isfinite(speed.angular.z);
 }
 
-geometry_msgs::msg::Twist transformRobotVelocity(const geometry_msgs::msg::Twist & speed,
+
+geometry_msgs::msg::Twist transformRobotVelocity(
+  const geometry_msgs::msg::Twist & speed,
   const geometry_msgs::msg::TransformStamped & base_from_child)
 {
   if (!finiteTwist(speed)) {
     throw std::invalid_argument("里程计速度含无效数值");
   }
+  
   tf2::Transform transform;
   tf2::fromMsg(base_from_child.transform, transform);
-  const tf2::Vector3 angular =
-    transform.getBasis() * tf2::Vector3(speed.angular.x, speed.angular.y, speed.angular.z);
+  
+  const tf2::Vector3 angular = transform.getBasis() * tf2::Vector3(speed.angular.x, speed.angular.y, speed.angular.z);
+  
   const tf2::Vector3 linear =
     transform.getBasis() * tf2::Vector3(speed.linear.x, speed.linear.y, speed.linear.z) +
     transform.getOrigin().cross(angular);
+  
   geometry_msgs::msg::Twist result;
   result.linear.x = linear.x();
   result.linear.y = linear.y();
@@ -46,6 +53,7 @@ geometry_msgs::msg::Twist transformRobotVelocity(const geometry_msgs::msg::Twist
   result.angular.x = angular.x();
   result.angular.y = angular.y();
   result.angular.z = angular.z();
+  
   if (!finiteTwist(result)) {
     throw std::runtime_error("里程计速度转换到车体坐标系后无效");
   }
@@ -70,7 +78,7 @@ bool finitePose(const geometry_msgs::msg::Pose & pose)
          std::abs(norm - 1.0) < 0.01;
 }
 
-} // 匿名命名空间
+} // namespace
 
 class PathExecutor::Impl
 {
@@ -301,12 +309,16 @@ public:
     }
   }
 
-  bool acceptPath(const nav_msgs::msg::Path & path, PlanIdentity identity)
+  bool acceptPath(
+    const nav_msgs::msg::Path & path,
+    PlanIdentity identity,
+    const std::vector<std::pair<double, double>> & connector_ranges)
   {
     if (emergency_stop_) {
       publishZero();
       return false;
     }
+
     if (!confirmation_(identity)) {
       RCLCPP_WARN(logger_,
         "忽略尚未确认的路径：目标编号=%lu，路径版本=%lu",
@@ -314,27 +326,37 @@ public:
         static_cast<unsigned long>(identity.plan_generation));
       return false;
     }
+
     stop("切换到新执行路径");
+
     identity_ = identity;
+
     try {
       if (path.poses.empty() || path.header.frame_id.empty()) {
         throw std::invalid_argument("无法执行空路径或缺少坐标系的路径");
       }
+
       for (const auto & pose : path.poses) {
         if (!finitePose(pose.pose) ||
             (!pose.header.frame_id.empty() && pose.header.frame_id != path.header.frame_id))
         {
           throw std::invalid_argument("执行路径包含无效位姿或坐标系不一致");
         }
+
       }
-      controller_.setPlan(path);
+
+      controller_.setPlan(path, 0.0, 0.0, connector_ranges);
+
       path_ = path;
+
       RCLCPP_INFO(logger_,
         "开始执行完整路径：目标编号=%lu，路径版本=%lu，路径点数=%zu",
         static_cast<unsigned long>(identity_.goal_id),
         static_cast<unsigned long>(identity_.plan_generation),
         path.poses.size());
+
       state_ = ExecutionState::RUNNING;
+      
       return true;
     } catch (const std::exception & exception) {
       path_.reset();
@@ -364,7 +386,9 @@ public:
     }
   }
 
-  geometry_msgs::msg::Twist readSpeed(const std::string & phase = "求解前",
+
+  geometry_msgs::msg::Twist readSpeed(
+    const std::string & phase = "求解前",
     builtin_interfaces::msg::Time * observation = nullptr)
   {
     std::optional<nav_msgs::msg::Odometry> odom;
@@ -450,16 +474,23 @@ public:
       tolerances_.stopped_speed);
   }
 
-  bool startRecovery(const nav_msgs::msg::Path & route, PlanIdentity identity, bool new_episode)
+
+  bool startRecovery(
+    const nav_msgs::msg::Path & route, 
+    PlanIdentity identity, 
+    bool new_episode)
   {
     stop("进入 Recovery 停车确认");
+
     if (!recovery_config_.enabled || emergency_stop_ || !confirmation_(identity) ||
       route.poses.empty()) {return false;}
+
     if (new_episode || recovery_goal_ != identity.goal_id) {
       recovery_goal_ = identity.goal_id;
       recovery_distance_ = 0;
       recovery_endpoints_.clear();
     }
+    
     if (recovery_distance_ >= recovery_config_.total_distance) {return false;}
     identity_ = identity;
     path_ = route;
@@ -955,8 +986,8 @@ public:
         controller_.notifyZeroCommandPublished();
       }
 
+
       nav_msgs::msg::Path predicted_path;
-      auto output = controller_.computeVelocityCommands(pose, speed, &predicted_path).twist;   // 正常导航是twiststamped, 这里只取twist
 
       auto command = controller_.computeVelocityCommands(pose, speed);
       if (std::chrono::duration<double>(TaskManager::Clock::now() - began).count() >control_timeout_ ||
@@ -1119,10 +1150,15 @@ PathExecutor::PathExecutor(const rclcpp::Node::SharedPtr & node,
 
 PathExecutor::~PathExecutor() = default;
 
-bool PathExecutor::acceptPath(const nav_msgs::msg::Path & path, PlanIdentity identity)
+
+bool PathExecutor::acceptPath(
+  const nav_msgs::msg::Path & path,
+  PlanIdentity identity,
+  const std::vector<std::pair<double, double>> & connector_ranges)
 {
-  return impl_->acceptPath(path, identity);
+  return impl_->acceptPath(path, identity, connector_ranges);
 }
+
 
 bool PathExecutor::startRecovery(const nav_msgs::msg::Path & route, PlanIdentity identity, bool new_episode)
 {

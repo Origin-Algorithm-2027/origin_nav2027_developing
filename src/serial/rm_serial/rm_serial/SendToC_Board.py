@@ -102,7 +102,7 @@ class SNode(Node):
 
         #-----------------------模式相关数据---------------------------#
         self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
-        self.pass_bumpy_mode = 0            # 是否正在gimbal_region_callback过颠簸路段      ------过洞模式（）
+        self.pass_special_region = 0            # 是否正在gimbal_region_callback过颠簸路段      ------过洞模式（）
         self.hit_buff = 0                   # 是否进入击打能量机关模式
         self.hit_middle = 0                   # 是否进入基地小吊射
         self.pitch = 0                      # pitch为打人模式还是前哨模式
@@ -148,15 +148,15 @@ class SNode(Node):
 
     def chassis_mode_callback(self,msg:GimbalRegionCmd):
         self.chassis_mode = msg.chassis_mode
-        self.pass_bumpy_mode = msg.pass_special_region
+        self.pass_special_region = msg.pass_special_region
         self.yaw_angle_follow_head =msg.pass_region_angle
-        if self.chassis_mode == 2 and self.pass_bumpy_mode == 0 : # 离开颠簸路段
+        if self.chassis_mode == 2 and self.pass_special_region == 0 : # 离开颠簸路段
             self.in_region = False
             self.exp_gimbal_angle = 0.0
-        elif self.chassis_mode == 1 and self.pass_bumpy_mode == 1 and self.yaw_angle_follow_head == 500.0: # 需要停止小陀螺
+        elif self.chassis_mode == 1 and self.pass_special_region == 1 and self.yaw_angle_follow_head == 500.0: # 需要停止小陀螺
             self.in_region = False
             self.exp_gimbal_angle = self.yaw_C_board
-        elif self.chassis_mode == 1 and self.pass_bumpy_mode == 1 and not self.in_region:
+        elif self.chassis_mode == 1 and self.pass_special_region == 1 and not self.in_region:
             self.in_region = True
             self.exp_gimbal_angle = msg.pass_region_angle + self.yaw_C_board
         
@@ -216,7 +216,7 @@ class SNode(Node):
         field_values = [
             
             (self.chassis_mode,'B'),
-            (self.pass_bumpy_mode,'B'),
+            (self.pass_special_region,'B'),
             (0,'B'),
             (self.pitch, 'B'),
             (self.request_state,'B'),
@@ -236,7 +236,9 @@ class SNode(Node):
 
             (self.vx, 'f'),
             (self.vy, 'f'),
-            (self.exp_gimbal_angle - 180,'f'), 
+            # (0.0, 'f'),
+            # (0.0, 'f'),
+            (self.exp_gimbal_angle - 180.0,'f'), 
 
             (self.super_cap_mode, 'B'),
             (self.reach_hero, 'B'),

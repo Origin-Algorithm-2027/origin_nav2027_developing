@@ -21,30 +21,20 @@ def generate_launch_description():
         global_params = yaml.safe_load(f)
     use_fake_referee_yaml = global_params.get('use_fake_referee',True)
     self_color_yaml = str(global_params.get('self_color','red')).lower()
-    map_cfg = global_params.get('map', {})
 
-    map_red_name = map_cfg.get('red')
-    map_blue_name = map_cfg.get('blue')
-    map_red_path = os.path.join(bringup_dir, 'map', map_red_name)
-    map_blue_path = os.path.join(bringup_dir, 'map', map_blue_name)
+    # rviz 与 map 不分红蓝，全局各一份
+    rviz_name = global_params.get('rviz', 'default_view.rviz')
+    rviz_path = os.path.join(bringup_dir, 'rviz', rviz_name)
 
-    pcd_map_config = global_params.get('pcd_map', {})
-    pcd_map_red_name = pcd_map_config.get('red')
-    pcd_map_blue_name = pcd_map_config.get('blue')
-    pcd_map_red_path = os.path.join(bringup_dir, 'pcd_map', pcd_map_red_name)
-    pcd_map_blue_path = os.path.join(bringup_dir, 'pcd_map', pcd_map_blue_name)
+    map_name = global_params.get('map', '601_left.yaml')
+    map_path = os.path.join(bringup_dir, 'map', map_name)
 
+    # region_map 仍按红蓝二选一
     region_map_config = global_params.get('region_map', {})
     region_map_red_name = region_map_config.get('red')
     region_map_blue_name = region_map_config.get('blue')
     region_map_red_path = os.path.join(region_behavior_dir, 'config', region_map_red_name)
     region_map_blue_path = os.path.join(region_behavior_dir, 'config', region_map_blue_name)
-
-    rviz_cfg = global_params.get('rviz', {})
-    rviz_red_name = rviz_cfg.get('red', 'default_view.rviz')
-    rviz_blue_name = rviz_cfg.get('blue', 'nav2_blue.rviz')
-    rviz_red_path = os.path.join(bringup_dir, 'rviz', rviz_red_name)
-    rviz_blue_path = os.path.join(bringup_dir, 'rviz', rviz_blue_name)
 
     buff_cfg = global_params.get('buff', {})
     buff_red = buff_cfg.get('red',{})
@@ -139,26 +129,13 @@ def generate_launch_description():
         ],
     )
 
-    start_rviz_red = Node(
+    # 不分红蓝：只起一个 rviz，配置取自 global_config.yaml 的 rviz 字段
+    start_rviz = Node(
         package="rviz2",
         executable="rviz2",
         namespace='',
-        arguments=["-d", rviz_red_path],
+        arguments=["-d", rviz_path],
         output="screen",
-        condition=IfCondition(PythonExpression(["'", self_color, "' == 'red'"])),
-        remappings=[
-            ("/tf", "tf"),
-            ("/tf_static", "tf_static"),
-        ],
-    )
-
-    start_rviz_blue = Node(
-        package="rviz2",
-        executable="rviz2",
-        namespace='',
-        arguments=["-d", rviz_blue_path],
-        output="screen",
-        condition=IfCondition(PythonExpression(["'", self_color, "' == 'blue'"])),
         remappings=[
             ("/tf", "tf"),
             ("/tf_static", "tf_static"),
@@ -199,37 +176,22 @@ def generate_launch_description():
         )
     
 
-    load_map_server_red = IncludeLaunchDescription(
+    # 不分红蓝：地图只有一个来源，路径取自 global_config.yaml 的 map 字段
+    load_map_server = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
             get_package_share_directory('map_server'), 'launch', 'map_server.launch.py')),
         launch_arguments={
-            'map': os.path.join(bringup_dir, 'map', 'whr.yaml'),
+            'map': map_path,
             'use_sim_time': 'false',
             'params_file': nav_params_file,
         }.items(),
     )
 
 
-    # load_map_server_blue = make_map_server_loader(
-    #     map_blue_path,
-    #     ["'", self_color, "' == 'blue'"]
-    # )
-
-    selected_pcd_map_path = (
-        pcd_map_red_path if self_color_yaml == 'red' else pcd_map_blue_path
-    )
-
     selected_region_map_path = (
         region_map_red_path if self_color_yaml == 'red' else region_map_blue_path
     )
 
-
-    sc_loc = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            get_package_share_directory('sc_relocalization')+"/launch/run.launch.py"
-        ),
-        launch_arguments={'map_path': selected_pcd_map_path}.items()
-    )
 
     fake_baselink = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -305,10 +267,8 @@ def generate_launch_description():
             container,
             referee_fake,
             tf,
-            start_rviz_red,
-            start_rviz_blue,   
-            load_map_server_red,
-            # load_map_server_blue,
+            start_rviz,
+            load_map_server,
             fake_baselink,
             # cmd_vel_speed_test,
             # region,
@@ -322,3 +282,5 @@ def generate_launch_description():
         ]
     )
     
+
+

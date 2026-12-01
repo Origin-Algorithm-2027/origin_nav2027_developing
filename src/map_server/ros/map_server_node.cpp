@@ -139,7 +139,7 @@ public:
       // 沿用原输入规则：纯文件名从定位包的 PCD 目录读取，带目录的路径保持原义。
       if (!file.is_absolute() && !file.has_parent_path())
       {
-        files.static_pcd = "/home/ubuntu/jazzy/sim_origion_nav/PCD/" + files.static_pcd; 
+        files.static_pcd = "/home/sb/nav2027_origin/" + files.static_pcd; 
       }
     }
     if (dynamic_enabled && files.static_pcd.empty())
