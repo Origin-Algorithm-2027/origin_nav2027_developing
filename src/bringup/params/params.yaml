@@ -163,7 +163,7 @@ topology_planner:
     use_sim_time: false
     TopoPlanner:
       use_topology: true
-      topology_yaml: "topo12_1.yaml"
+      topology_yaml: "12_3whr2.yaml"
       allow_nearest_region_fallback: false  # 起终点不属于任何区域时，是否允许选择最近区域
       region_boundary_tolerance: 0.03       # m，识别点是否位于 Region 边界时的容差
       region_constraint_tolerance: 0.15     # m，路径区域归属复检的边界容差；不放宽障碍碰撞限制
