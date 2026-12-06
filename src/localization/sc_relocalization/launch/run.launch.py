@@ -9,7 +9,7 @@ def generate_launch_description():
     # Package paths
     sc_pkg_share = get_package_share_directory('sc_relocalization')
 
-    default_map_path = "/home/sb/origin_nav2026_developing/601-0616.pcd_db"
+    default_map_path = "/home/sb/nav2027_origin/2026_11_26.pcd_db"
 
     # 默认 config 路径
     default_config_path = os.path.join(

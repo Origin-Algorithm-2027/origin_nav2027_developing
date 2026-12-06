@@ -305,7 +305,7 @@ int ConnectorExecutor::observePose(
 
       const double robot_yaw = std::atan2(r10, r00);
       const double connector_yaw = std::atan2(region.uy, region.ux);
-      const double yaw_error = std::remainder(connector_yaw + PI - robot_yaw, 2.0 * PI);   // 归一化到-pi到pi
+      const double yaw_error = std::remainder(connector_yaw  - robot_yaw, 2.0 * PI);   // 归一化到-pi到pi
 
       angle = static_cast<float>(yaw_error * 180.0 / PI);
       state = 1;

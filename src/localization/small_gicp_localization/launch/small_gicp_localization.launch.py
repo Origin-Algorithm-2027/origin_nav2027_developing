@@ -16,7 +16,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "pcd_file",
                 description="Absolute path of the target PCD map",
-                default_value="/home/sb/origin_nav2026_developing/red_no_roof.pcd"
+                default_value="/home/sb/nav2027_origin/2026_12_03.pcd"
             ),
             DeclareLaunchArgument(
                 "cloud_topic",

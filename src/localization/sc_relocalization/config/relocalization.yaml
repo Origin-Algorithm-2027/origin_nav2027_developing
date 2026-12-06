@@ -2,15 +2,10 @@ relocalization_module:
   # --- coarse-search switch ---
   # true : 走 RingKey -> SC -> (Cart) -> GICP 完整流程 (默认)
   # false: 跳过粗匹配,直接用下方 initial_pose 或 /initialpose 作为初值喂给 GICP
-  use_sc_coarse: false
+  use_sc_coarse: true # 12_3whr: RingKey -> SC -> GICP 全局重定位
 
-  # 启动初值 (仅在 use_sc_coarse=false 或希望加速首次定位时使用)
-  # 注释整个 initial_pose 块即可禁用; /initialpose topic 在运行时仍可覆盖
-  initial_pose:
-    x:   0.0
-    y:   0.0
-    z:   0.0
-    yaw: 0.0
+  # 12_3whr: 全局重定位不用启动初值, 原 initial_pose 块已删除
+  # 需要人工初值时在 RViz 用 "2D Pose Estimate" 发 /initialpose
 
   ringkey_top_k : 20  # KD-tree 取 topK
   sc_top_k: 12     # SC 精匹配保留 topM
