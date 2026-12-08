@@ -13,9 +13,9 @@ map_server:
     grid_margin_factor: 0.7071067811865476  # 栅格离散余量系数；乘地图分辨率得到米，当前值为半格对角线
     update_frequency: 10.0                  # Hz，地图后台更新频率；障碍未变化时复用已有 EDT
 
-    dynamic_obstacles_enabled: false
+    amic_obsdyntacles_enabled: false
     cloud_topic: /livox/scan          # /cloud_registered
-    static_pcd: "2026_11_26.pcd"
+    static_pcd: "2026_12_03.pcd"
     cloud_timeout: 0.5                # s，点云观测超过此时间视为过期
     tf_wait_timeout: 0.15             # s，点云按观测时间查询 TF 时允许的等待时限
     max_cloud_points: 200000          # 原始仿真帧为 60000 点；与 MapServer 默认输入预算一致，超限仍拒绝
@@ -24,9 +24,9 @@ map_server:
     accumulate_duration: 0.35         # s，点云累积时间窗口
     roi:
       min_radius: 0.4  # m，相对机器人位置的检测内半径，过滤近身点
-      max_radius: 8.0  # m，相对机器人位置的检测外半径
-      min_z: 0.0       # m，相对机器人位置的检测高度下限
-      max_z: 0.8       # m，相对机器人位置的检测高度上限
+      max_radius: 5.0  # m，相对机器人位置的检测外半径
+      min_z: 0.1      # m，相对机器人位置的检测高度下限
+      max_z: 0.8      # m，相对机器人位置的检测高度上限
     voxel_size: 0.03                # m，当前点云的体素降采样尺寸
     static_voxel_size: 0.05         # m，静态参考 PCD 的体素降采样尺寸
     static_distance_threshold: 0.2  # m，与静态 PCD 最近点距离超过此值才视作动态候选
@@ -39,8 +39,8 @@ map_server:
     memory:
       hit_rate: 5.0             # 每秒增加的障碍置信度，累计命中使障碍生效
       decay_rate: 0.7           # 每秒衰减的障碍置信度，未持续命中则逐渐消退
-      on_threshold: 0.6         # 置信度达到此值后认定为障碍，范围 0～1
-      off_threshold: 0.25       # 置信度降至此值后清除；应低于 on_threshold，防止反复闪烁
+      on_threshold: 0.8     # 置信度达到此值后认定为障碍，范围 0～1
+      off_threshold: 0.1      # 置信度降至此值后清除；应低于 on_threshold，防止反复闪烁
       obstacle_timeout: 1.0     # s，超过此时间未再次命中，强制清除该动态障碍
       maximum_evidence_dt: 0.2  # s，单次命中最多计入的时间，避免长时间断流后置信度突增
 
@@ -163,7 +163,7 @@ topology_planner:
     use_sim_time: false
     TopoPlanner:
       use_topology: true
-      topology_yaml: "12_3whr2.yaml"
+      topology_yaml: "topo12_3whr2.yaml"
       allow_nearest_region_fallback: false  # 起终点不属于任何区域时，是否允许选择最近区域
       region_boundary_tolerance: 0.03       # m，识别点是否位于 Region 边界时的容差
       region_constraint_tolerance: 0.15     # m，路径区域归属复检的边界容差；不放宽障碍碰撞限制

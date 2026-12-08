@@ -258,7 +258,7 @@ def generate_launch_description():
         [
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
-            #modify,
+            modify,
             livox_ros_driver2,
             #gicp,
             rm_serial,

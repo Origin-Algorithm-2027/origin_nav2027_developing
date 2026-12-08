@@ -1,4 +1,4 @@
-> 2026-10-10 论文对照改造：运行路径已统一为 IMU 去畸变到帧末 + Ceres 帧末配准，地图与发布来自内层 ESKF 后验。固定 R 默认启用，自适应 R 与 IMU 短时保持尚未标定、默认关闭。
+> 2026-10-10 论文对222222照改造：运行路径已统一为 IMU 去畸变到帧末 + Ceres 帧末配准，地图与发布来自内层 ESKF 后验。固定 R 默认启用，自适应 R 与 IMU 短时保持尚未标定、默认关闭。
 >
 > 详见 [本轮改造与验证报告](docs/paper_alignment_report_2026-10-10.md)、[点与状态契约](docs/point_state_contract.md)、[几何与协方差](docs/geometry_covariance.md)、[IMU质量与重放](docs/imu_quality.md)。以下原项目介绍中的旧模式不再作为运行配置入口。
 

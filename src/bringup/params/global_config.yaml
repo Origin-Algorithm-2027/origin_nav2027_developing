@@ -1,6 +1,6 @@
 # Global configuration parameters for the robot system
 self_color: red
-use_fake_referee: true
+use_fake_referee: false
 
 rviz: default_view.rviz
 map: 12_3whr.yaml

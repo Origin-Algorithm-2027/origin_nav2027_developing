@@ -15,7 +15,7 @@ map_server:
     update_frequency: 10.0
     dynamic_obstacles_enabled: false
     cloud_topic: /cloud_registered
-    static_pcd: "rmuc2026.pcd"
+    static_pcd: "2026_12_03.pcd"
     cloud_timeout: 0.5
     tf_wait_timeout: 0.15
     max_cloud_points: 200000
