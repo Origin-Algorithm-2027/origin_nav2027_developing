@@ -21,9 +21,11 @@ struct DynamicFilterOptions
 };
 struct DynamicDetection
 {
-  std::vector<DynamicCell> cells;
-  DynamicCloud::Ptr accumulated;
-  DynamicCloud::Ptr filtered;
+    std::vector<DynamicCell> cells;
+
+    DynamicCloud::Ptr accumulated;
+    DynamicCloud::Ptr difference;  // 新增：先验地图差分结果
+    DynamicCloud::Ptr filtered;    // SOR 滤波后的结果
 };
 class DynamicCloudFilter
 {

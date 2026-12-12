@@ -13,9 +13,9 @@ map_server:
     safety_margin: 0.0  # 额外路径余量仍由原有规划/平滑配置施加，避免重复。
     grid_margin_factor: 0.7071067811865476
     update_frequency: 10.0
-    dynamic_obstacles_enabled: false
+    dynamic_obstacles_enabled: true
     cloud_topic: /cloud_registered
-    static_pcd: "2026_12_03.pcd"
+    static_pcd: "2026_12_03_repaired.pcd"
     cloud_timeout: 0.5
     tf_wait_timeout: 0.15
     max_cloud_points: 200000
@@ -26,7 +26,7 @@ map_server:
       min_radius: 0.4
       max_radius: 8.0
       min_z: 0.0
-      max_z: 0.8
+      max_z: 0.3
     voxel_size: 0.03
     static_voxel_size: 0.05
     static_distance_threshold: 0.2

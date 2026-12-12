@@ -137,7 +137,13 @@ DynamicDetection DynamicCloudFilter::detect(const DynamicCloud &accumulated,
       difference->push_back(point);
     }
   }
+
+  // 新增：保存差分点云
+
+  result.difference = difference;
+
   result.filtered = std::make_shared<DynamicCloud>();
+  
   if (difference->size() >= 3)
   {
     pcl::StatisticalOutlierRemoval<pcl::PointXYZ> sor;

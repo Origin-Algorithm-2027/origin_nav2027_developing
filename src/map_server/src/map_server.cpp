@@ -73,6 +73,7 @@ void MapServer::resetLocked()
   accepted_cloud_ = -1;
   allies_.clear();
   enemies_.clear();
+  cloud_debug_.reset();
 }
 void MapServer::advanceTime(double now, double steady)
 {
@@ -184,7 +185,7 @@ DynamicHealth MapServer::getDynamicHealth() const
 MapPublication MapServer::publication() const
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  return {derived_, dynamic_, healthLocked(), input_version_, worker_error_};
+  return {derived_, dynamic_, healthLocked(), input_version_, worker_error_, cloud_debug_};
 }
 std::shared_ptr<const DynamicObstacleView> MapServer::getLatestDynamicObstacles() const
 {
@@ -349,6 +350,14 @@ void MapServer::run()
           cloud_error_ = false;
           cloud_stamp_ = f.observation_stamp_s;
           cloud_received_ = f.received_stamp_s;
+
+              // 新增：保存点云处理结果
+          cloud_debug_ = std::make_shared<CloudDebugSnapshot>(
+            CloudDebugSnapshot{
+              f.observation_stamp_s,
+              detection.difference,
+              detection.filtered
+        });
         }
       }
       std::shared_ptr<const BinaryGrid> mask;

@@ -78,7 +78,6 @@ namespace zjloc
 
     private:
         void reset();
-        void adaCut();
     void AviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg);
     void AuxAviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg);
     void Oust64Handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);

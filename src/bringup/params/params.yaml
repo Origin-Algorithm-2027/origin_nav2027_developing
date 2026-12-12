@@ -13,9 +13,9 @@ map_server:
     grid_margin_factor: 0.7071067811865476  # 栅格离散余量系数；乘地图分辨率得到米，当前值为半格对角线
     update_frequency: 10.0                  # Hz，地图后台更新频率；障碍未变化时复用已有 EDT
 
-    amic_obsdyntacles_enabled: false
+    amic_obsdyntacles_enabled: true
     cloud_topic: /livox/scan          # /cloud_registered
-    static_pcd: "2026_12_03.pcd"
+    static_pcd: "2026_12_03_repaired.pcd"
     cloud_timeout: 0.5                # s，点云观测超过此时间视为过期
     tf_wait_timeout: 0.15             # s，点云按观测时间查询 TF 时允许的等待时限
     max_cloud_points: 200000          # 原始仿真帧为 60000 点；与 MapServer 默认输入预算一致，超限仍拒绝
@@ -29,11 +29,11 @@ map_server:
       max_z: 0.8      # m，相对机器人位置的检测高度上限
     voxel_size: 0.03                # m，当前点云的体素降采样尺寸
     static_voxel_size: 0.05         # m，静态参考 PCD 的体素降采样尺寸
-    static_distance_threshold: 0.2  # m，与静态 PCD 最近点距离超过此值才视作动态候选
+    static_distance_threshold: 0.25  # m，与静态 PCD 最近点距离超过此值才视作动态候选
     sor:
       neighbors: 12           # 统计离群点滤波使用的邻居点数
       stddev_multiplier: 2.0  # 离群点滤波的标准差倍数；越小过滤越严格
-    min_density_per_m2: 400.0            # 点/m²，二维栅格内保留为障碍所需的最小点密度
+    min_density_per_m2: 1000.0          # 点/m²，二维栅格内保留为障碍所需的最小点密度
     component_connection_distance: 0.55  # m，连通域分析前形态学连接的距离尺度
     min_component_area: 0.0075           # m²，保留的最小障碍连通域面积
     memory:

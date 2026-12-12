@@ -1,8 +1,6 @@
 # 引入该目录下的.cmake文件
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
-include_directories(${CMAKE_SOURCE_DIR}/../devel/include) # 引用ros生成的msg header
-
 
 #       system config
 message("Current CPU archtecture: ${CMAKE_SYSTEM_PROCESSOR}")
@@ -67,11 +65,6 @@ link_directories(${CERES_LIBRARY_DIRS})
 # yaml-cpp
 find_package(yaml-cpp REQUIRED)
 include_directories(${yaml-cpp_INCLUDE_DIRS})
-
-# livox_ros_driver2
-find_package(livox_ros_driver2 REQUIRED)
-add_definitions(-DLIVOX_ROS2_DRIVER)
-
 
 # 其他thirdparty下的内容
 include_directories(${PROJECT_SOURCE_DIR}/thirdparty/)

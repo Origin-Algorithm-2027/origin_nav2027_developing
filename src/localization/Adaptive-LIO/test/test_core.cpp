@@ -104,13 +104,44 @@ try {
     quality.residuals=10;check(!AcceptMatch(quality,50,s,s.nav.GetSE3(),Mat6d::Identity()*.01,100,score),"weak support");
     quality.residuals=100;quality.final_cost=20;check(!AcceptMatch(quality,50,s,s.nav.GetSE3(),Mat6d::Identity()*.01,100,score),"diverging solve");
     struct Point{double timestamp;Vec3d raw_point=Vec3d::Zero();};
+    std::vector<Point> unordered = {
+        {2.0, Vec3d(1, 0, 0)}, {1.0}, {std::numeric_limits<double>::quiet_NaN()},
+        {2.0, Vec3d(2, 0, 0)}, {0.0, Vec3d(0, std::numeric_limits<double>::infinity(), 0)}
+    };
+    auto main_points = unordered;
+    RemoveNonFinitePoints(main_points);
+    check(main_points.size() == 3 && main_points[0].timestamp == 2.0 &&
+          main_points[1].timestamp == 1.0 && main_points[2].raw_point.x() == 2.0,
+          "main point filtering changed the input order");
+    SortFinitePoints(unordered);
+    check(unordered.size() == 3 && unordered[0].timestamp == 1.0 &&
+          unordered[1].raw_point.x() == 1.0 && unordered[2].raw_point.x() == 2.0,
+          "auxiliary point filtering lost timestamp order or tie order");
     std::vector<Point> points={{1.1},{1.3},{1.0},{1.2},{.9},{std::numeric_limits<double>::quiet_NaN()}};
     SortFinitePoints(points);check(points.size()==5,"finite points");size_t cursor=0;
     std::vector<Point> first,second;CropAuxPoints(points,cursor,1.0,1.2,0,first);
     check(first.size()==2 && points[cursor].timestamp==1.2,"half open boundary");
     CropAuxPoints(points,cursor,1.2,1.4,0,second);check(second.size()==2 && cursor==5,"future retention");
     cursor=0;first.clear();CropAuxPoints(points,cursor,1.1,1.3,.1,first);check(first.size()==2,"offset crop");
-    std::cout<<"PASS match support/cost/innovation gates, true fast motion, finite sorted aux, adjacent windows/offset\n";
+    near(first.front().timestamp, 1.1);
+    std::vector<Point> aux_window;
+    cursor = 0;
+    CropAuxPoints(points, cursor, 0.0, 0.5, 0, aux_window);
+    check(cursor == 0 && aux_window.capacity() == 0, "future-only packet allocated storage");
+    CropAuxPoints(points, cursor, .91, .99, 0, aux_window);
+    check(cursor == 1 && aux_window.capacity() == 0, "gap consumed future points or allocated storage");
+    CropAuxPoints(points, cursor, 1.0, 1.2, 0, aux_window);
+    const std::vector<Point> next_packet = {{1.2}, {1.3}, {1.4}};
+    cursor = 0;
+    CropAuxPoints(next_packet, cursor, 1.0, 1.4, 0, aux_window);
+    check(cursor == 2 && aux_window.size() == 4, "second packet lost earlier points or consumed the end boundary");
+    near(aux_window.front().timestamp, 1.0);
+    near(aux_window.back().timestamp, 1.3);
+    std::vector<Point> expired;
+    cursor = 0;
+    CropAuxPoints(points, cursor, 2.0, 2.5, 0, expired);
+    check(cursor == points.size() && expired.capacity() == 0, "expired packet allocated storage");
+    std::cout<<"PASS match gates, true fast motion, aux crop boundaries/offset, empty windows and packet accumulation\n";
     ESKFD inner,outer;auto anchor=initial().state;inner.RestoreSnapshot(anchor);
     auto left=sample(1,Vec3d(.2,0,9.81)),right=sample(1.005,Vec3d(.8,0,9.81));
     check(PropagateInterval(inner,left,right,1.002),"inner partial interval");

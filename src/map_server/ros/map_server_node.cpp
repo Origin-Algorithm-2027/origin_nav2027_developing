@@ -8,6 +8,7 @@
 #include "map_server/ros_adapters.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "tf2_ros/transform_listener.hpp"
+#include <pcl_conversions/pcl_conversions.h>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -112,7 +113,7 @@ public:
     tf_wait_ = declare_parameter("tf_wait_timeout", 0.15);
     if (!std::isfinite(tf_wait_) || tf_wait_ <= 0)
       throw std::invalid_argument("Invalid TF wait timeout");
-    const bool dynamic_enabled = declare_parameter("dynamic_obstacles_enabled", false);
+    const bool dynamic_enabled = declare_parameter("dynamic_obstacles_enabled", true);
     StaticMapFiles files{declare_parameter("yaml_filename", std::string{}),
                          declare_parameter("region_yaml", std::string{}),
                          declare_parameter("height_yaml", std::string{}),
@@ -164,6 +165,15 @@ public:
     debug_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map_server/costmap", qos);
     map_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map", qos);
     esdf_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map_server/esdf_grid", qos);
+    difference_cloud_pub_ =
+    create_publisher<sensor_msgs::msg::PointCloud2>(
+        "/map_server/difference_cloud",
+        rclcpp::SensorDataQoS().keep_last(1));
+
+    filtered_cloud_pub_ =
+    create_publisher<sensor_msgs::msg::PointCloud2>(
+        "/map_server/filtered_cloud",
+        rclcpp::SensorDataQoS().keep_last(1));
     esdf_timer_ = create_wall_timer(std::chrono::milliseconds(200), [this] { publishEsdf(); });
     publishStatic();
     if (dynamic_enabled)
@@ -217,6 +227,39 @@ public:
   }
 
 private:
+  void publishDebugCloud(
+    const DynamicCloud::ConstPtr &cloud,
+    const rclcpp::Publisher<
+        sensor_msgs::msg::PointCloud2>::SharedPtr &publisher,
+    const rclcpp::Time &stamp)
+{
+    // 1. 创建ROS点云消息
+    sensor_msgs::msg::PointCloud2 msg;
+
+    // 2. 将PCL点云转换为ROS点云
+    if (cloud)
+    {
+        pcl::toROSMsg(*cloud, msg);
+    }
+    else
+    {
+        // 数据失效时发布空点云
+        DynamicCloud empty_cloud;
+        empty_cloud.width = 0;
+        empty_cloud.height = 1;
+
+        pcl::toROSMsg(empty_cloud, msg);
+    }
+
+    // 3. 设置点云坐标系
+    msg.header.frame_id = "map";
+
+    // 4. 设置点云时间戳
+    msg.header.stamp = stamp;
+
+    // 5. 发布点云
+    publisher->publish(msg);
+}
   void tick()
   {
     const double time = now().seconds(), steady = steadySeconds();
@@ -270,10 +313,63 @@ private:
     header.stamp = now();
     // 动态层独立发布；派生消息记录自身使用的动态版本，状态消息确认发布水位。
     const auto publication = server_->publication();
-    const auto maps = publication.maps;
-    const auto dynamic = publication.dynamic;
-    const auto &health = publication.health;
-    const auto &error = publication.worker_error;
+
+// ==================== 新增代码 ====================
+
+// 只有点云数据有效时，才使用点云快照
+const auto cloud_debug =
+    publication.health.cloud == SourceStatus::VALID
+    ? publication.cloud_debug
+    : nullptr;
+
+// 判断是否有新的点云快照
+if (cloud_debug != last_cloud_debug_)
+{
+    if (cloud_debug)
+    {
+        // 获取原始点云观测时间戳
+        rclcpp::Time stamp(
+            static_cast<int64_t>(
+                cloud_debug->stamp_s * 1e9),
+            RCL_ROS_TIME);
+
+        // 发布原始差分点云
+        publishDebugCloud(
+            cloud_debug->difference,
+            difference_cloud_pub_,
+            stamp);
+
+        // 发布SOR滤波后的点云
+        publishDebugCloud(
+            cloud_debug->filtered,
+            filtered_cloud_pub_,
+            stamp);
+    }
+    else
+    {
+        // 数据失效，发送空点云
+        publishDebugCloud(
+            nullptr,
+            difference_cloud_pub_,
+            now());
+
+        publishDebugCloud(
+            nullptr,
+            filtered_cloud_pub_,
+            now());
+    }
+
+    // 记录当前发布的快照
+    last_cloud_debug_ = cloud_debug;
+}
+
+// ==================== 新增结束 ====================
+
+// 下面保持原有代码不变
+const auto maps = publication.maps;
+const auto dynamic = publication.dynamic;
+const auto &health = publication.health;
+const auto &error = publication.worker_error;
     if (!error.empty())
       RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "地图派生计算异常：%s",
                             error.c_str());
@@ -434,6 +530,17 @@ private:
   uint64_t visualized_{0}, debug_version_{0};
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr esdf_pub_;
   rclcpp::TimerBase::SharedPtr timer_, esdf_timer_;
+    // 原始差分点云发布器
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
+      difference_cloud_pub_;
+
+  // SOR滤波后的点云发布器
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
+      filtered_cloud_pub_;
+
+  // 记录上一次发布的点云快照
+  std::shared_ptr<const CloudDebugSnapshot>
+      last_cloud_debug_;
 };
 } // namespace map_server
 int main(int argc, char **argv)
