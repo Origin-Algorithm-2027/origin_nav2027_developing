@@ -340,7 +340,8 @@ void MapServer::run()
             throw std::runtime_error("Cloud accumulation budget exceeded");
           accumulated += *frame.cloud;
         }
-        auto detection = filter_->detect(accumulated, *fresh, f.robot_map, window);
+        auto detection = filter_->detect(accumulated, *fresh, f.robot_map, window,
+                                         nearest_debug_.load(std::memory_order_relaxed));
         memory_.observe(detection.cells, f.observation_stamp_s, f.received_stamp_s);
         cloud_ms = elapsed(begun);
         std::lock_guard<std::mutex> lock(mutex_);
@@ -356,8 +357,9 @@ void MapServer::run()
             CloudDebugSnapshot{
               f.observation_stamp_s,
               detection.difference,
-              detection.filtered
-        });
+              detection.filtered,
+              detection.distances,
+              detection.matches});
         }
       }
       std::shared_ptr<const BinaryGrid> mask;

@@ -3,7 +3,7 @@ self_color: red
 use_fake_referee: false
 
 rviz: default_view.rviz
-map: 12_3whr.yaml
+map: 1212.yaml
 
 # region_map 保留红蓝（区域语义图按半场划分，红蓝不对称）
 region_map:

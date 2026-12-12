@@ -165,6 +165,13 @@ public:
     debug_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map_server/costmap", qos);
     map_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map", qos);
     esdf_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map_server/esdf_grid", qos);
+    if (dynamic_enabled)
+      prior_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+          "/map_server/static_cloud", qos);
+    distance_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+        "/map_server/nearest_distance_cloud", rclcpp::SensorDataQoS().keep_last(1));
+    matches_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+        "/map_server/nearest_static_cloud", rclcpp::SensorDataQoS().keep_last(1));
     difference_cloud_pub_ =
     create_publisher<sensor_msgs::msg::PointCloud2>(
         "/map_server/difference_cloud",
@@ -227,8 +234,9 @@ public:
   }
 
 private:
+  template <typename Cloud = DynamicCloud>
   void publishDebugCloud(
-    const DynamicCloud::ConstPtr &cloud,
+    const typename Cloud::ConstPtr &cloud,
     const rclcpp::Publisher<
         sensor_msgs::msg::PointCloud2>::SharedPtr &publisher,
     const rclcpp::Time &stamp)
@@ -244,7 +252,7 @@ private:
     else
     {
         // 数据失效时发布空点云
-        DynamicCloud empty_cloud;
+        Cloud empty_cloud;
         empty_cloud.width = 0;
         empty_cloud.height = 1;
 
@@ -312,6 +320,9 @@ private:
     header.frame_id = "map";
     header.stamp = now();
     // 动态层独立发布；派生消息记录自身使用的动态版本，状态消息确认发布水位。
+    const bool show_distance = distance_pub_->get_subscription_count() != 0;
+    const bool show_matches = matches_pub_->get_subscription_count() != 0;
+    server_->setNearestDebug(show_distance || show_matches);
     const auto publication = server_->publication();
 
 // ==================== 新增代码 ====================
@@ -333,6 +344,11 @@ if (cloud_debug != last_cloud_debug_)
                 cloud_debug->stamp_s * 1e9),
             RCL_ROS_TIME);
 
+        if (show_distance && cloud_debug->distances)
+            publishDebugCloud<DistanceCloud>(cloud_debug->distances, distance_pub_, stamp);
+        if (show_matches && cloud_debug->matches)
+            publishDebugCloud(cloud_debug->matches, matches_pub_, stamp);
+
         // 发布原始差分点云
         publishDebugCloud(
             cloud_debug->difference,
@@ -348,6 +364,10 @@ if (cloud_debug != last_cloud_debug_)
     else
     {
         // 数据失效，发送空点云
+        if (show_distance)
+            publishDebugCloud<DistanceCloud>(nullptr, distance_pub_, now());
+        if (show_matches)
+            publishDebugCloud(nullptr, matches_pub_, now());
         publishDebugCloud(
             nullptr,
             difference_cloud_pub_,
@@ -503,6 +523,14 @@ const auto &error = publication.worker_error;
     for (auto v : static_->occupancy.data)
       debug.data.push_back(v ? 100 : 0);
     map_pub_->publish(std::move(debug));
+
+    // Keep the complete KD-tree input for late-joining RViz subscribers.
+    if (prior_cloud_pub_)
+    {
+      const auto cloud = server_->getStaticCloud();
+      if (cloud)
+        publishDebugCloud(cloud, prior_cloud_pub_, now());
+    }
   }
 
   tf2_ros::Buffer tf_;
@@ -524,6 +552,7 @@ const auto &error = publication.worker_error;
   rclcpp::Publisher<msg::DerivedMap>::SharedPtr derived_pub_;
   uint64_t dynamic_version_{0};
   rclcpp::Publisher<msg::StaticMap>::SharedPtr static_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr prior_cloud_pub_;
   rclcpp::Publisher<msg::MapStatus>::SharedPtr status_pub_;
   rclcpp::Publisher<msg::DynamicObstacles>::SharedPtr dynamic_pub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr debug_pub_, map_pub_;
@@ -533,6 +562,7 @@ const auto &error = publication.worker_error;
     // 原始差分点云发布器
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
       difference_cloud_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr distance_pub_, matches_pub_;
 
   // SOR滤波后的点云发布器
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr

@@ -104,7 +104,7 @@ DynamicCloud::Ptr DynamicCloudFilter::prepare(const DynamicCloud &cloud,
 }
 DynamicDetection DynamicCloudFilter::detect(const DynamicCloud &accumulated,
                                             const DynamicCloud &fresh, const Eigen::Vector3d &robot,
-                                            const DynamicGrid &grid)
+                                            const DynamicGrid &grid, bool capture_nearest)
 {
   DynamicCloud cropped;
   cropped.reserve(accumulated.size());
@@ -120,19 +120,38 @@ DynamicDetection DynamicCloudFilter::detect(const DynamicCloud &accumulated,
   auto difference = std::make_shared<DynamicCloud>();
   std::vector<int> nearest(1);
   std::vector<float> distance(1);
-  const auto is_dynamic = [&](const pcl::PointXYZ &point)
+  if (capture_nearest)
+  {
+    result.distances = std::make_shared<DistanceCloud>();
+    result.matches = std::make_shared<DynamicCloud>();
+    result.distances->reserve(result.accumulated->size());
+    result.matches->reserve(result.accumulated->size());
+  }
+  const auto is_dynamic = [&](const pcl::PointXYZ &point, bool record = false)
   {
     const pcl::PointXYZ &query = point;
     if (!pcl::isFinite(query))
     {
       throw std::runtime_error("Nonfinite static PCD transform");
     }
-    return static_tree_.nearestKSearch(query, 1, nearest, distance) != 1 ||
-           distance[0] > options_.static_distance * options_.static_distance;
+    const bool found = static_tree_.nearestKSearch(query, 1, nearest, distance) == 1;
+    if (record)
+    {
+      // Only accumulated queries are visualized. Intensity is in metres, -1 on failure.
+      pcl::PointXYZI sample;
+      sample.x = point.x;
+      sample.y = point.y;
+      sample.z = point.z;
+      sample.intensity = found ? std::sqrt(distance[0]) : -1.0f;
+      result.distances->push_back(sample);
+      if (found)
+        result.matches->push_back((*static_cloud_)[nearest[0]]);
+    }
+    return !found || distance[0] > options_.static_distance * options_.static_distance;
   };
   for (const auto &point : *result.accumulated)
   {
-    if (is_dynamic(point))
+    if (is_dynamic(point, capture_nearest))
     {
       difference->push_back(point);
     }

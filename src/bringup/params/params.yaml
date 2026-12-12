@@ -13,9 +13,9 @@ map_server:
     grid_margin_factor: 0.7071067811865476  # 栅格离散余量系数；乘地图分辨率得到米，当前值为半格对角线
     update_frequency: 10.0                  # Hz，地图后台更新频率；障碍未变化时复用已有 EDT
 
-    amic_obsdyntacles_enabled: true
+    dynamic_obstacles_enabled: true
     cloud_topic: /livox/scan          # /cloud_registered
-    static_pcd: "2026_12_03_repaired.pcd"
+    static_pcd: "2026_12_03.pcd"
     cloud_timeout: 0.5                # s，点云观测超过此时间视为过期
     tf_wait_timeout: 0.15             # s，点云按观测时间查询 TF 时允许的等待时限
     max_cloud_points: 200000          # 原始仿真帧为 60000 点；与 MapServer 默认输入预算一致，超限仍拒绝
@@ -163,7 +163,7 @@ topology_planner:
     use_sim_time: false
     TopoPlanner:
       use_topology: true
-      topology_yaml: "topo12_3whr2.yaml"
+      topology_yaml: "1212_topo.yaml"
       allow_nearest_region_fallback: false  # 起终点不属于任何区域时，是否允许选择最近区域
       region_boundary_tolerance: 0.03       # m，识别点是否位于 Region 边界时的容差
       region_constraint_tolerance: 0.15     # m，路径区域归属复检的边界容差；不放宽障碍碰撞限制

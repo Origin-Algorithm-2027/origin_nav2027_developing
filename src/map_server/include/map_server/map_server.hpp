@@ -4,6 +4,7 @@
 #include "map_server/dynamic_cloud_filter.hpp"
 #include "map_server/static_map.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -49,6 +50,8 @@ struct CloudDebugSnapshot
 
   // SOR 滤波后的点云
   DynamicCloud::ConstPtr filtered;
+  DistanceCloud::ConstPtr distances;
+  DynamicCloud::ConstPtr matches;
 };
 
 struct MapPublication
@@ -71,6 +74,11 @@ public:
   explicit MapServer(MapServerConfig config = {});
 
   ~MapServer();
+
+  void setNearestDebug(bool enabled)
+  {
+    nearest_debug_.store(enabled, std::memory_order_relaxed);
+  }
 
   bool loadStaticMap(const StaticMapFiles &files);
 
@@ -98,6 +106,11 @@ public:
       const Eigen::Vector2d &map_xy) const;
 
   std::shared_ptr<const StaticMap> getStaticMap() const;
+  DynamicCloud::ConstPtr getStaticCloud() const
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return filter_ ? filter_->staticCloud() : nullptr;
+  }
 
   std::shared_ptr<const DerivedMaps> getDerivedMaps() const;
 
@@ -177,6 +190,7 @@ private:
 
   // 新增：保存最新的点云差分与 SOR 滤波结果
   std::shared_ptr<const CloudDebugSnapshot> cloud_debug_;
+  std::atomic<bool> nearest_debug_{false};
 };
 
 } // namespace map_server
