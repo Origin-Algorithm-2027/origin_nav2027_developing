@@ -152,6 +152,8 @@ public:
         (CorrectionStale() || (!history_.empty() && history_.back().quality_.degraded));}
     double DegradedSeconds() const {return history_.empty()?0.:history_.back().quality_.degraded_total_seconds;}
     size_t HistorySize() const { return history_.size(); }
+    uint64_t AppliedSequence() const { return sequence_; }
+    double AppliedStamp() const { return anchor_time_; }
     double LastAccepted() const { return last_accepted_; }
 private:
     ESKFD filter_;

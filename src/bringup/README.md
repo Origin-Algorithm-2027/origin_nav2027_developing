@@ -18,6 +18,7 @@ ros2 launch bringup startup.launch.py
 | 节点 / launch | 作用 |
 | --- | --- |
 | `livox_ros_driver2/msg_MID360_launch.py` | 启 MID360 雷达驱动 |
+| `backend/backend.launch.py` | 全局定位，默认 GTSAM，等待 /initialpose，UWB 关闭 |
 | `adaptive_lio/run.launch.py` | 激光惯性里程计，发布 `/odom` 与 TF |
 | `modify_map_to_odom/modify.launch.py` | 建立 `map` 与 `odom` 的关系 |
 | `bringup/tf.launch.py` | 广播 `aft_mapped→livox_frame`、`map→buff`、`map→outpost` |
@@ -28,7 +29,7 @@ ros2 launch bringup startup.launch.py
 | `map_server/map_server.launch.py` | 加载 `map/` 下指定的二维地图，发布 `/map` |
 | `fake_baselink/fake_baselink.launch.py` | 发布 `base_link` |
 
-`startup.launch.py` 中**默认不启动**的内容（源码中处于注释状态）：`point_lio`、`small_gicp_localization`、
+`startup.launch.py` 中**默认不启动**的内容（源码中处于注释状态）：`point_lio`、
 `nav_executor`、`dec_tree` 的 `root` / `root_simple`、`region_behavior`、`check_invincible`、
 `calculate_attack_pose_if_available`、`Sentry_state`，以及 `sc_relocalization`。需要时单独启动，见第 4 节。
 
