@@ -27,16 +27,27 @@ EikonalField propagateEikonal(int width, int height, double resolution,
   int seed, const std::function<void()> & check_cancel,
   const std::vector<std::pair<int, float>> & boundary)
 {
+  return propagateEikonal(width, height, resolution, costs, traversable, seed, check_cancel,
+    boundary, -1);
+}
+
+EikonalField propagateEikonal(int width, int height, double resolution,
+  const std::vector<float> & costs, const std::vector<uint8_t> & traversable,
+  int seed, const std::function<void()> & check_cancel,
+  const std::vector<std::pair<int, float>> & boundary, int source)
+{
   const size_t count = static_cast<size_t>(width) * height;
   if (width < 1 || height < 1 || count > 100000000 || costs.size() != count ||
     traversable.size() != count || seed < 0 || seed >= static_cast<int>(count) ||
-    !traversable[seed] ||
+    !traversable[seed] || source < -1 || source >= static_cast<int>(count) ||
     !std::isfinite(resolution) || resolution <= 0)
   {throw std::invalid_argument("Invalid Eikonal input");}
+  float max_cost = 0;
   for (size_t i = 0; i < count; ++i) {
     if ((i & 1023) == 0) {check_cancel();}
     if (!std::isfinite(costs[i]) || costs[i] <= 0)
     {throw std::invalid_argument("Eikonal costs must be finite and positive");}
+    if (traversable[i]) {max_cost = std::max(max_cost, costs[i]);}
   }
   EikonalField result;
   result.values.assign(count, INF);
@@ -77,12 +88,16 @@ EikonalField propagateEikonal(int width, int height, double resolution,
     };
   if (boundary.empty()) {initialize(seed, 0);}
   else {for (const auto & entry : boundary) {initialize(entry.first, entry.second);}}
+  // 只在起点势值确定后截断。为中点积分、双线性插值和中心差分预留邻域。
+  double cutoff = INF;
   while (!queue.empty()) {
+    if (queue.top().value > cutoff) {break;}
     if ((result.expansions++ & 255) == 0) {check_cancel();}
     const auto entry = queue.top(); queue.pop();
     const int i = entry.index;
     if (entry.value != result.values[i] || accepted[i]) {continue;}
     accepted[i] = 1;
+    if (i == source) {cutoff = entry.value + 8.0 * resolution * max_cost;}
     neighbors(i, [&](int next) {
       if (!traversable[next] || fixed[next] || accepted[next]) {return;}
       const float value = update(next, true);
@@ -92,6 +107,14 @@ EikonalField propagateEikonal(int width, int height, double resolution,
         queue.push({value, next});
       }
     });
+  }
+  result.complete = queue.empty();
+  // 丢弃前沿的试探值，只有已经确定的值可以用于残差检查和梯度提取。
+  if (!result.complete) {
+    for (size_t i = 0; i < count; ++i) {
+      if ((i & 1023) == 0) {check_cancel();}
+      if (!accepted[i]) {result.values[i] = INF;}
+    }
   }
   // 完整性包含局部离散方程残差；不可达格保留 inf，禁止伪造可插值的自由势值。
   for (size_t i = 0; i < count; ++i) {
@@ -104,7 +127,6 @@ EikonalField propagateEikonal(int width, int height, double resolution,
     if (residual > 1e-4 * std::max(1.0f, result.values[i]))
     {throw std::runtime_error("Eikonal field did not converge");}
   }
-  result.complete = true;
   check_cancel();
   return result;
 }

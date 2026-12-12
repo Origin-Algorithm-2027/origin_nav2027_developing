@@ -140,12 +140,19 @@ public:
   double resolution;
 };
 
+struct IncompleteStencil {};
+struct PotentialView
+{
+  const EikonalField & field;
+  const std::vector<uint8_t> & walkable;
+};
+
 struct FieldSample {double value{0}; Point gradient{0, 0};};
 
 // 与旧 NavFn 相同的梯度节点插值思路；屏蔽障碍/不可达节点，禁止 inf 参与运算
 bool samplePotential(
   const SnapshotGeometry & geometry, 
-  const std::vector<float> & values,
+  const PotentialView & potential,
   Point point, 
   FieldSample & result)
 {
@@ -159,7 +166,13 @@ bool samplePotential(
   result = {};
   const auto at = [&](int x, int y) -> double {
       if (x < 0 || y < 0 || x >= geometry.width || y >= geometry.height) {return INF;}
-      return values[y * geometry.width + x];
+      const int i = y * geometry.width + x;
+      const float value = potential.field.values[i];
+      // 障碍另一侧的相邻格可能要绕很远才能到达，不能把未传播的格当成障碍。
+      if (!potential.field.complete && !std::isfinite(value) && potential.walkable[i]) {
+        throw IncompleteStencil{};
+      }
+      return value;
     };
   for (int dy = 0; dy <= 1; ++dy) {
     for (int dx = 0; dx <= 1; ++dx) {
@@ -193,7 +206,7 @@ bool samplePotential(
 
 nav_msgs::msg::Path extractGradient(
   const SnapshotGeometry & geometry,
-  const std::vector<float> & values, 
+  const PotentialView & potential,
   Point start, 
   Point goal, 
   const std_msgs::msg::Header & header,
@@ -211,7 +224,7 @@ nav_msgs::msg::Path extractGradient(
     };
   append(start);
   Point current = start;
-  const size_t limit = values.size() * 8;
+  const size_t limit = potential.field.values.size() * 8;
   for (size_t iteration = 0; iteration < limit; ++iteration) {
     check();
     if (distance(current, goal) <= 0.6 * geometry.resolution && geometry.edgeAllowed(current, goal)) {
@@ -219,7 +232,7 @@ nav_msgs::msg::Path extractGradient(
       return path;
     }
     FieldSample sample;
-    if (!samplePotential(geometry, values, current, sample)) {failure = "当前位置周围没有有效的势场插值数据"; break;}
+    if (!samplePotential(geometry, potential, current, sample)) {failure = "当前位置周围没有有效的势场插值数据"; break;}
     const double norm = std::hypot(sample.gradient.x, sample.gradient.y);
     if (norm < 1e-10) {failure = "当前位置的导航梯度为零，无法确定前进方向"; break;}
     Point direction{-sample.gradient.x / norm, -sample.gradient.y / norm};
@@ -227,7 +240,7 @@ nav_msgs::msg::Path extractGradient(
     const Point midpoint{current.x + 0.25 * geometry.resolution * direction.x,
       current.y + 0.25 * geometry.resolution * direction.y};
     FieldSample middle;
-    if (samplePotential(geometry, values, midpoint, middle)) {
+    if (samplePotential(geometry, potential, midpoint, middle)) {
       const double middle_norm = std::hypot(middle.gradient.x, middle.gradient.y);
       if (middle_norm > 1e-10) {direction = {-middle.gradient.x / middle_norm, -middle.gradient.y / middle_norm};}
     }
@@ -240,7 +253,7 @@ nav_msgs::msg::Path extractGradient(
           current.y + step * (std::sin(angle) * direction.x + std::cos(angle) * direction.y)};
         FieldSample next;
         if (!geometry.edgeAllowed(current, candidate) ||
-          !samplePotential(geometry, values, candidate, next) ||
+          !samplePotential(geometry, potential, candidate, next) ||
           next.value >= sample.value - 1e-5 * step) {continue;}
         if (angle != 0) {++projected;}
         current = candidate; append(current); advanced = true;
@@ -288,7 +301,11 @@ struct GridPlanner::PreparedMap
       const float cost = field->costmap.data[i];
       costs[i] = std::isfinite(cost) ? cost : 1.0f;
       const auto p = geometry.center(i);
-      walkable[i] = geometry.pointAllowed(p) && geometry.edgeAllowed(p, p);
+      // EDT 至最近障碍格心的距离减去半格对角线，是到障碍格的距离下界。
+      // 只对不能由该下界证明安全的格心进行逐格几何检查。
+      const double bound = field->robot_radius_m + geometry.resolution * std::sqrt(0.5);
+      walkable[i] = geometry.pointAllowed(p) &&
+        (d > bound + 1e-6 || geometry.edgeAllowed(p, p));
     }
   }
 
@@ -340,7 +357,7 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     ~StandaloneScope() {if (standalone) {planner.endRequest();}}
   } scope{*this, !request_map_};
   const auto check = [&]() {
-      if (cancelled && cancelled()) {throw std::runtime_error("规划已取消、超时或使用的地图快照已过期");}
+      if (cancelled && cancelled()) {throw std::runtime_error("规划任务已撤销");}
     };
   check();
   if (start.header.frame_id != global_frame_ || goal.header.frame_id != global_frame_)
@@ -471,19 +488,33 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
       }
     }
   }
-  auto navigation = propagateEikonal(width, height, geometry.resolution, costs, walkable,
-    selected, check, boundary);
-  diagnostics_.field_ms = ms(field_began);
-  diagnostics_.field_complete = navigation.complete;
-  diagnostics_.field_expansions = navigation.expansions;
-  diagnostics_.field_reachable = navigation.reachable;
-  diagnostics_.max_residual = navigation.max_residual;
-  if (!std::isfinite(navigation.values[source]))
-  {throw std::runtime_error("连续势场无法连接搜索已判可达的起点，本次规划失败");}
-  const auto trace_began = Clock::now();
   std::string failure;
-  auto continuous = extractGradient(geometry, navigation.values, begin, end, header,
-    check, failure, diagnostics_.projected_steps);
+  nav_msgs::msg::Path continuous;
+  auto trace_began = field_began;
+  for (int stop = options_.collect_diagnostics ? -1 : source; ; stop = -1) {
+    auto navigation = propagateEikonal(width, height, geometry.resolution, costs, walkable,
+      selected, check, boundary, stop);
+    diagnostics_.field_ms = ms(field_began);
+    diagnostics_.field_complete = navigation.complete;
+    diagnostics_.field_expansions += navigation.expansions;
+    diagnostics_.field_reachable = navigation.reachable;
+    diagnostics_.max_residual = navigation.max_residual;
+    if (!std::isfinite(navigation.values[source]))
+    {throw std::runtime_error("连续势场无法连接搜索已判可达的起点，本次规划失败");}
+    trace_began = Clock::now();
+    try {
+      continuous = extractGradient(geometry, {navigation, walkable}, begin, end, header,
+        check, failure, diagnostics_.projected_steps);
+    } catch (const IncompleteStencil &) {
+      // 插值触及尚未确定的可通行格时，改用完整势场重算，仍执行同样的碰撞与拓扑校验。
+      diagnostics_.projected_steps = 0;
+      continue;
+    }
+    if (options_.collect_diagnostics) {
+      diagnostics_.eikonal_potential = std::move(navigation.values);
+    }
+    break;
+  }
   if (!continuous.poses.empty()) {
       const bool collision_ok = geometry.pathAllowed(continuous, check);
 
@@ -501,7 +532,6 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
   diagnostics_.extraction_ms = ms(trace_began);
   if (options_.collect_diagnostics) {
     diagnostics_.eikonal_path = continuous;
-    diagnostics_.eikonal_potential = std::move(navigation.values);
   }
   diagnostics_.extraction = "eikonal";
   diagnostics_.failure_reason = failure;
