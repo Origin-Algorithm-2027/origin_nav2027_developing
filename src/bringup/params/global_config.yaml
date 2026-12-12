@@ -2,18 +2,10 @@
 self_color: red
 use_fake_referee: false
 
-rviz:
-  red: default_view.rviz
-  blue: nav2_blue.rviz
+rviz: default_view.rviz
+map: 1212.yaml
 
-map:
-  red: 0804.yaml
-  blue: 0804.yaml
-
-pcd_map:
-  red: 601-0616.pcd_db
-  blue: blue.pcd_db
-
+# region_map 保留红蓝（区域语义图按半场划分，红蓝不对称）
 region_map:
   red: 0804_red.yaml
   blue: 0804_blue.yaml
@@ -42,5 +34,3 @@ outpost:
   blue:
     x: -3.0422959327697754
     y: -3.9134879112243652
-
-

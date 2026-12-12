@@ -1,6 +1,8 @@
 #ifndef CLOUD_MAP_HPP_
 #define CLOUD_MAP_HPP_
 // c++
+#include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <math.h>
 #include <thread>
@@ -10,6 +12,7 @@
 
 // eigen
 #include <Eigen/Core>
+#include <limits>
 
 // robin_map
 #include <tsl/robin_map.h>
@@ -18,15 +21,17 @@ struct point3D
 {
      EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-     Eigen::Vector3d raw_point; //  raw point
-     Eigen::Vector3d point;     //  global frame
+     Eigen::Vector3d raw_point = Eigen::Vector3d::Zero(); // metres, main LiDAR frame at sampling time (aux extrinsic applied once).
+     Eigen::Vector3d end_point = Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
+     // end_point: metres, IMU frame at frame end; computed once from frozen predicted trajectory.
+     Eigen::Vector3d point = Eigen::Vector3d::Zero(); // metres, world; scratch before commit, posterior registration after commit.
 
-     double intensity;           //   intensity
-     double alpha_time = 0.0;    //  reference to last point of current frame [0,1]
-     double relative_time = 0.0; //  feference to current frame
-     double timespan;            //   total time of current frame
-     double timestamp = 0.0;     //   global timestamp
-     int ring;                   //   ring
+     double intensity = 0.0;
+     double alpha_time = 0.0; // dimensionless sampling metadata only, NEVER used by registration.
+     double relative_time = 0.0; // seconds from packet/frame start
+     double timespan = 0.0; // seconds
+     double timestamp = 0.0; // sensor clock seconds; preserved through deskew
+     int ring = 0;                   //   ring
      int lid = 0;                //  for different lidar
 
      point3D() = default;
@@ -37,7 +42,7 @@ struct voxel
 
      voxel() = default;
 
-     voxel(short x, short y, short z) : x(x), y(y), z(z) {}
+     voxel(int32_t x, int32_t y, int32_t z) : x(x), y(y), z(z) {}
 
      bool operator==(const voxel &vox) const { return x == vox.x && y == vox.y && z == vox.z; }
 
@@ -48,14 +53,14 @@ struct voxel
 
      inline static voxel coordinates(const Eigen::Vector3d &point, double voxel_size)
      {
-          return {short(point.x() / voxel_size),
-                  short(point.y() / voxel_size),
-                  short(point.z() / voxel_size)};
+          return {static_cast<int32_t>(std::floor(point.x() / voxel_size)),
+                  static_cast<int32_t>(std::floor(point.y() / voxel_size)),
+                  static_cast<int32_t>(std::floor(point.z() / voxel_size))};
      }
 
-     short x;
-     short y;
-     short z;
+     int32_t x = 0;
+     int32_t y = 0;
+     int32_t z = 0;
 };
 
 struct voxelBlock
@@ -64,18 +69,35 @@ struct voxelBlock
      explicit voxelBlock(int num_points_ = 20) : num_points(num_points_) { points.reserve(num_points_); }
 
      std::vector<Eigen::Vector3d, Eigen::aligned_allocator<Eigen::Vector3d>> points;
+     int last_touched_frame = 0;
+     size_t replace_cursor = 0;
 
-     bool IsFull() const { return num_points == points.size(); }
+     bool IsFull() const { return static_cast<size_t>(num_points) <= points.size(); }
 
-     void AddPoint(const Eigen::Vector3d &point)
+     void AddPoint(const Eigen::Vector3d &point, int frame_id = 0)
      {
-          assert(num_points > points.size());
+          assert(static_cast<size_t>(num_points) > points.size());
           points.push_back(point);
+          last_touched_frame = frame_id;
      }
 
-     inline int NumPoints() const { return points.size(); }
+     void ReplaceOldest(const Eigen::Vector3d &point, int frame_id)
+     {
+          if (points.empty())
+          {
+               return;
+          }
+          const size_t idx = replace_cursor % points.size();
+          points[idx] = point;
+          replace_cursor = (idx + 1) % points.size();
+          last_touched_frame = frame_id;
+     }
 
-     inline int Capacity() { return num_points; }
+     void Touch(int frame_id) { last_touched_frame = frame_id; }
+
+     inline int NumPoints() const { return static_cast<int>(points.size()); }
+
+     inline int Capacity() const { return num_points; }
 
 private:
      int num_points;
@@ -94,7 +116,9 @@ namespace std
                const size_t kP1 = 73856093;
                const size_t kP2 = 19349669;
                const size_t kP3 = 83492791;
-               return vox.x * kP1 + vox.y * kP2 + vox.z * kP3;
+               return (static_cast<std::size_t>(vox.x) * kP1) ^
+                      (static_cast<std::size_t>(vox.y) * kP2) ^
+                      (static_cast<std::size_t>(vox.z) * kP3);
           }
      };
 }

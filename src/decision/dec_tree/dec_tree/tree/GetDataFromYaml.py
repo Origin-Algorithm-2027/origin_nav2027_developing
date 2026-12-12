@@ -16,8 +16,6 @@ class GetDataFromYaml(py_trees.behaviour.Behaviour):
         self.yaml_name = yaml_name
         self.open_yaml = False
         self.blackboard = self.attach_blackboard_client(namespace='yaml')
-        self.global_bb = self.attach_blackboard_client()
-        self.enemy_region = 1
         self.node = node
 
     def update(self):
@@ -39,13 +37,11 @@ class GetDataFromYaml(py_trees.behaviour.Behaviour):
                 self_color = str(global_config.get("self_color", "red")).lower()
                 self.node.get_logger().info("global_config颜色读取成功: %s" % self_color)
             except:
-                self.node.get_logger().error("无法读取dec_tree/config/global_config.yaml中的self_color")
+                self.node.get_logger().error("无法读取bringup/params/global_config.yaml中的self_color")
                 return Status.FAILURE
 
 
-            self.enemy_region = 3 if self_color == "red" else 1 
-            self.global_bb.register_key("enemy_region", py_trees.common.Access.WRITE)
-            setattr(self.global_bb, "enemy_region", self.enemy_region)
+
             blackboard_data = {
                 "our_color": self_color,
                 **yaml_file[self_color],
@@ -66,3 +62,5 @@ class GetDataFromYaml(py_trees.behaviour.Behaviour):
             access=py_trees.common.Access.WRITE
         )
         setattr(self.blackboard, key, value)
+
+        

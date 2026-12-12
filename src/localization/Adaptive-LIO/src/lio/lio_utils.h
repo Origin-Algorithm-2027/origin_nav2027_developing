@@ -8,14 +8,11 @@
 #include "tools/odom.h"
 
 #include "common/cloudMap.hpp"
+#include <chrono>
 
 namespace zjloc
 {
-     enum IcpModel
-     {
-          POINT_TO_PLANE = 0,
-          CT_POINT_TO_PLANE = 1
-     };
+
 
      struct Neighborhood
      {
@@ -29,11 +26,11 @@ namespace zjloc
 
      struct MeasureGroup // 一个雷达帧
      {
+          std::chrono::steady_clock::time_point ingress_time_; // host callback arrival; not sensor time
           double lidar_begin_time_ = 0; // 雷达包的起始时间
           double lidar_end_time_ = 0;   // 雷达的终止时间
           std::vector<point3D> lidar_;  // 雷达点云
           std::deque<IMUPtr> imu_;      // 上一时时刻到现在的IMU读数
-          std::deque<IMUPtr> imu_cont;  // 用来处理B样条
 
           std::vector<point3D> aux_lidar_; // 子雷达点云
           double aux_lidar_time_;   // 子雷达点云时间戳
@@ -46,15 +43,15 @@ namespace zjloc
      public:
           Eigen::Quaterniond rotation;
           Eigen::Vector3d translation;
-          Eigen::Vector3d velocity;
-          Eigen::Vector3d ba;
-          Eigen::Vector3d bg;
+          Eigen::Vector3d velocity = Eigen::Vector3d::Zero();
+          Eigen::Vector3d ba = Eigen::Vector3d::Zero();
+          Eigen::Vector3d bg = Eigen::Vector3d::Zero();
 
-          Eigen::Quaterniond rotation_begin;
-          Eigen::Vector3d translation_begin;
-          Eigen::Vector3d velocity_begin;
-          Eigen::Vector3d ba_begin;
-          Eigen::Vector3d bg_begin;
+          Eigen::Quaterniond rotation_begin = Eigen::Quaterniond::Identity();
+          Eigen::Vector3d translation_begin = Eigen::Vector3d::Zero();
+          Eigen::Vector3d velocity_begin = Eigen::Vector3d::Zero();
+          Eigen::Vector3d ba_begin = Eigen::Vector3d::Zero();
+          Eigen::Vector3d bg_begin = Eigen::Vector3d::Zero();
 
           state(const Eigen::Quaterniond &rotation_, const Eigen::Vector3d &translation_,
                 const Eigen::Vector3d &velocity_, const Eigen::Vector3d &ba_,

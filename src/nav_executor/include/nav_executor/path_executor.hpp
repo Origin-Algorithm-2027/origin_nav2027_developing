@@ -3,45 +3,81 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "nav_executor/task_manager.hpp"
-#include "map_server/costmap_client.hpp"
+#include "map_server/map_client.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
 namespace nav_executor
 {
-enum class ExecutionState {IDLE, RUNNING, STOPPED, SUCCEEDED, FAILED};
+enum class ExecutionState
+{
+  IDLE,
+  RUNNING,
+  RECOVERING,
+  STOPPED,
+  SUCCEEDED,
+  FAILED
+};
 
-// Odometry twist is expressed at the child-frame origin, not in header.frame_id.
+// 里程计速度以子坐标系原点为参考
 geometry_msgs::msg::Twist transformRobotVelocity(
   const geometry_msgs::msg::Twist & speed,
-  const geometry_msgs::msg::TransformStamped & base_from_child);
+  const geometry_msgs::msg::TransformStamped & base_from_child
+);
+
 bool finiteTwist(const geometry_msgs::msg::Twist & speed);
 
-// Peer of PathPlanner. All public methods and control ticks run on the same
-// mutually exclusive ROS executor; costmap activation alone runs asynchronously.
+// 接口与控制周期使用互斥回调组，里程计接收和代价地图激活独立运行，里程计快照由互斥锁保护
+enum class ExecutionFailure
+{
+  SAFETY_OR_INPUT,
+  CONTROLLER_INFEASIBLE,
+  CONNECTOR_TRAVERSAL_INTERRUPTED,
+  MAP_CHANGED,
+  MPC_PREDICTION_COLLISION
+};
+
 class PathExecutor
 {
 public:
-  using Failure = std::function<void(PlanIdentity, const std::string &)>;
+  using Failure = std::function<void(PlanIdentity, const std::string &, ExecutionFailure)>;
+  using RecoveryDone = std::function<void(PlanIdentity, bool, const std::string &)>;
   using Success = std::function<void(PlanIdentity)>;
   using Confirmation = std::function<bool(PlanIdentity)>;
-  using Observation = std::function<void(PlanIdentity,
-      const geometry_msgs::msg::PoseStamped &, const geometry_msgs::msg::Twist &)>;
-  PathExecutor(
-    const rclcpp::Node::SharedPtr & node,
-    std::shared_ptr<map_server::CostmapClient> local_costmap,
-    std::function<bool()> global_map_ready, Failure failure, Success success,
-    Confirmation confirmation, Observation observation);
+  using Progress = std::function<void(PlanIdentity, const geometry_msgs::msg::PoseStamped &)>;
+  using Observation = std::function<void(
+    PlanIdentity, const geometry_msgs::msg::PoseStamped &, const geometry_msgs::msg::Twist &)>;
+  PathExecutor(const rclcpp::Node::SharedPtr & node,
+    std::shared_ptr<map_server::MapClient> local_costmap,
+    std::function<bool()> global_map_ready,
+    Failure failure,
+    Success success,
+    Confirmation confirmation,
+    Progress progress,
+    Observation observation,
+    RecoveryDone recovery_done);
   ~PathExecutor();
   PathExecutor(const PathExecutor &) = delete;
   PathExecutor & operator=(const PathExecutor &) = delete;
-  bool acceptPath(const nav_msgs::msg::Path & path, PlanIdentity identity);
+
+  bool acceptPath(
+    const nav_msgs::msg::Path & path,
+    PlanIdentity identity,
+    const std::vector<std::pair<double, double>> & connector_ranges = {});
+
+  bool startRecovery(const nav_msgs::msg::Path & route, PlanIdentity identity, bool new_episode = false);
   void stop(const std::string & reason);
+  // 线程安全地锁定急停并发布零速度，无需等待控制器
+  void emergencyStop();
+  void clearEmergencyStop();
   ExecutionState state() const;
 
 private:
   class Impl;
   std::unique_ptr<Impl> impl_;
 };
-}  // namespace nav_executor
+
+} // namespace nav_executor

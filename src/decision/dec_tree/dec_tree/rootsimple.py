@@ -1,25 +1,16 @@
 import rclpy
 from rclpy.node import Node
 from rclpy.executors import MultiThreadedExecutor
-
 import py_trees_ros
 import py_trees
-
-from nav2_simple_commander.robot_navigator import BasicNavigator
 from rclpy.qos import QoSProfile
-
 from .topic_to_blackboard_node import TopicToBlackboardNode
 from .tree.CheckNavState import CheckNavState
 from .tree.GetDataFromYaml import GetDataFromYaml
 from .tree.PubGoal import PubGoal
 from .tree.BasicBehaviour import Condition, IfThenElse, Patrol, Switch
-from .tree.ReachGoalDec import ReachGoalDec
-from .tree.GimbalDec import GimbalDec
 from .tree.Home import Home
-from std_msgs.msg import Bool, Int32, Float32
-from geometry_msgs.msg import Twist
-
-
+from .nav_executor_adapter import NavExecutorAdapter
 
 """
 
@@ -59,7 +50,7 @@ from geometry_msgs.msg import Twist
 
 
 # ---------------- START 数据预处理 Parallel ----------------
-def create_get_data(node,qos_profile,nav):
+def create_get_data(node, qos_profile, nav):
     get_data = py_trees.composites.Parallel(
         name="get_data",
         policy=py_trees.common.ParallelPolicy.SuccessOnAll()
@@ -67,133 +58,82 @@ def create_get_data(node,qos_profile,nav):
 
     get_data_from_yaml = GetDataFromYaml(
         name="get_data_from_yaml",
-        yaml_name="rm_test",
+        yaml_name="rmuc_simple",
         node=node
     )
 
     check_nav_state = CheckNavState(
         name="check_nav_state",
-        nav=nav,
-        node=node
+        nav=nav
     )
 
-    
     get_data.add_children(
-        [get_data_from_yaml,check_nav_state]
+        [get_data_from_yaml, check_nav_state]
     )
 
     return get_data
-# ---------------- END 数据预处理 Parallel ----------------
-
-
-# ------------ START SUBTREE  回家 ----------------
-def condition_home(patrol):
-        # return False
-        is_hp_full = (patrol.blackboard.Referee.remain_hp >= 399)
-        is_hp_low = (patrol.blackboard.Referee.remain_hp < patrol.yaml.blood_limit)
-        is_bullet_low = (patrol.blackboard.Referee.bullet_remaining_num_17mm < 75)
-        is_bullet_empty = (patrol.blackboard.Referee.bullet_remaining_num_17mm <= 0)
-        is_final_minute = (patrol.blackboard.Referee.stage_remain_time <=62)
-        patrol.got_bullet = False #在家里这一刻拿到弹了
-        # print(f"got_bullet_in_final_minute:{patrol.got_bullet_in_final_minute},{patrol.got_bullet}")
-        '''
-        #     需要回家需要满足的条件：
-        #     case1： 比赛前六分钟没血或没弹就回家，直到血量满且子弹足
-
-        #     case2： 进入最后一分钟，没有在最后一分钟拿到弹，且血低或弹尽，直到血回满并且拿到弹再走
-
-        #     case3： 最后一分钟并且在最后一分钟拿到过弹后，仅血量不足回家,血回满再走人
-
-        #     都需要进行的：判断当前在补给区，并且距离下一波发弹的时间小于10s,则等待12s
-
-
-        '''
-        if is_final_minute:
-            patrol.got_bullet =(patrol.blackboard.Referee.bullet_remaining_num_17mm - patrol.bullet_remain_last > 200) 
-            
-        #  最后一分钟并且拿到过弹后，仅血量不足回家,血回满再走
-        if  patrol.got_bullet_in_final_minute :
-            if is_hp_low:
-                return True
-            elif (not is_hp_full) and patrol.blackboard.dec_now.rsplit("_", 1)[0] == "home":
-                return True
-        else: #其他情况 没血或者没弹回家，补充满再走
-            if is_hp_low or is_bullet_empty: 
-                return True
-            # elif patrol.waiting_for == "home_phase_12s":
-            #     return True
-            elif ((not is_hp_full) or is_bullet_low) and patrol.blackboard.dec_now.rsplit("_", 1)[0] == "home"  : #血量没回满或者子弹不足，继续在家呆着
-                return True
-        return False
-
-# ---------------- END  回家 ----------------
-
-
+# ---------------- END 数据预处理 Parallel -------------------
 
 
 
 ###################### MAIN TREE START ######################
+
+# ------------- START 主树 第一层 Sequence ------------
 def create_main_tree(node, qos_profile, nav):
-    first_layer = py_trees.composites.Selector(
-        name="first_layer_selector",
+    first_layer = py_trees.composites.Sequence(
+        name="first_layer_sequence",
         memory=False
     )
 
+    first_layer.add_children(
+        [create_energy_tree(node, qos_profile, nav)]
+    )
+
+    return first_layer
+# ------------- END 主树 第一层 Sequence ------------
 
 
-    goto_home = Home(
+# ------------- START 主树 第二层 有能量 Selector ------------
+def create_energy_tree(node, qos_profile, nav):
+    energy_tree = py_trees.composites.Selector(
+        name="energy_selector",
+        memory=False
+    )
+
+    go_home = Home(
         name="home",
-        node=node,
         nav=nav,
-        condition_func = condition_home,
-        points_key="home"
+        condition_func=condition_home
     )
 
-
-    mid_layer = py_trees.composites.Sequence(
-        name="no_first_home",
-        memory=False,
-    )
-
-    mid_condition = Condition(
-        name="mid_step",
-        node=node,
-        keys=["first_reach_home"],
-        condition_func=lambda value: value["first_reach_home"] == False
-    )
-
-
-    goto_mid = Patrol(
-        name="mid",
-        node=node,
-        nav=nav,
-        random=1,
-        points_key="mid",
-    )
-
-    mid_layer.add_children([mid_condition,goto_mid])
-
-
-    goto_start = Patrol(
-        name="start",
-        node=node,
+    attack_outpost = Patrol(
+        name="attack_outpost_has_energy",
         nav=nav,
         random=0,
-        points_key="start",
+        points_key="outpost"
     )
 
-    first_layer.add_children([goto_home,mid_layer,goto_start])
-    return first_layer
+    energy_tree.add_children(
+        [go_home, attack_outpost]
+    )
+
+    return energy_tree
+# ------------- END 主树 第二层 有能量 Selector ------------
+
+
+# ------------- START SUBTREE 回家 ------------
+def condition_home(home):
+    return False
+# ------------- END SUBTREE 回家 ------------
 
 ###################### MAIN TREE END ######################
 
 
 
-
-# ---------------- START 发布点以及对应的决策 --------------------------------
+# ---------------- START 发布点以及对应的决策 --------------------------
 def create_pub_goal_and_behaviour(node, qos_profile, nav):
-    pub_goal_and_behaviour = py_trees.composites.Sequence(
-        name="pub_goal_and_behaviour_sequence",
+    pub_goal_and_behavior = py_trees.composites.Sequence(
+        name="pub_goal_and_behavior_sequence",
         memory=False
     )
 
@@ -202,46 +142,41 @@ def create_pub_goal_and_behaviour(node, qos_profile, nav):
         nav=nav
     )
 
-    nav_pitch = ReachGoalDec(
-        name="PitchDec",
-        node=node,
-        topic_name="/serial/nav_pitch",
-        condition=lambda bb: bb.dec_now.rsplit("_", 1)[0] == "mid"  # 不提取uuid！
+    pub_goal_and_behavior.add_children(
+        [pub_goal]
     )
- 
-    pub_goal_and_behaviour.add_children([ pub_goal])
 
-    return pub_goal_and_behaviour
-
-
-
-# ---------------- END 发布点以及对应的决策 --------------------------------
+    return pub_goal_and_behavior
+# ---------------- END 发布点以及对应的决策 --------------------------
 
 
 
 def create_root_tree(node, qos_profile, nav):
     root = py_trees.composites.Sequence(
         name="root",
-        memory=False,
+        memory=False
     )
+
     root.add_children([
         create_get_data(node, qos_profile, nav),
         create_main_tree(node, qos_profile, nav),
-        create_pub_goal_and_behaviour(node,qos_profile,nav)
+        create_pub_goal_and_behaviour(node, qos_profile, nav)
     ])
+
     return root
 
 
-
-def main(args = None):
+def main(args=None):
     rclpy.init(args=args)
     qos_profile = QoSProfile(depth=10)
     receiver_node = TopicToBlackboardNode(qos_profile=qos_profile)
     node = Node("tree_node")
-    nav = BasicNavigator()
+    nav = NavExecutorAdapter(node)
     period_ms = 100
+
     root = create_root_tree(node, qos_profile, nav)
     tree = py_trees_ros.trees.BehaviourTree(root)
+
     tree.setup(node=node)
     tree.tick_tock(period_ms=period_ms)
     executor = MultiThreadedExecutor()

@@ -2,6 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
+#include <random>
+#include <utility>
+
+#include <tsl/robin_map.h>
 
 double AngularDistance(const Eigen::Matrix3d &rota, const Eigen::Matrix3d &rotb)
 {
@@ -43,25 +48,62 @@ double AngularDistance(const Eigen::Quaterniond &q_a, const Eigen::Quaterniond &
      return std::acos(cos_angle) * 180 / M_PI;
 }
 
+namespace
+{
+using VoxelIndices = tsl::robin_map<voxel, size_t>;
+
+void copy_voxel_representatives(const std::vector<point3D> &frame, const VoxelIndices &selected,
+                                std::vector<point3D> &sampled)
+{
+     sampled.reserve(selected.size());
+     for (const auto &[_, idx] : selected)
+     {
+          sampled.push_back(frame[idx]);
+     }
+}
+} // namespace
+
 void sub_sample_frame(std::vector<point3D> &frame, double size_voxel)
 {
-     tsl::robin_map<voxel, point3D> grid;
-     grid.reserve(size_t(frame.size() / 4.));
-     voxel vox;
-     for (int i = 0; i < (int)frame.size(); i++)
+     std::vector<point3D> sampled;
+     grid_sampling(frame, sampled, size_voxel);
+     frame.swap(sampled);
+}
+
+void random_voxel_sampling(std::vector<point3D> &frame, double size_voxel)
+{
+     if (frame.size() < 2)
      {
-          vox.x = static_cast<short>(frame[i].point[0] / size_voxel);
-          vox.y = static_cast<short>(frame[i].point[1] / size_voxel);
-          vox.z = static_cast<short>(frame[i].point[2] / size_voxel);
-          if (grid.find(vox) == grid.end())
-               grid[vox] = frame[i];
+          sub_sample_frame(frame, size_voxel);
+          return;
      }
-     frame.resize(0);
-     frame.reserve(grid.size());
-     for (const auto &[_, point] : grid)
+
+     VoxelIndices selected;
+     // Match the original bucket count to preserve representative order.
+     selected.reserve(frame.size() / 4);
      {
-          frame.push_back(point);
+          // Build keys in scan order so shuffled lookups touch a compact array.
+          std::vector<voxel> keys;
+          keys.reserve(frame.size());
+          for (const auto &point : frame)
+          {
+               keys.push_back(voxel::coordinates(point.point, size_voxel));
+          }
+
+          std::vector<size_t> indices(frame.size());
+          std::iota(indices.begin(), indices.end(), size_t{0});
+          std::mt19937_64 rng(0);
+          std::shuffle(indices.begin(), indices.end(), rng);
+
+          for (const size_t idx : indices)
+          {
+               selected.try_emplace(keys[idx], idx);
+          }
      }
+
+     std::vector<point3D> sampled;
+     copy_voxel_representatives(frame, selected, sampled);
+     frame.swap(sampled);
 }
 
 void grid_sampling(const std::vector<point3D> &frame, std::vector<point3D> &keypoints, double size_voxel_subsampling)
@@ -72,30 +114,15 @@ void grid_sampling(const std::vector<point3D> &frame, std::vector<point3D> &keyp
           return;
      }
 
-     // Direct voxel sampling avoids copying the whole input frame before downsampling.
-     // Semantics stay the same as sub_sample_frame(): one representative point per voxel.
-     tsl::robin_map<voxel, size_t> selected;
-     selected.reserve(std::max<size_t>(frame.size() / 4, 1));
-
-     voxel vox;
+     VoxelIndices selected;
+     selected.reserve(frame.size() / 4);
      for (size_t i = 0; i < frame.size(); ++i)
      {
-          vox.x = static_cast<short>(frame[i].point[0] / size_voxel_subsampling);
-          vox.y = static_cast<short>(frame[i].point[1] / size_voxel_subsampling);
-          vox.z = static_cast<short>(frame[i].point[2] / size_voxel_subsampling);
-          if (selected.find(vox) == selected.end())
-          {
-               selected[vox] = i;
-          }
+          const voxel vox = voxel::coordinates(frame[i].point, size_voxel_subsampling);
+          selected.try_emplace(vox, i);
      }
-
-     keypoints.reserve(selected.size());
-     for (const auto &[_, idx] : selected)
-     {
-          keypoints.push_back(frame[idx]);
-     }
+     copy_voxel_representatives(frame, selected, keypoints);
 }
-
 
 void subSampleFrame(std::vector<point3D> &frame, double size_voxel)
 {
@@ -103,10 +130,7 @@ void subSampleFrame(std::vector<point3D> &frame, double size_voxel)
      grid.rehash(frame.size());
      for (int i = 0; i < (int)frame.size(); i++)
      {
-          auto kx = static_cast<short>(frame[i].point[0] / size_voxel);
-          auto ky = static_cast<short>(frame[i].point[1] / size_voxel);
-          auto kz = static_cast<short>(frame[i].point[2] / size_voxel);
-          grid[voxel(kx, ky, kz)].push_back(frame[i]);
+          grid[voxel::coordinates(frame[i].point, size_voxel)].push_back(frame[i]);
      }
      frame.clear();
      frame.reserve(grid.size());
@@ -129,42 +153,8 @@ void gridSampling(const std::vector<point3D> &frame, std::vector<point3D> &keypo
      keypoints = std::move(frame_sub);
 }
 
-void distortFrame(std::vector<point3D> &points, Eigen::Quaterniond &q_begin, Eigen::Quaterniond &q_end, Eigen::Vector3d &t_begin, Eigen::Vector3d &t_end,
-                  Eigen::Matrix3d &R_imu_lidar, Eigen::Vector3d &t_imu_lidar)
+void transformPoint(point3D& point, const Eigen::Quaterniond& rotation,
+                    const Eigen::Vector3d& translation)
 {
-     Eigen::Quaterniond q_end_inv = q_end.inverse();         // Rotation of the inverse pose
-     Eigen::Vector3d t_end_inv = -1.0 * (q_end_inv * t_end); // Translation of the inverse pose
-     for (auto &point_temp : points)
-     {
-          double alpha_time = point_temp.alpha_time;
-          Eigen::Quaterniond q_alpha = q_begin.slerp(alpha_time, q_end);
-          q_alpha.normalize();
-          Eigen::Vector3d t_alpha = (1.0 - alpha_time) * t_begin + alpha_time * t_end;
-
-          point_temp.raw_point = R_imu_lidar.transpose() *
-                                     (q_end_inv * (q_alpha * (R_imu_lidar * point_temp.raw_point + t_imu_lidar) + t_alpha) + t_end_inv) -
-                                 R_imu_lidar.transpose() * t_imu_lidar;
-     }
-}
-
-void transformPoint(MotionCompensation compensation, point3D &point_temp, Eigen::Quaterniond &q_begin, Eigen::Quaterniond &q_end,
-                    Eigen::Vector3d &t_begin, Eigen::Vector3d &t_end, Eigen::Matrix3d &R_imu_lidar, Eigen::Vector3d &t_imu_lidar)
-{
-     Eigen::Vector3d t;
-     Eigen::Matrix3d R;
-     double alpha_time = point_temp.alpha_time;
-     switch (compensation)
-     {
-     case MotionCompensation::NONE:
-     case MotionCompensation::CONSTANT_VELOCITY:
-          R = q_end.toRotationMatrix();
-          t = t_end;
-          break;
-     case MotionCompensation::CONTINUOUS:
-     case MotionCompensation::ITERATIVE:
-          R = q_begin.slerp(alpha_time, q_end).normalized().toRotationMatrix();
-          t = (1.0 - alpha_time) * t_begin + alpha_time * t_end;
-          break;
-     }
-     point_temp.point = R * (R_imu_lidar * point_temp.raw_point + t_imu_lidar) + t;
+     point.point = rotation * point.end_point + translation;
 }

@@ -1,15 +1,16 @@
 #pragma once
 
-#include <string>
+#include "map_server/dynamic_memory.hpp"
 #include <Eigen/Geometry>
 #include <pcl/kdtree/kdtree_flann.h>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
-#include "map_server/dynamic_memory.hpp"
+#include <string>
 
 namespace map_server
 {
 using DynamicCloud = pcl::PointCloud<pcl::PointXYZ>;
+using DistanceCloud = pcl::PointCloud<pcl::PointXYZI>;
 struct DynamicFilterOptions
 {
   double roi_min_radius{0.4}, roi_max_radius{8.0};
@@ -21,25 +22,36 @@ struct DynamicFilterOptions
 };
 struct DynamicDetection
 {
-  std::vector<DynamicCell> cells;
-  DynamicCloud::Ptr accumulated;
-  DynamicCloud::Ptr filtered;
+    std::vector<DynamicCell> cells;
+
+    DynamicCloud::Ptr accumulated;
+    DistanceCloud::Ptr distances;
+    DynamicCloud::Ptr matches;
+    DynamicCloud::Ptr difference;  // 新增：先验地图差分结果
+    DynamicCloud::Ptr filtered;    // SOR 滤波后的结果
 };
 class DynamicCloudFilter
 {
 public:
-  DynamicCloudFilter(const DynamicFilterOptions & options, const std::string & static_pcd);
-  DynamicCloud::Ptr prepare(const DynamicCloud & cloud,
-    const Eigen::Isometry3d & tracking_from_cloud, const Eigen::Vector3d & robot) const;
-  DynamicDetection detect(const DynamicCloud & accumulated, const DynamicCloud & fresh,
-    const Eigen::Isometry3d & static_from_tracking, const Eigen::Vector3d & robot,
-    const DynamicGrid & grid);
-  size_t staticSize() const {return static_cloud_->size();}
+  DynamicCloudFilter(const DynamicFilterOptions &options, const std::string &static_pcd);
+  DynamicCloud::Ptr prepare(const DynamicCloud &cloud, const Eigen::Vector3d &robot_map) const;
+  DynamicDetection detect(const DynamicCloud &accumulated, const DynamicCloud &fresh,
+                          const Eigen::Vector3d &robot_map, const DynamicGrid &grid, bool capture_nearest = false);
+  DynamicCloud::ConstPtr staticCloud() const
+  {
+    return static_cloud_;
+  }
+
+  size_t staticSize() const
+  {
+    return static_cloud_->size();
+  }
+
 private:
-  bool inRoi(const pcl::PointXYZ & point, const Eigen::Vector3d & robot) const;
-  DynamicCloud::Ptr voxel(const DynamicCloud & cloud, double leaf) const;
+  bool inRoi(const pcl::PointXYZ &point, const Eigen::Vector3d &robot) const;
+  DynamicCloud::Ptr voxel(const DynamicCloud &cloud, double leaf) const;
   DynamicFilterOptions options_;
   DynamicCloud::Ptr static_cloud_;
   pcl::KdTreeFLANN<pcl::PointXYZ> static_tree_;
 };
-}  // namespace map_server
+} // namespace map_server

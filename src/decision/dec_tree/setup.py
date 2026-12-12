@@ -1,6 +1,7 @@
 from setuptools import find_packages, setup
 from glob import glob
 import os
+
 package_name = 'dec_tree'
 
 setup(
@@ -11,6 +12,10 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+
+        # 安装 config 目录中的 YAML 文件
+        (os.path.join('share', package_name, 'config'),
+            glob('config/*.yaml')),
     ],
     install_requires=[
         'setuptools',
