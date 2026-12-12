@@ -473,38 +473,44 @@ bool TaskManager::observeProgress(
   const double search_begin = std::max(0.0, route_progress_ - 0.1);
   const double search_end = std::min(path_arcs_.back(), route_progress_ + travel + 0.5);
 
-  double distance = INFINITY;
+  double best_dist2 = INFINITY;
   double projected = route_progress_;
 
   const auto & points = plan_.full_path.poses;
 
-  for (size_t i = 1; i < points.size(); ++i) {
-    const double begin = path_arcs_[i - 1];
-    const double end = path_arcs_[i];
+  if (points.size() > 1) {
+    const auto start_it =
+      std::lower_bound(path_arcs_.begin() + 1, path_arcs_.end(), search_begin);
+    for (size_t i = static_cast<size_t>(start_it - path_arcs_.begin()); i < points.size(); ++i) {
+      const double begin = path_arcs_[i - 1];
+      if (begin > search_end) {
+        break;
+      }
+      const double end = path_arcs_[i];
+      const double length = end - begin;
+      if (length <= 1e-9) {
+        continue;
+      }
 
-    if (end < search_begin || begin > search_end || end - begin <= 1e-9) {
-      continue;
-    }
+      const auto & a = points[i - 1].pose.position;
+      const auto & b = points[i].pose.position;
+      const double dx = b.x - a.x;
+      const double dy = b.y - a.y;
 
-    const auto & a = points[i - 1].pose.position;
-    const auto & b = points[i].pose.position;
-    const double dx = b.x - a.x;
-    const double dy = b.y - a.y;
-    const double length = end - begin;
-
-    const double fraction =
+      const double fraction =
         std::clamp(((position.x - a.x) * dx + (position.y - a.y) * dy) / (length * length),
-        std::max(0.0, (search_begin - begin) / length),
-        std::min(1.0, (search_end - begin) / length));
+          std::max(0.0, (search_begin - begin) / length),
+          std::min(1.0, (search_end - begin) / length));
 
-    const double candidate =
-      std::hypot(position.x - a.x - fraction * dx, position.y - a.y - fraction * dy);
+      const double ex = position.x - a.x - fraction * dx;
+      const double ey = position.y - a.y - fraction * dy;
+      const double candidate2 = ex * ex + ey * ey;
 
-    if (candidate < distance) {
-      distance = candidate;
-      projected = begin + fraction * length;
+      if (candidate2 < best_dist2) {
+        best_dist2 = candidate2;
+        projected = begin + fraction * length;
+      }
     }
-
   }
 
   route_progress_ = std::max(route_progress_, projected);

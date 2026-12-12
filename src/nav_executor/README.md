@@ -147,7 +147,7 @@ ros2 service call /nav_executor/reset_emergency_stop std_srvs/srv/Trigger {}
 | `odom_timeout` | `0.5` | 里程计最大数据年龄 |
 | `tf_timeout` | `0.5` | 位姿与路径 TF 最大数据年龄 |
 | `control_timeout` | `0.2` | 单次控制结果的有效时限 |
-| `log_enbaled` | `false` | 是否输出任务状态日志。**注意参数名拼写为 `log_enbaled`**，不是 `enabled` |
+| `log_enabled` | `false` | 是否输出任务状态日志 |
 
 ### 4.2 子模块开关（`params.yaml` 中均为 `false`）
 
@@ -225,7 +225,7 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
   "{header: {frame_id: 'map'}, pose: {position: {x: 1.0, y: 0.0, z: 0.0}, orientation: {w: 1.0}}}"
 ```
 
-开启状态日志需把 `params.yaml` 中 `log_enbaled` 设为 `true`，之后终端会打印
+开启状态日志需把 `params.yaml` 中 `log_enabled` 设为 `true`，之后终端会打印
 任务状态、目标编号、路径版本、重规划次数与原因。
 
 ---
@@ -234,6 +234,5 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
 
 | 问题 | 影响 |
 | --- | --- |
-| 参数名拼写为 `log_enbaled` | 按正确拼写 `log_enabled` 配置无效，日志不会输出 |
 | `params.yaml` 与 `config/nav_executor.yaml` 数值不一致 | 两处参数易混淆，`config/` 那份当前不生效 |
 | 未集成进 `bringup/startup.launch.py` | 整车启动后须单独拉起，否则决策树不发点 |

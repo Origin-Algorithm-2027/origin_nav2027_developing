@@ -19,7 +19,7 @@ public:
     bool track_yaw,
     const std::vector<std::pair<double, double>> & connector_ranges = {},
     double connector_speed = 0.8);
-    
+
   ReferencePoint sample(double time) const;
 
   double nearestTime(
@@ -30,7 +30,11 @@ public:
   double nextStopTime(double minimum_time) const;
   bool empty() const {return knots_.empty();}
   double duration() const {return knots_.empty() ? 0.0 : knots_.back().time;}
-  void clear() {knots_.clear();}
+  void clear()
+  {
+    knots_.clear();
+    stop_times_.clear();
+  }
 
 private:
   struct Knot
@@ -41,5 +45,6 @@ private:
   };
 
   std::vector<Knot> knots_;
+  std::vector<double> stop_times_;
 };
 }  // namespace minco_controller

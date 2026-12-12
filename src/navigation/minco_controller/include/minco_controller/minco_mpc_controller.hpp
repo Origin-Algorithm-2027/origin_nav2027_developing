@@ -65,7 +65,8 @@ private:
   void checkPrediction(
     const std::vector<State> & prediction,
     const std::string & stage,
-    const TrajectorySafety & field
+    const TrajectorySafety & field,
+    size_t start_index = 0
   ) const;
 
   rclcpp::Node::WeakPtr node_;
@@ -83,5 +84,6 @@ private:
   RecoveryContacts recovery_contacts_;
   double recovery_acceleration_{0.0};
   double connector_speed_{0.8};
+  TrajectorySafetyCache safety_cache_;
 };
 }  // namespace minco_controller

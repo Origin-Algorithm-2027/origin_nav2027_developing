@@ -65,7 +65,7 @@ map_client:
 nav_executor:
   ros__parameters:
     use_sim_time: true
-    log_enbaled: false                # 是否输出终端 Task state 日志
+    log_enabled: false                # 是否输出终端 Task state 日志
     tick_frequency: 20.0              # TaskManager 检查规划结果、任务状态和路径阻塞的频率
     goal_tolerance: 0.05              # m，重复目标去重的距离阈值；不是控制器到点判据
     retry_delay: 1.0                  # s，规划失败后的重试等待时间

@@ -276,7 +276,8 @@ void MincoMpcController::setRecoveryContacts(const RecoveryContacts & contacts)
 void MincoMpcController::checkPrediction(
   const std::vector<State> & prediction, 
   const std::string & stage,
-  const TrajectorySafety & field) const
+  const TrajectorySafety & field,
+  size_t start_index) const
 {
   RecoveryTimer timer(RecoveryMetric::PREDICTION);
 
@@ -285,7 +286,7 @@ void MincoMpcController::checkPrediction(
   }
 
   try {
-    for (size_t i = 0; i < prediction.size(); ++i) {
+    for (size_t i = start_index; i < prediction.size(); ++i) {
       const auto & previous = prediction[i ? i - 1 : 0];
       if (recovery_mode_) {
         if (!field.checkEscapeMotion(previous, prediction[i], &recovery_contacts_.cells)) {
@@ -465,7 +466,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     throw std::runtime_error("局部地图快照无效或过期");
   }
   const auto & snapshot = *captured;
-  const CostmapCost field(snapshot, footprint, collision_margin_, config_.obstacle_trust_region);
+  const TrajectorySafety & field =
+    safety_cache_.get(snapshot, footprint, collision_margin_, config_.obstacle_trust_region);
 
   if (recovery_mode_) {
     // 初始集合来自执行器停稳时的快照；求解期间绝不重新收集或扩大。
@@ -473,8 +475,9 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   }
 
   const auto * escape_contacts = recovery_mode_ ? &recovery_contacts_.cells : nullptr;
+  const bool checked_observed_pose = !recovery_mode_ || recovery_contacts_.count == 0;
   
-  if (!recovery_mode_ || recovery_contacts_.count == 0) {
+  if (checked_observed_pose) {
     try {
       field.checkPose(observed, "当前实际车体轮廓");
     } 
@@ -488,7 +491,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // This segment is fixed by measured velocity and cannot be repaired by U.
   try {
     recoveryStage("delay_safety");
-    checkPrediction({observed, current}, "延迟期间按当前实测速度预测", field);
+    checkPrediction({observed, current}, "延迟期间按当前实测速度预测", field,
+      checked_observed_pose ? 1 : 0);
   } catch (const std::exception & trigger) {
     // 诊断与停车检查统一使用同一快照、同一 Footprint 和同一安全余量。
     try {
@@ -560,20 +564,16 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       "（状态码=" + std::to_string(solver_->lastStatus()) + "）");
   }
   // QP 已输出最终全局速度；不再在求解后做相位旋转、限幅或死区截断。
+  // observed 与 (observed -> current) 已在延迟安全阶段完成检查；
+  // prediction[0] 即 current，prediction[1] 即 next，从索引 1 起覆盖全部预测段（含 current -> next）。
   recoveryStage("prediction_safety");
   {
     RecoveryTimer prediction_timer(RecoveryMetric::PREDICTED_PATH);
-    prediction.insert(prediction.begin(), observed);
-    checkPrediction(prediction, "预测轨迹检查", field);
+    checkPrediction(prediction, "预测轨迹检查", field, 1);
   }
-  State next = current;
-  next.x += control.vx * config_.dt;
-  next.y += control.vy * config_.dt;
-  next.yaw += control.omega * config_.dt;
   {
     RecoveryTimer final_timer(RecoveryMetric::FINAL);
     recoveryStage("final_safety");
-    checkPrediction({current, next}, "最终输出指令检查", field);
     // 同时覆盖平移和转动，以及 [0, delay] 内所有执行延迟，不再使用外接圆。
     try {
       if (recovery_mode_) {
@@ -589,7 +589,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
         field.checkBrakingMotion(observed, control_delay_ + config_.control_period,
           braking, alpha, recovery_contacts_.cells);
         // 对所有可能的执行延迟，验证指令保持后再等待停车生效的制动轨迹。
-        const double extent = map_server::calculateMinAndMaxDistances(footprint).second;
+        const double extent = field.vertexExtent();
         const double travel = control_delay_ * (std::hypot(observed.vx, observed.vy) +
           std::hypot(control.vx, control.vy) + extent *
           (std::abs(observed.omega) + std::abs(control.omega)));
@@ -638,14 +638,14 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   command.twist.linear.y = -s * control.vx + c * control.vy;
   command.twist.angular.z = control.omega;
 
-  // mpc 预测序列可视化
-  if (prediction_path && prediction.size() > 1) {
+  // mpc 预测序列可视化（prediction[0] 即延迟补偿后的当前预测起点）
+  if (prediction_path && !prediction.empty()) {
     prediction_path->header.frame_id = pose.header.frame_id;
     prediction_path->header.stamp = command.header.stamp;
 
-    prediction_path->poses.reserve(prediction.size() - 1);
+    prediction_path->poses.reserve(prediction.size());
 
-    for (size_t i = 1; i < prediction.size(); ++i) {    // 索引 0 是预测前的观测状态，我要延迟补偿后的 mpc 预测
+    for (size_t i = 0; i < prediction.size(); ++i) {
       geometry_msgs::msg::PoseStamped sample;
 
       sample.header = prediction_path->header;

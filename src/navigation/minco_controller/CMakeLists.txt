@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(minco_controller)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(Eigen3 REQUIRED)
 set(dependencies rclcpp map_server geometry_msgs nav_msgs
@@ -33,9 +37,17 @@ target_link_libraries(minco_controller minco_mpc_solver)
 ament_target_dependencies(minco_controller ${dependencies})
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(minco_qpoases PRIVATE -O2)
-  target_compile_options(minco_mpc_solver PRIVATE -O2 -Wall -Wextra -Wpedantic)
-  target_compile_options(minco_controller PRIVATE -O2 -Wall -Wextra -Wpedantic)
+  target_compile_options(minco_qpoases PRIVATE
+    $<$<NOT:$<CONFIG:Debug>>:-O3>
+    $<$<NOT:$<CONFIG:Debug>>:-DNDEBUG>)
+  target_compile_options(minco_mpc_solver PRIVATE
+    $<$<NOT:$<CONFIG:Debug>>:-O3>
+    $<$<NOT:$<CONFIG:Debug>>:-DNDEBUG>
+    -Wall -Wextra -Wpedantic)
+  target_compile_options(minco_controller PRIVATE
+    $<$<NOT:$<CONFIG:Debug>>:-O3>
+    $<$<NOT:$<CONFIG:Debug>>:-DNDEBUG>
+    -Wall -Wextra -Wpedantic)
 endif()
 
 install(TARGETS minco_mpc_solver minco_controller EXPORT minco_controller_targets

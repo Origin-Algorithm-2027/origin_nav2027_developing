@@ -1,11 +1,13 @@
 #pragma once
 
 #include <optional>
+#include <vector>
 
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav_executor/task_manager.hpp"
 #include "map_server/map_view.hpp"
 #include "map_server/footprint.hpp"
+#include "minco_controller/trajectory_safety.hpp"
 
 namespace nav_executor
 {
@@ -46,6 +48,15 @@ public:
   void resetBlocked();
 
 private:
+  bool ensurePathArcs(const nav_msgs::msg::Path & path, PlanIdentity identity);
+  bool projectToPath(
+    const nav_msgs::msg::Path & path,
+    PlanIdentity identity,
+    const geometry_msgs::msg::Point & position,
+    std::optional<size_t> & hint_segment,
+    double & out_distance,
+    double & out_progress);
+
   RouteMonitorConfig config_;
   std::optional<PlanIdentity> identity_;
   std::optional<TaskManager::Clock::time_point> previous_sample_;
@@ -57,5 +68,14 @@ private:
   std::optional<TaskManager::Clock::time_point> blocked_sample_;
   std::optional<TaskManager::Clock::time_point> blocked_since_;
   unsigned int blocked_count_{0};
+
+  // 按路径版本缓存累计弧长与局部搜索索引，避免 50 Hz / 10 Hz 热路径重复从头扫全路径。
+  std::optional<PlanIdentity> cached_path_identity_;
+  geometry_msgs::msg::Point cached_first_{};
+  geometry_msgs::msg::Point cached_last_{};
+  std::vector<double> path_arcs_;
+  std::optional<size_t> observe_segment_hint_;
+  std::optional<size_t> blocked_segment_hint_;
+  minco_controller::TrajectorySafetyCache safety_cache_;
 };
 } // 命名空间 nav_executor

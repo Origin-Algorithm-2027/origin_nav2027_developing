@@ -43,6 +43,25 @@ std::optional<double> findPathObstacle(const nav_msgs::msg::Path & path,
         std::max(ax, bx) + robot_radius >= grid.geometry().origin_x + grid.geometry().width * resolution ||
         std::max(ay, by) + robot_radius >= grid.geometry().origin_y + grid.geometry().height * resolution)
       {return std::max(0.0, begin_s - progress);}
+      // EDT 保守快速放行：无未配对动态层且中点到最近障碍中心距离超出安全上界时直接跳过栅格扫描。
+      if (!pending_dynamic) {
+        map_server::DistanceSample sample;
+        const double mid_x = 0.5 * (ax + bx);
+        const double mid_y = 0.5 * (ay + by);
+        const double half_len = 0.5 * (end_s - begin_s);
+        if (grid.sampleDistance(mid_x, mid_y, sample) &&
+          static_cast<double>(sample.distance) >
+            radius + half_len + resolution * std::sqrt(0.5) + 1e-4)
+        {
+          if (arc >= end) {
+            break;
+          }
+          arc += length;
+          previous = point;
+          continue;
+        }
+      }
+      const double radius2 = radius * radius;
       const auto lower = [](double value, double origin, double resolution) {
         return std::floor((value - origin) / resolution);
       };
@@ -71,7 +90,9 @@ std::optional<double> findPathObstacle(const nav_msgs::msg::Path & path,
           const double wx = grid.geometry().origin_x + (x + 0.5) * resolution;
           const double wy = grid.geometry().origin_y + (y + 0.5) * resolution;
           const double along = std::clamp((wx - ax) * ux + (wy - ay) * uy, 0.0, end_s - begin_s);
-          if (std::hypot(wx - ax - along * ux, wy - ay - along * uy) <= radius) {
+          const double dx = wx - ax - along * ux;
+          const double dy = wy - ay - along * uy;
+          if (dx * dx + dy * dy <= radius2) {
             blocked_ahead = begin_s - progress + along;
             break;
           }

@@ -15,6 +15,8 @@ double wrap(double angle) {return std::atan2(std::sin(angle), std::cos(angle));}
 constexpr double kMaxLateralAcceleration = 1.0;  // 最大允许向心加速度，决定弯道速度上限
 constexpr double kCurvatureWindow = 0.35;        // 估计曲率时，前后各取多远的路径点
 constexpr double kCurvatureEpsilon = 1e-4;       // 小于该曲率就不启用曲率限速
+constexpr double kLocalNearestSearchArc = 2.0;   // nearestTime 局部前向弧长窗口，避免自交/发夹弯跳点
+constexpr double kNearestFallbackDistSq = 0.25;  // 偏离局部窗口超过 0.5 m 时回退全路径搜索
 }
 
 
@@ -42,6 +44,7 @@ void PathTrajectory::setPath(
     }
   }
 
+  knots_.reserve(points.size());
   knots_.push_back({points.front().pos, track_yaw ? points.front().heading_yaw : 0.0});
 
   for (size_t i = 1; i < points.size(); ++i) {
@@ -55,7 +58,8 @@ void PathTrajectory::setPath(
       continue;
     }
 
-    const double subdivisions = std::max({2.0, std::ceil(distance / 0.05), std::ceil(std::abs(yaw_delta) / 0.1)});
+    // 避免对本就密集的规划/平滑路径做无条件 2x 细分。
+    const double subdivisions = std::max({1.0, std::ceil(distance / 0.05), std::ceil(std::abs(yaw_delta) / 0.1)});
 
     if (subdivisions + knots_.size() > 100000) {
       throw std::invalid_argument("局部参考路径点数超过十万个，拒绝执行");
@@ -71,91 +75,59 @@ void PathTrajectory::setPath(
 
   const double length = knots_.back().distance;
 
-  // 根据路径累计弧长 s，插值获取对应的二维位置
-  const auto positionAt = [this](double s) -> Eigen::Vector2d {
-    s = std::clamp(s, 0.0, knots_.back().distance);
-
-    auto it = std::lower_bound(
-      knots_.begin(), knots_.end(), s,
-      [](const Knot & knot, double distance) {
-        return knot.distance < distance;
-      });
-
-    if (it == knots_.begin()) {
-      return it->position;
+  // 双滑动指针 O(N) 弧长插值与曲率估计，避免每节点三次二分查找。
+  const auto interpolateWithHint = [this](double s, size_t & idx) -> Eigen::Vector2d {
+    const size_t n = knots_.size();
+    if (n <= 1 || s <= 0.0) {return knots_.front().position;}
+    if (s >= knots_.back().distance) {return knots_.back().position;}
+    while (idx + 1 < n && knots_[idx + 1].distance < s) {
+      ++idx;
     }
-
-    if (it == knots_.end()) {
-      return knots_.back().position;
-    }
-
-    const auto & previous = *(it - 1);
-    const double ds = it->distance - previous.distance;
-
-    if (ds < 1e-9) {
-      return it->position;
-    }
-
-    const double ratio = (s - previous.distance) / ds;
-
-    return previous.position + ratio * (it->position - previous.position);
+    const auto & prev = knots_[idx];
+    const auto & next = knots_[idx + 1];
+    const double ds = next.distance - prev.distance;
+    if (ds < 1e-9) {return next.position;}
+    const double ratio = std::clamp((s - prev.distance) / ds, 0.0, 1.0);
+    return prev.position + ratio * (next.position - prev.position);
   };
 
+  size_t left_idx = 0;
+  size_t right_idx = 0;
+  for (size_t i = 0; i < knots_.size(); ++i) {
+    auto & knot = knots_[i];
+    knot.speed = std::min(speed, std::sqrt(2.0 * acceleration *
+        std::max(0.0, std::min(knot.distance, length - knot.distance))));
 
-  // 根据弧长窗口内的三个点估算路径曲率
-  const auto estimateCurvature = [&](double s) -> double {
-    const double s0 = std::max(0.0, s - kCurvatureWindow);
-    const double s1 = s;
-    const double s2 = std::min(length, s + kCurvatureWindow);
-
-    const Eigen::Vector2d p0 = positionAt(s0);
-    const Eigen::Vector2d p1 = positionAt(s1);
-    const Eigen::Vector2d p2 = positionAt(s2);
+    const double s = knot.distance;
+    const Eigen::Vector2d p0 = interpolateWithHint(std::max(0.0, s - kCurvatureWindow), left_idx);
+    const Eigen::Vector2d & p1 = knot.position;
+    const Eigen::Vector2d p2 = interpolateWithHint(std::min(length, s + kCurvatureWindow), right_idx);
 
     const Eigen::Vector2d a = p1 - p0;
     const Eigen::Vector2d b = p2 - p1;
     const Eigen::Vector2d c = p2 - p0;
-
     const double denominator = a.norm() * b.norm() * c.norm();
-
-    if (denominator < 1e-8) {
-      return 0.0;
-    }
-
-    const double cross = a.x() * c.y() - a.y() * c.x();
-
-    return 2.0 * std::abs(cross) / denominator;
-  };
-
-
-  // 加入曲率限速
-  for (auto & knot : knots_) {
-    knot.speed = std::min(speed, std::sqrt(2.0 * acceleration *
-        std::max(0.0, std::min(knot.distance, length - knot.distance))));
-
-    const double curvature = estimateCurvature(knot.distance);
-
-    if (std::isfinite(curvature) && curvature > kCurvatureEpsilon) {
-      const double curve_speed = std::sqrt(
-        kMaxLateralAcceleration / curvature);
-
-      knot.speed = std::min(knot.speed, curve_speed);
-    }
-  }
-
-
-  // Connector 路段限速
-  for (auto & knot : knots_) {
-    for (const auto & range : connector_ranges) {
-      if (knot.distance >= range.first &&
-          knot.distance <= range.second)
-      {
-        knot.speed = std::min(knot.speed, connector_speed);
-        break;
+    if (denominator >= 1e-8) {
+      const double cross = a.x() * c.y() - a.y() * c.x();
+      const double curvature = 2.0 * std::abs(cross) / denominator;
+      if (std::isfinite(curvature) && curvature > kCurvatureEpsilon) {
+        const double curve_speed = std::sqrt(kMaxLateralAcceleration / curvature);
+        knot.speed = std::min(knot.speed, curve_speed);
       }
     }
   }
 
+  // Connector 路段限速
+  if (!connector_ranges.empty()) {
+    for (auto & knot : knots_) {
+      for (const auto & range : connector_ranges) {
+        if (knot.distance >= range.first && knot.distance <= range.second) {
+          knot.speed = std::min(knot.speed, connector_speed);
+          break;
+        }
+      }
+    }
+  }
 
   // 找到接近 180 度折返的位置，并要求在那里停下来
   Eigen::Vector2d previous_delta(0.0, 0.0);
@@ -181,19 +153,65 @@ void PathTrajectory::setPath(
     have_previous_delta = true;
   }
 
-
-  // 前向加速度约束
+  // 纯原地转向段与角速度耦合限速
+  bool need_midpoint = false;
   for (size_t i = 1; i < knots_.size(); ++i) {
     auto & a = knots_[i - 1];
     auto & b = knots_[i];
     const double ds = b.distance - a.distance;
     const double dyaw = std::abs(b.yaw - a.yaw);
-    if (ds < 1e-9) {a.speed = b.speed = 0.0;}
-    else if (dyaw > 1e-9) {
+    if (ds < 1e-9) {
+      a.speed = b.speed = 0.0;
+    } else if (dyaw > 1e-9) {
       const double yaw_speed_limit = yaw_rate * ds / dyaw;
       a.speed = std::min(a.speed, yaw_speed_limit);
       b.speed = std::min(b.speed, yaw_speed_limit);
     }
+    if (ds > 1e-9 && a.speed <= 1e-9 && b.speed <= 1e-9) {
+      need_midpoint = true;
+    }
+  }
+
+  // 若存在间距 > 0 但两端均被强制限速为 0 的路段（如两点极短路径或连续折返点），
+  // 插入中点提供平滑起停速度剖面，彻底避免后续 2*ds/(a.speed+b.speed) 除零。
+  if (need_midpoint) {
+    std::vector<Knot> refined;
+    refined.reserve(knots_.size() + 4);
+    refined.push_back(knots_.front());
+    for (size_t i = 1; i < knots_.size(); ++i) {
+      const auto & a = knots_[i - 1];
+      const auto & b = knots_[i];
+      const double ds = b.distance - a.distance;
+      if (ds > 1e-9 && a.speed <= 1e-9 && b.speed <= 1e-9) {
+        Knot mid;
+        mid.position = 0.5 * (a.position + b.position);
+        mid.yaw = 0.5 * (a.yaw + b.yaw);
+        mid.distance = 0.5 * (a.distance + b.distance);
+        double v_mid = std::min(speed, std::sqrt(acceleration * ds));
+        const double dyaw = std::abs(b.yaw - a.yaw);
+        if (dyaw > 1e-9) {
+          v_mid = std::min(v_mid, yaw_rate * ds / dyaw);
+        }
+        for (const auto & range : connector_ranges) {
+          if (mid.distance >= range.first && mid.distance <= range.second) {
+            v_mid = std::min(v_mid, connector_speed);
+            break;
+          }
+        }
+        mid.speed = v_mid;
+        mid.stop = false;
+        refined.push_back(mid);
+      }
+      refined.push_back(b);
+    }
+    knots_ = std::move(refined);
+  }
+
+  // 前向加速度约束
+  for (size_t i = 1; i < knots_.size(); ++i) {
+    const auto & a = knots_[i - 1];
+    auto & b = knots_[i];
+    const double ds = b.distance - a.distance;
     b.speed = std::min(b.speed, std::sqrt(a.speed * a.speed + 2.0 * acceleration * ds));
   }
 
@@ -205,17 +223,29 @@ void PathTrajectory::setPath(
         2.0 * acceleration * (b.distance - a.distance)));
   }
 
-
   for (size_t i = 1; i < knots_.size(); ++i) {
     const auto & a = knots_[i - 1];
     auto & b = knots_[i];
     const double ds = b.distance - a.distance;
-    const double dt = ds > 1e-9 ? 2.0 * ds / (a.speed + b.speed) :
-      std::abs(b.yaw - a.yaw) / yaw_rate;
+    double dt = 0.0;
+    if (ds > 1e-9) {
+      const double speed_sum = a.speed + b.speed;
+      dt = speed_sum > 1e-12 ? (2.0 * ds / speed_sum) : (2.0 * std::sqrt(ds / acceleration));
+    } else {
+      dt = std::abs(b.yaw - a.yaw) / yaw_rate;
+    }
     if (!std::isfinite(dt) || dt <= 0.0) {
       throw std::invalid_argument("局部路径有无法分配有效运行时间的路段");
     }
     b.time = a.time + dt;
+  }
+
+  // 缓存所有折返停车点时刻，使 nextStopTime 降为 O(log K)。
+  stop_times_.clear();
+  for (const auto & knot : knots_) {
+    if (knot.stop) {
+      stop_times_.push_back(knot.time);
+    }
   }
 }
 
@@ -263,14 +293,10 @@ ReferencePoint PathTrajectory::sample(double time) const
 
 double PathTrajectory::nextStopTime(double minimum_time) const
 {
-  for (const auto & knot : knots_) {
-    // 等于当前进度时也要保留：
-    // 投影到了停车点，不代表机器人已经实际到达并停稳。
-    if (knot.stop && knot.time >= minimum_time) {
-      return knot.time;
-    }
+  const auto it = std::lower_bound(stop_times_.begin(), stop_times_.end(), minimum_time);
+  if (it != stop_times_.end()) {
+    return *it;
   }
-
   // 前方没有停车点，就允许一直跟踪到整条轨迹末尾。
   return duration();
 }
@@ -285,54 +311,51 @@ double PathTrajectory::nearestTime(
     throw std::logic_error("局部控制器没有参考路径");
   }
 
-  minimum_time = std::clamp(minimum_time, 0.0, duration());
+  const double total_duration = duration();
+  minimum_time = std::clamp(minimum_time, 0.0, total_duration);
 
   if (maximum_time < 0.0) {
-    maximum_time = duration();
+    maximum_time = total_duration;
   } else {
-    maximum_time = std::clamp(maximum_time, minimum_time, duration());
+    maximum_time = std::clamp(maximum_time, minimum_time, total_duration);
   }
+
+  if (knots_.size() <= 1 || minimum_time >= total_duration) {
+    return minimum_time;
+  }
+
+  // 二分定位 minimum_time 所在的首个候选路段。
+  const auto first_after = std::upper_bound(
+    knots_.begin(), knots_.end(), minimum_time,
+    [](double value, const Knot & knot) {return value < knot.time;});
+  size_t start_idx = static_cast<size_t>(first_after - knots_.begin());
+  if (start_idx == 0) {start_idx = 1;}
+  if (start_idx >= knots_.size()) {return minimum_time;}
 
   double best_distance = std::numeric_limits<double>::infinity();
   double best_time = minimum_time;
-
   const Eigen::Vector2d position(state.x, state.y);
 
-  for (size_t i = 1; i < knots_.size(); ++i) {
+  const auto evaluateSegment = [&](size_t i) {
     const auto & a = knots_[i - 1];
     const auto & b = knots_[i];
-
-    // 已经走完的线段不再参与搜索。
-    if (b.time <= minimum_time) {
-      continue;
-    }
-
-    // 超过允许搜索的终点，就结束搜索。
-    if (a.time > maximum_time) {
-      break;
-    }
-
     const auto delta = b.position - a.position;
     const double ds = b.distance - a.distance;
     const double dt = b.time - a.time;
 
-    // 把时间边界换算成当前线段上的比例
     const auto fractionAtTime = [&](double time) {
       const double elapsed = std::clamp(time - a.time, 0.0, dt);
-
       if (ds > 1e-9) {
         const double travelled = a.speed * elapsed + 0.5 * (b.speed - a.speed) / dt * elapsed * elapsed;
         return std::clamp(travelled / ds, 0.0, 1.0);
       }
-
       return elapsed / dt;
     };
 
-    const double first_fraction = fractionAtTime(minimum_time);
-    const double last_fraction = fractionAtTime(maximum_time);
+    const double first_fraction = (minimum_time <= a.time) ? 0.0 : fractionAtTime(minimum_time);
+    const double last_fraction = (maximum_time >= b.time) ? 1.0 : fractionAtTime(maximum_time);
 
     double fraction;
-
     if (ds > 1e-9) {
       fraction = (position - a.position).dot(delta) / delta.squaredNorm();
     } else {
@@ -353,7 +376,6 @@ double PathTrajectory::nearestTime(
         std::max(0.0, a.speed * a.speed + 2.0 * (b.speed - a.speed) / dt * fraction * ds));
 
       double elapsed;
-
       if (ds > 1e-9) {
         if (fraction * ds > 1e-12) {
           elapsed = 2.0 * fraction * ds / (a.speed + v);
@@ -366,6 +388,26 @@ double PathTrajectory::nearestTime(
 
       best_time = std::clamp(a.time + elapsed, minimum_time, maximum_time);
       best_distance = squared_distance;
+    }
+  };
+
+  // 先在局部前向弧长窗口内搜索，既将 50 Hz 复杂度降至 O(log N + W)，又防止自交/发夹弯误跳点。
+  const double window_arc_end = knots_[start_idx - 1].distance + kLocalNearestSearchArc;
+  size_t i = start_idx;
+  for (; i < knots_.size(); ++i) {
+    if (knots_[i - 1].time > maximum_time || knots_[i - 1].distance > window_arc_end) {
+      break;
+    }
+    evaluateSegment(i);
+  }
+
+  // 若机器人偏离局部窗口超过阈值（如大范围重定位），平滑续搜剩余路段以保留全局兜底。
+  if (best_distance > kNearestFallbackDistSq) {
+    for (; i < knots_.size(); ++i) {
+      if (knots_[i - 1].time > maximum_time) {
+        break;
+      }
+      evaluateSegment(i);
     }
   }
 

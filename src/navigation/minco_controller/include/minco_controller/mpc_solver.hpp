@@ -55,9 +55,15 @@ public:
   Eigen::Vector3d getLastControl() const { return last_u_global_; }
 
 private:
+  using RowMajorMatrixXd = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+
   bool solveImpl(const State & curr, const std::vector<ReferencePoint> & ref_traj,
     Control & out_u, std::vector<State> * out_pred, const CostSampler & sample_cost,
-    const State * observed, const EnvelopeSampler & sample_envelope, const MotionSampler & sample_motion);
+    const State * observed, const EnvelopeSampler & sample_envelope,
+    const MotionSampler & sample_motion,
+    const std::vector<double> * cached_ref_cost = nullptr,
+    const std::vector<CostLinearization> * seed_costs = nullptr,
+    std::vector<CostLinearization> * out_costs = nullptr);
   CommandModel command_model_;
   bool zero_first_translation_{false};
   Eigen::Vector2d first_motion_direction_{0.0, 0.0};
@@ -67,22 +73,11 @@ private:
     const std::vector<CostLinearization> & costs, Control & out_u,
     std::vector<State> * out_pred);
 
-  // 构建离散线性模型：x_{k+1} = A x_k + B_k u_k
-  // 状态为 [x,y,yaw]，控制变量 u_k 为 map/global 系 [vx, vy, omega]
-  void buildStepModel(double yaw_ref, Eigen::Matrix3d & A, Eigen::Matrix<double, 3, 3> & B) const;
-
-  // 组装 MPC 的 condensed QP：0.5*U^T H U + g^T U
-  // 其中 U 堆叠了 horizon 个控制量 [vx, vy, omega] (map/global)
+  // 利用积分器后缀和结构组装 condensed QP：0.5*U^T H U + g^T U
+  // 固定角速度模式下自动降维至 2D 平移控制 U_xy (nV = 2N)，结果直接写入行主序成员缓冲。
   bool buildCondensedQP(const State & curr,
     const std::vector<ReferencePoint> & ref_traj,
-    const std::vector<CostLinearization> & costs,
-    Eigen::MatrixXd & H,
-    Eigen::VectorXd & g,
-    Eigen::VectorXd & lb,
-    Eigen::VectorXd & ub,
-    Eigen::MatrixXd & A_con,
-    Eigen::VectorXd & lbA,
-    Eigen::VectorXd & ubA);
+    const std::vector<CostLinearization> & costs);
 
 private:
   MPCConfig config_;
@@ -91,6 +86,19 @@ private:
   Eigen::Vector3d last_u_global_{0.0, 0.0, 0.0};
   bool has_last_u_{false};
   int last_status_{0};
+
+  // Reusable row-major QP buffers (zero-copy into qpOASES) and suffix-sum scratch.
+  RowMajorMatrixXd H_buf_;
+  Eigen::VectorXd g_buf_;
+  Eigen::VectorXd lb_buf_;
+  Eigen::VectorXd ub_buf_;
+  RowMajorMatrixXd A_con_buf_;
+  Eigen::VectorXd lbA_buf_;
+  Eigen::VectorXd ubA_buf_;
+  std::vector<double> x_opt_buf_;
+  std::vector<Eigen::Matrix2d> suffix_S_xy_;
+  std::vector<Eigen::Vector2d> suffix_p_xy_;
+  std::vector<double> suffix_p_z_;
 };
 
 }  // namespace minco_controller

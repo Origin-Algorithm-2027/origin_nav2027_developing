@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -14,6 +15,10 @@
 #include <qpOASES.hpp>
 
 namespace minco_controller {
+
+static_assert(
+  std::is_same_v<qpOASES::real_t, double>,
+  "MpcSolver zero-copy buffers require qpOASES::real_t to be double");
 
 MpcSolver::MpcSolver(const MPCConfig & config)
 {
@@ -82,266 +87,296 @@ std::string MpcSolver::lastStatusMessage() const
   }
 }
 
-void MpcSolver::buildStepModel(
-  double /*yaw_ref*/, Eigen::Matrix3d & A, Eigen::Matrix<double, 3, 3> & B) const
-{
-  A.setIdentity();
-
-  B.setZero();
-  // 纯全局坐标系控制，解耦 X, Y, Yaw
-  B(0, 0) = config_.dt;
-  B(1, 1) = config_.dt;
-  B(2, 2) = config_.dt;
-}
-
 bool MpcSolver::buildCondensedQP(const State & curr,
   const std::vector<ReferencePoint> & ref_traj,
-  const std::vector<CostLinearization> & costs,
-  Eigen::MatrixXd & H,
-  Eigen::VectorXd & g,
-  Eigen::VectorXd & lb,
-  Eigen::VectorXd & ub,
-  Eigen::MatrixXd & A_con,
-  Eigen::VectorXd & lbA,
-  Eigen::VectorXd & ubA)
+  const std::vector<CostLinearization> & costs)
 {
   const int N = config_.horizon;
-  if (N <= 0) {
-    return false;
-  }
-  if (static_cast<int>(ref_traj.size()) < N) {
+  if (N <= 0 || static_cast<int>(ref_traj.size()) < N) {
     return false;
   }
 
-  // 构建堆叠模型 X = A_hat x0 + B_hat U
-  // 其中nx，nu 分别为单步状态与控制量维度，nX，nU 为堆叠后维度
-  const int nx = 3;
-  const int nu = 3;
-  const int nU = nu * N;
-  const int nX = nx * N;
+  // 系统为三轴解耦的常系数积分器：x_{i+1} = x_0 + dt * sum_{j=0..i} u_j。
+  // 固定角速度模式（小陀螺）下角速度与 XY 完全解耦，剔除固定变量使 nV 从 3N 降至 2N。
+  const bool fixed_w = command_model_.fixed_angular_velocity;
+  const int nu = fixed_w ? 2 : 3;
+  const int nV = nu * N;
+  const double dt = config_.dt;
+  const double dt2 = dt * dt;
 
-  // 堆叠状态：X = [x1..xN, y1..yN, yaw1..yawN]
-  // X = [x1,y1,yaw1, x2,y2,yaw2, ..., xN,yN,yawN]^T
-  // X = A_hat * x0 + B_hat * U
-  Eigen::MatrixXd A_hat = Eigen::MatrixXd::Zero(nX, nx);
-  Eigen::MatrixXd B_hat = Eigen::MatrixXd::Zero(nX, nU);
+  const Eigen::Vector3d x0(curr.x, curr.y, curr.yaw);
+  // Smooth accepted commands in the QP. The anchor is frozen for every
+  // sequential obstacle solve; an intermediate QP must not become u_previous.
+  // 硬限制作用于实际发送的速度序列。存在控制延迟时，反馈速度会滞后多个周期，
+  // 不能每周期拿同一条旧反馈重新限制指令，否则起步会卡在最低速度。
+  const Eigen::Vector3d previous = has_last_u_ ? last_u_global_ :
+    Eigen::Vector3d(curr.vx, curr.vy, curr.omega);
 
-  Eigen::Matrix3d A = Eigen::Matrix3d::Identity();
-
-  for (int i = 0; i < N; ++i) {
-    Eigen::Matrix<double, 3, 3> Bi;
-    buildStepModel(ref_traj[i].heading_yaw, A, Bi);
-
-    // A_hat block: A^{i+1}
-    Eigen::Matrix3d A_power = Eigen::Matrix3d::Identity();
-    for (int p = 0; p < i + 1; ++p) {
-      A_power = A * A_power;
-    }
-    A_hat.block<3, 3>(i * nx, 0) = A_power;
-
-    // B_hat: 影响 x_{i+1} 的所有 u_0..u_i
-    for (int j = 0; j <= i; ++j) {
-      // 由于 A=I，这里仍按通用形式写：A^{i-j} * B_j
-      Eigen::Matrix3d A_ij = Eigen::Matrix3d::Identity();
-      for (int p = 0; p < i - j; ++p) {
-        A_ij = A * A_ij;
-      }
-
-      Eigen::Matrix<double, 3, 3> Bj;
-      buildStepModel(ref_traj[j].heading_yaw, A, Bj);
-
-      B_hat.block<3, 3>(i * nx, j * nu) = A_ij * Bj;
+  if (fixed_w && config_.use_acc_constraints) {
+    const double w_lo = config_.alpha_min * config_.control_period + previous.z();
+    const double w_hi = config_.alpha_max * config_.control_period + previous.z();
+    if (command_model_.fixed_wz < w_lo - 1e-9 || command_model_.fixed_wz > w_hi + 1e-9) {
+      last_status_ = static_cast<int>(qpOASES::RET_INIT_FAILED_INFEASIBILITY);
+      return false;
     }
   }
 
-  // 参考状态堆叠 X_ref
-  Eigen::VectorXd X_ref = Eigen::VectorXd::Zero(nX);
-  for (int i = 0; i < N; ++i) {
-    X_ref(i * nx + 0) = ref_traj[i].pos.x();
-    X_ref(i * nx + 1) = ref_traj[i].pos.y();
-    X_ref(i * nx + 2) = ref_traj[i].heading_yaw;
+  // 反向递推 O(N) 后缀和：
+  // M_i = Q_i + w * g_i * g_i^T,  v_i = Q_i * (x0 - x_ref_i) + w * b_i * g_i
+  // H_{j,k} += 2 * dt^2 * S_{max(j,k)},  g_k += 2 * dt * p_k
+  suffix_S_xy_.resize(static_cast<size_t>(N));
+  suffix_p_xy_.resize(static_cast<size_t>(N));
+  if (!fixed_w) {
+    suffix_p_z_.resize(static_cast<size_t>(N));
   }
 
-  // 参考控制堆叠 U_ref (直接使用全局速度)
-  Eigen::VectorXd U_ref = Eigen::VectorXd::Zero(nU);
-  for (int i = 0; i < N; ++i) {
-    U_ref(i * nu + 0) = ref_traj[i].vel.x();
-    U_ref(i * nu + 1) = ref_traj[i].vel.y();
-    U_ref(i * nu + 2) = ref_traj[i].yaw_rate;
-  }
+  Eigen::Matrix2d running_S_xy = Eigen::Matrix2d::Zero();
+  Eigen::Vector2d running_p_xy = Eigen::Vector2d::Zero();
+  double running_p_z = 0.0;
 
-  // Q_bar / R_bar (对角块)
-  // P1: Rotate Q at each horizon step to decompose tracking penalty
-  // into along-track (heading direction) and cross-track (perpendicular).
-  // Higher cross-track weight enforces precision on curves/narrow passages.
-  Eigen::MatrixXd Q_bar = Eigen::MatrixXd::Zero(nX, nX);
-  Eigen::MatrixXd R_bar = Eigen::MatrixXd::Zero(nU, nU);
-  for (int i = 0; i < N; ++i) {
-    const double yaw_ref = ref_traj[i].path_tangent_yaw;
+  const double qa = config_.q_along;
+  const double qc = config_.q_cross;
+  const double qz = config_.Q.z();
+  const double w_obs = config_.obstacle_weight;
+  const int n_costs = static_cast<int>(costs.size());
+
+  for (int i = N - 1; i >= 0; --i) {
+    const double yaw_ref = ref_traj[static_cast<size_t>(i)].path_tangent_yaw;
     const double c = std::cos(yaw_ref);
     const double s = std::sin(yaw_ref);
     // 路径切线 t=(c,s)，法向 n=(-s,c)：Q_xy=qa*t*t^T+qc*n*n^T。
     // 朝向跟踪仅使用独立的 heading_yaw，不参与此处平移权重旋转。
-    const double qa = config_.q_along;
-    const double qc = config_.q_cross;
-    Q_bar(i * nx + 0, i * nx + 0) = qa * c * c + qc * s * s;
-    Q_bar(i * nx + 0, i * nx + 1) = (qa - qc) * c * s;
-    Q_bar(i * nx + 1, i * nx + 0) = (qa - qc) * c * s;
-    Q_bar(i * nx + 1, i * nx + 1) = qa * s * s + qc * c * c;
-    Q_bar(i * nx + 2, i * nx + 2) = config_.Q.z();  // yaw weight unchanged
+    Eigen::Matrix2d Q_xy;
+    Q_xy(0, 0) = qa * c * c + qc * s * s;
+    Q_xy(0, 1) = (qa - qc) * c * s;
+    Q_xy(1, 0) = Q_xy(0, 1);
+    Q_xy(1, 1) = qa * s * s + qc * c * c;
 
-    R_bar.block<3, 3>(i * nu, i * nu) = config_.R.asDiagonal();
+    const Eigen::Vector2d d_xy = x0.head<2>() - ref_traj[static_cast<size_t>(i)].pos;
+    Eigen::Matrix2d M_xy = Q_xy;
+    Eigen::Vector2d v_xy = Q_xy * d_xy;
+
+    if (i < n_costs && w_obs > 0.0) {
+      const auto & cost = costs[static_cast<size_t>(i)];
+      const Eigen::Vector2d & grad = cost.gradient;
+      if (grad.squaredNorm() > 0.0) {
+        const double b = cost.cost + grad.dot(x0.head<2>() - cost.position);
+        M_xy.noalias() += w_obs * (grad * grad.transpose());
+        v_xy.noalias() += (w_obs * b) * grad;
+      }
+    }
+
+    running_S_xy += M_xy;
+    running_p_xy += v_xy;
+    suffix_S_xy_[static_cast<size_t>(i)] = running_S_xy;
+    suffix_p_xy_[static_cast<size_t>(i)] = running_p_xy;
+
+    if (!fixed_w) {
+      running_p_z += qz * (x0.z() - ref_traj[static_cast<size_t>(i)].heading_yaw);
+      suffix_p_z_[static_cast<size_t>(i)] = running_p_z;
+    }
+  }
+
+  H_buf_.resize(nV, nV);
+  H_buf_.setZero();
+  g_buf_.resize(nV);
+
+  const double two_dt2 = 2.0 * dt2;
+  const double two_dt = 2.0 * dt;
+  for (int j = 0; j < N; ++j) {
+    const int row_base = j * nu;
+    for (int k = j; k < N; ++k) {
+      const int col_base = k * nu;
+      const Eigen::Matrix2d block = two_dt2 * suffix_S_xy_[static_cast<size_t>(k)];
+      H_buf_.block<2, 2>(row_base, col_base) = block;
+      if (!fixed_w) {
+        H_buf_(row_base + 2, col_base + 2) = two_dt2 * static_cast<double>(N - k) * qz;
+      }
+      if (k > j) {
+        H_buf_.block<2, 2>(col_base, row_base) = block;
+        if (!fixed_w) {
+          H_buf_(col_base + 2, row_base + 2) = H_buf_(row_base + 2, col_base + 2);
+        }
+      }
+    }
+    g_buf_.segment<2>(row_base) = two_dt * suffix_p_xy_[static_cast<size_t>(j)];
+    if (!fixed_w) {
+      g_buf_(row_base + 2) = two_dt * suffix_p_z_[static_cast<size_t>(j)];
+    }
   }
 
   // 保留原相位补偿的速度前馈倾向，但将最终速度直接作为 QP 变量。
   // 等价于以原始速度 R(+phase)*u 计算输入残差；位置预测始终使用实际 u。
-  Eigen::Matrix3d phase = Eigen::Matrix3d::Identity();
-  phase(0, 0) = phase(1, 1) = std::cos(command_model_.phase);
-  phase(0, 1) = std::sin(command_model_.phase);
-  phase(1, 0) = -std::sin(command_model_.phase);
-  U_ref.head<3>() = phase * U_ref.head<3>().eval();
-  R_bar.block<3, 3>(0, 0) = phase * config_.R.asDiagonal() * phase.transpose();
-
-  // d = A_hat * x0 - X_ref
-  Eigen::Vector3d x0(curr.x, curr.y, curr.yaw);
-  const Eigen::VectorXd d = A_hat * x0 - X_ref;
-
-  // H = 2*(B^T Q B + R)
-  H = 2.0 * (B_hat.transpose() * Q_bar * B_hat + R_bar);
+  {
+    const double cp = std::cos(command_model_.phase);
+    const double sp = std::sin(command_model_.phase);
+    Eigen::Matrix2d P;
+    P(0, 0) = cp;
+    P(0, 1) = sp;
+    P(1, 0) = -sp;
+    P(1, 1) = cp;
+    const Eigen::DiagonalMatrix<double, 2> R_xy(config_.R.x(), config_.R.y());
+    const Eigen::Matrix2d R0_xy = P * R_xy * P.transpose();
+    const Eigen::Vector2d u_ref0_xy = P * ref_traj[0].vel;
+    H_buf_.block<2, 2>(0, 0) += 2.0 * R0_xy;
+    g_buf_.segment<2>(0) -= 2.0 * (R0_xy * u_ref0_xy);
+    if (!fixed_w) {
+      H_buf_(2, 2) += 2.0 * config_.R.z();
+      g_buf_(2) -= 2.0 * config_.R.z() * ref_traj[0].yaw_rate;
+    }
+  }
+  for (int k = 1; k < N; ++k) {
+    const int col = k * nu;
+    H_buf_(col + 0, col + 0) += 2.0 * config_.R.x();
+    H_buf_(col + 1, col + 1) += 2.0 * config_.R.y();
+    g_buf_(col + 0) -= 2.0 * config_.R.x() * ref_traj[static_cast<size_t>(k)].vel.x();
+    g_buf_(col + 1) -= 2.0 * config_.R.y() * ref_traj[static_cast<size_t>(k)].vel.y();
+    if (!fixed_w) {
+      H_buf_(col + 2, col + 2) += 2.0 * config_.R.z();
+      g_buf_(col + 2) -= 2.0 * config_.R.z() * ref_traj[static_cast<size_t>(k)].yaw_rate;
+    }
+  }
 
   // 数值正则（避免 Hessian 奇异）
-  H += config_.eps_regularization * Eigen::MatrixXd::Identity(nU, nU);
+  for (int i = 0; i < nV; ++i) {
+    H_buf_(i, i) += config_.eps_regularization;
+  }
 
-  // g = 2*(B^T Q d - R U_ref)
-  g = 2.0 * (B_hat.transpose() * Q_bar * d - R_bar * U_ref);
-
-  // Smooth accepted commands in the QP. The anchor is frozen for every
-  // sequential obstacle solve; an intermediate QP must not become u_previous.
-  const Eigen::Vector3d previous = has_last_u_ ? last_u_global_ :
-    Eigen::Vector3d(curr.vx, curr.vy, curr.omega);
+  // 相邻控制量变化惩罚
   for (int k = 0; k < N; ++k) {
-    for (int axis = 0; axis < 3; ++axis) {
-      const int col = 3 * k + axis;
+    for (int axis = 0; axis < nu; ++axis) {
+      const int col = k * nu + axis;
       const double weight = config_.control_delta_weight[axis];
-      H(col, col) += 2.0 * weight;
+      H_buf_(col, col) += 2.0 * weight;
       if (k == 0) {
-        g(col) -= 2.0 * weight * previous[axis];
+        g_buf_(col) -= 2.0 * weight * previous[axis];
       } else {
-        H(col - 3, col - 3) += 2.0 * weight;
-        H(col, col - 3) -= 2.0 * weight;
-        H(col - 3, col) -= 2.0 * weight;
+        H_buf_(col - nu, col - nu) += 2.0 * weight;
+        H_buf_(col, col - nu) -= 2.0 * weight;
+        H_buf_(col - nu, col) -= 2.0 * weight;
       }
     }
   }
 
-  // p_i = p0 + B_xy U. Squaring the affine cost residual adds a PSD
-  // Gauss-Newton Hessian 2*w*a*a^T; no map queries occur inside the QP.
-  for (int i = 0; i < static_cast<int>(costs.size()); ++i) {
-    const auto & cost = costs[i];
-    const Eigen::RowVectorXd a = cost.gradient.transpose() * B_hat.block(i * nx, 0, 2, nU);
-    const double b = cost.cost + cost.gradient.dot(x0.head<2>() - cost.position);
-    H.noalias() += 2.0 * config_.obstacle_weight * a.transpose() * a;
-    g.noalias() += 2.0 * config_.obstacle_weight * b * a.transpose();
-  }
-
-  // 变量边界（速度约束，map/global 系）
-  // Use -1e12 instead of -inf: qpOASES defines INFTY=1e20 internally.
-  // IEEE -inf causes NaN in active-set arithmetic.
-  lb = Eigen::VectorXd::Constant(nU, -1.0e12);
-  ub = Eigen::VectorXd::Constant(nU, 1.0e12);
+  // 变量边界（速度约束，map/global 系），并将 k=0 加速度限制直接并入盒约束。
+  lb_buf_.resize(nV);
+  ub_buf_.resize(nV);
   for (int i = 0; i < N; ++i) {
-    lb(i * nu + 0) = config_.vx_min;
-    ub(i * nu + 0) = config_.vx_max;
-    lb(i * nu + 1) = config_.vy_min;
-    ub(i * nu + 1) = config_.vy_max;
-    lb(i * nu + 2) = config_.omega_min;
-    ub(i * nu + 2) = config_.omega_max;
-    if (command_model_.fixed_angular_velocity) {
-      lb(i * nu + 2) = ub(i * nu + 2) = command_model_.fixed_wz;
+    const int col = i * nu;
+    lb_buf_(col + 0) = config_.vx_min;
+    ub_buf_(col + 0) = config_.vx_max;
+    lb_buf_(col + 1) = config_.vy_min;
+    ub_buf_(col + 1) = config_.vy_max;
+    if (!fixed_w) {
+      lb_buf_(col + 2) = config_.omega_min;
+      ub_buf_(col + 2) = config_.omega_max;
     }
-    if (i == 0 && zero_first_translation_) {
-      lb(0) = ub(0) = lb(1) = ub(1) = 0.0;
+  }
+  if (zero_first_translation_) {
+    lb_buf_(0) = ub_buf_(0) = 0.0;
+    lb_buf_(1) = ub_buf_(1) = 0.0;
+  }
+
+  const double a_min[3] = {config_.ax_min, config_.ay_min, config_.alpha_min};
+  const double a_max[3] = {config_.ax_max, config_.ay_max, config_.alpha_max};
+  if (config_.use_acc_constraints) {
+    for (int axis = 0; axis < nu; ++axis) {
+      const double lo = a_min[axis] * config_.control_period + previous[axis];
+      const double hi = a_max[axis] * config_.control_period + previous[axis];
+      lb_buf_(axis) = std::max(lb_buf_(axis), lo);
+      ub_buf_(axis) = std::min(ub_buf_(axis), hi);
+      if (lb_buf_(axis) > ub_buf_(axis) + 1e-12) {
+        last_status_ = static_cast<int>(qpOASES::RET_INIT_FAILED_INFEASIBILITY);
+        return false;
+      }
+      if (lb_buf_(axis) > ub_buf_(axis)) {
+        const double mid = 0.5 * (lb_buf_(axis) + ub_buf_(axis));
+        lb_buf_(axis) = ub_buf_(axis) = mid;
+      }
     }
   }
 
-  // 加速度约束（可选）：a_min <= (v_k - v_{k-1})/dt <= a_max
-  if (!config_.use_acc_constraints && costs.empty() && first_motion_minimum_ <= 0.0) {
-    A_con.resize(0, 0);
-    lbA.resize(0);
-    ubA.resize(0);
+  // 统计一般线性约束行数：k>=1 加速度 + 按需 Trust-Region + 安全平面 + 死区最小速度
+  const int nAcc = config_.use_acc_constraints ? nu * (N - 1) : 0;
+  int nTrust = 0;
+  int nSafety = 0;
+  for (int i = 0; i < n_costs; ++i) {
+    const auto & cost = costs[static_cast<size_t>(i)];
+    if (cost.gradient.squaredNorm() > 0.0 || !cost.safety_planes.empty()) {
+      nTrust += 2;
+    }
+    nSafety += static_cast<int>(cost.safety_planes.size());
+  }
+  const int nMinMotion = first_motion_minimum_ > 0.0 ? 1 : 0;
+  const int nC = nAcc + nTrust + nSafety + nMinMotion;
+
+  if (nC == 0) {
+    A_con_buf_.resize(0, 0);
+    lbA_buf_.resize(0);
+    ubA_buf_.resize(0);
     return true;
   }
 
-  const int nAcc = config_.use_acc_constraints ? 3 * N : 0;
-  int nSafety = 0;
-  for (const auto & cost : costs) {nSafety += static_cast<int>(cost.safety_planes.size());}
-  const int nC = nAcc + 2 * static_cast<int>(costs.size()) + nSafety +
-    (first_motion_minimum_ > 0.0 ? 1 : 0);
-  A_con = Eigen::MatrixXd::Zero(nC, nU);
-  lbA = Eigen::VectorXd::Zero(nC);
-  ubA = Eigen::VectorXd::Zero(nC);
+  A_con_buf_.resize(nC, nV);
+  A_con_buf_.setZero();
+  lbA_buf_.resize(nC);
+  ubA_buf_.resize(nC);
 
-  // 硬限制作用于实际发送的速度序列。存在控制延迟时，反馈速度会滞后多个周期，
-  // 不能每周期拿同一条旧反馈重新限制指令，否则起步会卡在最低速度。
-  const Eigen::Vector3d anchor = has_last_u_ ? last_u_global_ :
-    Eigen::Vector3d(curr.vx, curr.vy, curr.omega);
-  const double last_vx = anchor.x();
-  const double last_vy = anchor.y();
-  const double last_w = anchor.z();
-
-  // 约束形式：lbA <= A_con * U <= ubA
-  // 这里 A_con * U 直接表示 (v_k - v_{k-1})，再用 bounds 限制到 [a_min*dt, a_max*dt]
-  for (int k = 0; k < nAcc / 3; ++k) {
-    for (int axis = 0; axis < 3; ++axis) {
-      const int row = k * 3 + axis;
-      const int col_curr = k * 3 + axis;
-      A_con(row, col_curr) = 1.0;
-
-      if (k == 0) {
-        // v0 - v(-1)
-        // v(-1) 使用上一条已发送/接受的全局指令，转移到 bounds：
-        // a_min*dt <= v0 - v_curr_global <= a_max*dt
-        const double last = (axis == 0 ? last_vx : (axis == 1 ? last_vy : last_w));
-        lbA(row) =
-          (axis == 0 ? config_.ax_min : (axis == 1 ? config_.ay_min : config_.alpha_min)) * config_.control_period +
-          last;
-        ubA(row) =
-          (axis == 0 ? config_.ax_max : (axis == 1 ? config_.ay_max : config_.alpha_max)) * config_.control_period +
-          last;
-      } else {
-        const int col_prev = (k - 1) * 3 + axis;
-        A_con(row, col_prev) = -1.0;
-        lbA(row) =
-          (axis == 0 ? config_.ax_min : (axis == 1 ? config_.ay_min : config_.alpha_min)) * config_.dt;
-        ubA(row) =
-          (axis == 0 ? config_.ax_max : (axis == 1 ? config_.ay_max : config_.alpha_max)) * config_.dt;
+  int row = 0;
+  if (config_.use_acc_constraints) {
+    for (int k = 1; k < N; ++k) {
+      for (int axis = 0; axis < nu; ++axis) {
+        A_con_buf_(row, k * nu + axis) = 1.0;
+        A_con_buf_(row, (k - 1) * nu + axis) = -1.0;
+        lbA_buf_(row) = a_min[axis] * dt;
+        ubA_buf_(row) = a_max[axis] * dt;
+        ++row;
       }
     }
   }
 
-  for (int i = 0; i < static_cast<int>(costs.size()); ++i) {
-    const int row = nAcc + 2 * i;
-    A_con.block(row, 0, 2, nU) = B_hat.block(i * nx, 0, 2, nU);
-    lbA.segment<2>(row) = costs[i].position - x0.head<2>() -
-      Eigen::Vector2d::Constant(config_.obstacle_trust_region);
-    ubA.segment<2>(row) = costs[i].position - x0.head<2>() +
-      Eigen::Vector2d::Constant(config_.obstacle_trust_region);
+  // 仅对存在局部障碍梯度或活动安全平面的步施加 Trust-Region。
+  for (int i = 0; i < n_costs; ++i) {
+    const auto & cost = costs[static_cast<size_t>(i)];
+    if (cost.gradient.squaredNorm() == 0.0 && cost.safety_planes.empty()) {
+      continue;
+    }
+    for (int j = 0; j <= i; ++j) {
+      A_con_buf_(row + 0, j * nu + 0) = dt;
+      A_con_buf_(row + 1, j * nu + 1) = dt;
+    }
+    const double dx = cost.position.x() - x0.x();
+    const double dy = cost.position.y() - x0.y();
+    lbA_buf_(row + 0) = dx - config_.obstacle_trust_region;
+    ubA_buf_(row + 0) = dx + config_.obstacle_trust_region;
+    lbA_buf_(row + 1) = dy - config_.obstacle_trust_region;
+    ubA_buf_(row + 1) = dy + config_.obstacle_trust_region;
+    row += 2;
   }
-  int row = nAcc + 2 * static_cast<int>(costs.size());
-  for (int i = 0; i < static_cast<int>(costs.size()); ++i) {
-    for (const auto & plane : costs[i].safety_planes) {
-      A_con.row(row) = plane.normal.transpose() * B_hat.block(i * nx, 0, 2, nU);
-      A_con.block<1, 2>(row, i * nu) += plane.preview_time * plane.normal.transpose();
-      lbA(row) = plane.offset - plane.normal.dot(x0.head<2>() + plane.origin_offset);
-      ubA(row) = 1e12;
+
+  for (int i = 0; i < n_costs; ++i) {
+    for (const auto & plane : costs[static_cast<size_t>(i)].safety_planes) {
+      const double nx_p = plane.normal.x();
+      const double ny_p = plane.normal.y();
+      for (int j = 0; j <= i; ++j) {
+        const double scale = (j == i) ? (dt + plane.preview_time) : dt;
+        A_con_buf_(row, j * nu + 0) = scale * nx_p;
+        A_con_buf_(row, j * nu + 1) = scale * ny_p;
+      }
+      lbA_buf_(row) = plane.offset - plane.normal.dot(x0.head<2>() + plane.origin_offset);
+      ubA_buf_(row) = 1e12;
       ++row;
     }
   }
+
   if (first_motion_minimum_ > 0.0) {
-    A_con.block<1, 2>(row, 0) = first_motion_direction_.transpose();
-    lbA(row) = first_motion_minimum_;
-    ubA(row) = 1e12;
+    A_con_buf_(row, 0) = first_motion_direction_.x();
+    A_con_buf_(row, 1) = first_motion_direction_.y();
+    lbA_buf_(row) = first_motion_minimum_;
+    ubA_buf_(row) = 1e12;
+    ++row;
   }
+
   return true;
 }
 
@@ -364,9 +399,28 @@ bool MpcSolver::solve(const State & curr,
   zero_first_translation_ = false;
   first_motion_minimum_ = 0.0;
   first_motion_direction_.setZero();
+
+  // 参考轨迹的基线障碍代价在死区重试分支中复用，避免重复采样。
+  std::vector<double> reference_cost;
+  if (sample_cost && static_cast<int>(ref_traj.size()) >= config_.horizon) {
+    reference_cost.assign(static_cast<size_t>(config_.horizon), 0.0);
+    for (int i = 0; i < config_.horizon; ++i) {
+      CostLinearization sample;
+      if (sample_cost(ref_traj[static_cast<size_t>(i)].pos, sample) &&
+        std::isfinite(sample.cost) && sample.cost >= 0.0)
+      {
+        reference_cost[static_cast<size_t>(i)] = sample.cost;
+      }
+    }
+  }
+
   Control accepted;
   std::vector<State> prediction;
-  if (!solveImpl(curr, ref_traj, accepted, &prediction, sample_cost, observed, sample_envelope, sample_motion)) {
+  std::vector<CostLinearization> converged_costs;
+  const std::vector<double> * ref_cost_ptr = reference_cost.empty() ? nullptr : &reference_cost;
+  if (!solveImpl(curr, ref_traj, accepted, &prediction, sample_cost, observed,
+      sample_envelope, sample_motion, ref_cost_ptr, nullptr, &converged_costs))
+  {
     return false;
   }
   const double speed = std::hypot(accepted.vx, accepted.vy);
@@ -380,18 +434,20 @@ bool MpcSolver::solve(const State & curr,
        anchor.x() + config_.ax_max * config_.control_period >= 0 &&
        anchor.y() + config_.ay_min * config_.control_period <= 0 &&
        anchor.y() + config_.ay_max * config_.control_period >= 0);
+    const std::vector<CostLinearization> * seed_ptr =
+      converged_costs.empty() ? nullptr : &converged_costs;
     bool stopped = false;
     if (zero_reachable) {
       zero_first_translation_ = true;
       stopped = solveImpl(curr, ref_traj, accepted, &prediction, sample_cost, observed,
-        sample_envelope, sample_motion);
+        sample_envelope, sample_motion, ref_cost_ptr, seed_ptr);
     }
     if (!stopped) {
       zero_first_translation_ = false;
       first_motion_direction_ = direction;
       first_motion_minimum_ = command_model_.deadzone;
       if (!solveImpl(curr, ref_traj, accepted, &prediction, sample_cost, observed,
-        sample_envelope, sample_motion)) {return false;}
+        sample_envelope, sample_motion, ref_cost_ptr, seed_ptr)) {return false;}
     }
   }
 
@@ -405,10 +461,15 @@ bool MpcSolver::solve(const State & curr,
 bool MpcSolver::solveImpl(const State & curr,
   const std::vector<ReferencePoint> & ref_traj,
   Control & out_u, std::vector<State> * out_pred, const CostSampler & sample_cost,
-  const State * observed, const EnvelopeSampler & sample_envelope, const MotionSampler & sample_motion)
+  const State * observed, const EnvelopeSampler & sample_envelope,
+  const MotionSampler & sample_motion,
+  const std::vector<double> * cached_ref_cost,
+  const std::vector<CostLinearization> * seed_costs,
+  std::vector<CostLinearization> * out_costs)
 {
   out_u = Control{};
   if (out_pred) {out_pred->clear();}
+  if (out_costs) {out_costs->clear();}
   if (observed && (!Eigen::Matrix<double, 6, 1>(observed->x, observed->y, observed->yaw,
     observed->vx, observed->vy, observed->omega).allFinite() ||
     (Eigen::Vector2d(curr.x, curr.y) - Eigen::Vector2d(observed->x, observed->y) -
@@ -420,35 +481,55 @@ bool MpcSolver::solveImpl(const State & curr,
     Eigen::Vector3d(curr.vx, curr.vy, curr.omega);
   Control best_control;
   std::vector<State> best;
-  if (!solveOnce(curr, ref_traj, {}, best_control, &best)) {return false;}
+  bool seeded_with_obstacles = false;
+  if (seed_costs && !seed_costs->empty() &&
+    solveOnce(curr, ref_traj, *seed_costs, best_control, &best))
+  {
+    seeded_with_obstacles = true;
+  } else if (!solveOnce(curr, ref_traj, {}, best_control, &best)) {
+    return false;
+  }
+
   if (sample_cost) {
     // The planned corridor can have unavoidable inflation cost on both sides.
     // Penalize excess over its reference cost, otherwise entering a traversable
     // narrow door creates a forward potential barrier and the robot stalls.
-    std::vector<double> reference_cost(config_.horizon, 0.0);
-    for (int i = 0; i < config_.horizon; ++i) {
-      CostLinearization sample;
-      if (sample_cost(ref_traj[i].pos, sample) && std::isfinite(sample.cost) && sample.cost >= 0.0) {
-        reference_cost[i] = sample.cost;
+    std::vector<double> local_reference_cost;
+    const std::vector<double> * reference_cost_ptr = cached_ref_cost;
+    if (!reference_cost_ptr || static_cast<int>(reference_cost_ptr->size()) < config_.horizon) {
+      local_reference_cost.assign(static_cast<size_t>(config_.horizon), 0.0);
+      for (int i = 0; i < config_.horizon; ++i) {
+        CostLinearization sample;
+        if (sample_cost(ref_traj[static_cast<size_t>(i)].pos, sample) &&
+          std::isfinite(sample.cost) && sample.cost >= 0.0)
+        {
+          local_reference_cost[static_cast<size_t>(i)] = sample.cost;
+        }
       }
+      reference_cost_ptr = &local_reference_cost;
     }
+    const auto & reference_cost = *reference_cost_ptr;
+
     // Accept only decreases of the actual sampled objective, preventing an
     // inaccurate local approximation from increasing obstacle/tracking cost.
     const auto evaluate = [&](const std::vector<State> & prediction,
       std::vector<CostLinearization> & costs, double & objective) {
         objective = 0.0;
         costs.clear();
+        costs.reserve(static_cast<size_t>(config_.horizon));
         for (int i = 0; i < config_.horizon; ++i) {
-          const auto & state = prediction[i + 1];
-          const auto & ref = ref_traj[i];
+          const auto & state = prediction[static_cast<size_t>(i + 1)];
+          const auto & ref = ref_traj[static_cast<size_t>(i)];
           CostLinearization cost;
           cost.position = Eigen::Vector2d(state.x, state.y);
           if (!sample_cost(cost.position, cost) || !std::isfinite(cost.cost) ||
             cost.cost < 0.0 || !cost.gradient.allFinite()) {return false;}
           cost.position = Eigen::Vector2d(state.x, state.y);
           // 平面由这一候选解的真实轮廓朝向和完整移动过程重建，不使用外接圆。
-          if (!sample_motion(prediction[i], state, cost.safety_planes)) {return false;}
-          const double excess = cost.cost - reference_cost[i];
+          if (!sample_motion(prediction[static_cast<size_t>(i)], state, cost.safety_planes)) {
+            return false;
+          }
+          const double excess = cost.cost - reference_cost[static_cast<size_t>(i)];
           cost.cost = std::max(0.0, excess);
           if (excess <= 0.0) {cost.gradient.setZero();}
           for (const auto & plane : cost.safety_planes) {
@@ -456,10 +537,11 @@ bool MpcSolver::solveImpl(const State & curr,
               !std::isfinite(plane.offset) || !std::isfinite(plane.preview_time) ||
               !plane.origin_offset.allFinite()) {return false;}
           }
-          costs.push_back(cost);
           const Eigen::Vector2d error = cost.position - ref.pos;
-          const double along = std::cos(ref.path_tangent_yaw) * error.x() + std::sin(ref.path_tangent_yaw) * error.y();
-          const double cross = -std::sin(ref.path_tangent_yaw) * error.x() + std::cos(ref.path_tangent_yaw) * error.y();
+          const double ct = std::cos(ref.path_tangent_yaw);
+          const double st = std::sin(ref.path_tangent_yaw);
+          const double along = ct * error.x() + st * error.y();
+          const double cross = -st * error.x() + ct * error.y();
           Eigen::Vector3d actual(state.vx, state.vy, state.omega);
           if (i == 0) {
             const double c = std::cos(command_model_.phase), s = std::sin(command_model_.phase);
@@ -467,13 +549,15 @@ bool MpcSolver::solveImpl(const State & curr,
               s * state.vx + c * state.vy);
           }
           const Eigen::Vector3d du = actual - Eigen::Vector3d(ref.vel.x(), ref.vel.y(), ref.yaw_rate);
-          const auto & prior = prediction[i];
+          const auto & prior = prediction[static_cast<size_t>(i)];
           const Eigen::Vector3d delta_u = Eigen::Vector3d(state.vx, state.vy, state.omega) -
             (i == 0 ? previous_command : Eigen::Vector3d(prior.vx, prior.vy, prior.omega));
+          const double yaw_err = state.yaw - ref.heading_yaw;
           objective += delta_u.dot(config_.control_delta_weight.asDiagonal() * delta_u);
           objective += config_.q_along * along * along + config_.q_cross * cross * cross +
-            config_.Q.z() * std::pow(state.yaw - ref.heading_yaw, 2) +
+            config_.Q.z() * yaw_err * yaw_err +
             du.dot(config_.R.asDiagonal() * du) + config_.obstacle_weight * cost.cost * cost.cost;
+          costs.push_back(std::move(cost));
         }
         if (observed) {
           std::vector<SafetyPlane> planes;
@@ -492,9 +576,9 @@ bool MpcSolver::solveImpl(const State & curr,
     const auto safe = [&](const std::vector<State> & prediction,
       const std::vector<CostLinearization> & costs) {
         for (int i = 0; i < config_.horizon; ++i) {
-          const auto & state = prediction[i + 1];
+          const auto & state = prediction[static_cast<size_t>(i + 1)];
           const Eigen::Vector2d position(state.x, state.y);
-          for (const auto & plane : costs[i].safety_planes) {
+          for (const auto & plane : costs[static_cast<size_t>(i)].safety_planes) {
             const Eigen::Vector2d point = position +
               plane.preview_time * Eigen::Vector2d(state.vx, state.vy) + plane.origin_offset;
             if (plane.normal.dot(point) < plane.offset - 1e-7) {return false;}
@@ -511,8 +595,9 @@ bool MpcSolver::solveImpl(const State & curr,
       const bool best_is_safe = safe(best, costs);
       // 基础 QP 已是跟踪/速度目标的最优解；若完整轮廓检查安全且障碍残差为零，
       // 非负障碍代价不可能再改善目标。直接保留已认证解，避免重复求解和轮廓生成。
-      if (iteration == 0 && best_is_safe && std::all_of(costs.begin(), costs.end(),
-        [](const auto & cost) {return cost.cost == 0.0;})) {break;}
+      if (iteration == 0 && !seeded_with_obstacles && best_is_safe &&
+        std::all_of(costs.begin(), costs.end(),
+          [](const auto & cost) {return cost.cost == 0.0;})) {break;}
       if (!solveOnce(curr, ref_traj, costs, candidate_control, &candidate)) {
         if (best_is_safe) {last_status_ = 0; break;}
         return false;
@@ -527,12 +612,15 @@ bool MpcSolver::solveImpl(const State & curr,
       // Hard clearance takes priority over the soft objective. Never retain
       // an unsafe tracking-only seed merely because making it safe costs more.
       if (best_is_safe && (!safe(candidate, candidate_costs) || value >= best_value)) {break;}
+      const bool converged = best_is_safe && (best_value - value <= 1e-4 * (1.0 + best_value));
       best_value = value;
       best = std::move(candidate);
       costs = std::move(candidate_costs);
       best_control = candidate_control;
+      if (converged) {break;}
     }
     if (!safe(best, costs)) {last_status_ = -3; return false;}
+    if (out_costs) {*out_costs = std::move(costs);}
   }
   out_u = best_control;
   if (out_pred) {*out_pred = std::move(best);}
@@ -556,83 +644,43 @@ bool MpcSolver::solveOnce(const State & curr,
       !std::isfinite(point.yaw_rate)) {return false;}
   }
   const int N = config_.horizon;
-  if (N <= 0) {
-    return false;
-  }
-  if (static_cast<int>(ref_traj.size()) < N) {
+  if (N <= 0 || static_cast<int>(ref_traj.size()) < N) {
     return false;
   }
 
-  Eigen::MatrixXd H;
-  Eigen::VectorXd g;
-  Eigen::VectorXd lb;
-  Eigen::VectorXd ub;
-  Eigen::MatrixXd A_con;
-  Eigen::VectorXd lbA;
-  Eigen::VectorXd ubA;
-
-  if (!buildCondensedQP(curr, ref_traj, costs, H, g, lb, ub, A_con, lbA, ubA)) {
+  if (!buildCondensedQP(curr, ref_traj, costs)) {
     return false;
   }
 
-  const int nV = static_cast<int>(g.size());
-  const int nC = static_cast<int>(lbA.size());
+  const int nV = static_cast<int>(g_buf_.size());
+  const int nC = static_cast<int>(lbA_buf_.size());
 
-  std::vector<qpOASES::real_t> H_qp(static_cast<size_t>(nV) * static_cast<size_t>(nV), 0.0);
-  for (int i = 0; i < nV; ++i) {
-    for (int j = 0; j < nV; ++j) {
-      H_qp[static_cast<size_t>(i) * static_cast<size_t>(nV) + static_cast<size_t>(j)] =
-        static_cast<qpOASES::real_t>(H(i, j));
-    }
-  }
-
-  std::vector<qpOASES::real_t> g_qp(static_cast<size_t>(nV), 0.0);
-  std::vector<qpOASES::real_t> lb_qp(static_cast<size_t>(nV), 0.0);
-  std::vector<qpOASES::real_t> ub_qp(static_cast<size_t>(nV), 0.0);
-  for (int i = 0; i < nV; ++i) {
-    g_qp[static_cast<size_t>(i)] = static_cast<qpOASES::real_t>(g(i));
-    lb_qp[static_cast<size_t>(i)] = static_cast<qpOASES::real_t>(lb(i));
-    ub_qp[static_cast<size_t>(i)] = static_cast<qpOASES::real_t>(ub(i));
-  }
-
-  std::vector<qpOASES::real_t> A_qp;
-  std::vector<qpOASES::real_t> lbA_qp;
-  std::vector<qpOASES::real_t> ubA_qp;
-
-  const qpOASES::real_t * A_ptr = nullptr;
-  const qpOASES::real_t * lbA_ptr = nullptr;
-  const qpOASES::real_t * ubA_ptr = nullptr;
-
-  if (nC > 0) {
-    A_qp.assign(static_cast<size_t>(nC) * static_cast<size_t>(nV), 0.0);
-    for (int i = 0; i < nC; ++i) {
-      for (int j = 0; j < nV; ++j) {
-        A_qp[static_cast<size_t>(i) * static_cast<size_t>(nV) + static_cast<size_t>(j)] =
-          static_cast<qpOASES::real_t>(A_con(i, j));
-      }
-    }
-
-    lbA_qp.assign(static_cast<size_t>(nC), 0.0);
-    ubA_qp.assign(static_cast<size_t>(nC), 0.0);
-    for (int i = 0; i < nC; ++i) {
-      lbA_qp[static_cast<size_t>(i)] = static_cast<qpOASES::real_t>(lbA(i));
-      ubA_qp[static_cast<size_t>(i)] = static_cast<qpOASES::real_t>(ubA(i));
-    }
-
-    A_ptr = A_qp.data();
-    lbA_ptr = lbA_qp.data();
-    ubA_ptr = ubA_qp.data();
-  }
-
-  qpOASES::QProblem qp(nV, nC);
   qpOASES::Options options;
   options.setToMPC();
   options.printLevel = qpOASES::PL_NONE;
-  qp.setOptions(options);
-
   qpOASES::int_t nWSR = static_cast<qpOASES::int_t>(config_.max_working_set_recalculations);
-  const qpOASES::returnValue ret =
-    qp.init(H_qp.data(), g_qp.data(), A_ptr, lb_qp.data(), ub_qp.data(), lbA_ptr, ubA_ptr, nWSR);
+
+  qpOASES::returnValue ret = qpOASES::RET_QP_NOT_SOLVED;
+  x_opt_buf_.resize(static_cast<size_t>(nV));
+  qpOASES::returnValue sol_ret = qpOASES::RET_QP_NOT_SOLVED;
+
+  if (nC == 0) {
+    qpOASES::QProblemB qp(nV);
+    qp.setOptions(options);
+    ret = qp.init(H_buf_.data(), g_buf_.data(), lb_buf_.data(), ub_buf_.data(), nWSR);
+    if (ret == qpOASES::SUCCESSFUL_RETURN) {
+      sol_ret = qp.getPrimalSolution(x_opt_buf_.data());
+    }
+  } else {
+    qpOASES::QProblem qp(nV, nC);
+    qp.setOptions(options);
+    ret = qp.init(
+      H_buf_.data(), g_buf_.data(), A_con_buf_.data(),
+      lb_buf_.data(), ub_buf_.data(), lbA_buf_.data(), ubA_buf_.data(), nWSR);
+    if (ret == qpOASES::SUCCESSFUL_RETURN) {
+      sol_ret = qp.getPrimalSolution(x_opt_buf_.data());
+    }
+  }
 
   last_status_ = static_cast<int>(ret);
   if (ret != qpOASES::SUCCESSFUL_RETURN) {
@@ -648,36 +696,30 @@ bool MpcSolver::solveOnce(const State & curr,
     return false;
   }
 
-  std::vector<qpOASES::real_t> xOpt(static_cast<size_t>(nV), 0.0);
-  if (qp.getPrimalSolution(xOpt.data()) != qpOASES::SUCCESSFUL_RETURN ||
-    !std::all_of(xOpt.begin(), xOpt.end(), [](auto value) {return std::isfinite(value);}))
+  if (sol_ret != qpOASES::SUCCESSFUL_RETURN ||
+    !std::all_of(x_opt_buf_.begin(), x_opt_buf_.end(), [](double value) {return std::isfinite(value);}))
   {return false;}
+
+  const bool fixed_w = command_model_.fixed_angular_velocity;
+  const int nu = fixed_w ? 2 : 3;
+  const double fixed_wz = command_model_.fixed_wz;
 
   // 如果需要输出预测轨迹
   if (out_pred) {
     out_pred->clear();
-    out_pred->reserve(N + 1);
+    out_pred->reserve(static_cast<size_t>(N + 1));
     out_pred->push_back(curr);
 
     State s = curr;
-    Eigen::Matrix3d A;  // Identity inside buildStepModel
-    Eigen::Matrix<double, 3, 3> B;
-
+    const double dt = config_.dt;
     for (int i = 0; i < N; ++i) {
-      const double ux = static_cast<double>(xOpt[static_cast<size_t>(3 * i + 0)]);
-      const double uy = static_cast<double>(xOpt[static_cast<size_t>(3 * i + 1)]);
-      const double uw = static_cast<double>(xOpt[static_cast<size_t>(3 * i + 2)]);
+      const double ux = x_opt_buf_[static_cast<size_t>(nu * i + 0)];
+      const double uy = x_opt_buf_[static_cast<size_t>(nu * i + 1)];
+      const double uw = fixed_w ? fixed_wz : x_opt_buf_[static_cast<size_t>(nu * i + 2)];
 
-      // 使用 QP 构建时的线性化点 (reference yaw) 进行推演
-      buildStepModel(ref_traj[i].heading_yaw, A, B);
-
-      double dx = B(0, 0) * ux + B(0, 1) * uy + B(0, 2) * uw;
-      double dy = B(1, 0) * ux + B(1, 1) * uy + B(1, 2) * uw;
-      double dyaw = B(2, 0) * ux + B(2, 1) * uy + B(2, 2) * uw;
-
-      s.x += dx;
-      s.y += dy;
-      s.yaw += dyaw;
+      s.x += dt * ux;
+      s.y += dt * uy;
+      s.yaw += dt * uw;
       s.vx = ux;
       s.vy = uy;
       s.omega = uw;
@@ -685,14 +727,10 @@ bool MpcSolver::solveOnce(const State & curr,
     }
   }
 
-  // 取第一个控制量 u0 (global)
-  const Eigen::Vector3d u0_global(
-    static_cast<double>(xOpt[0]), static_cast<double>(xOpt[1]), static_cast<double>(xOpt[2]));
-
-  // 直接输出全局速度
-  out_u.vx = u0_global.x();
-  out_u.vy = u0_global.y();
-  out_u.omega = u0_global.z();
+  // 直接输出全局速度 u0
+  out_u.vx = x_opt_buf_[0];
+  out_u.vy = x_opt_buf_[1];
+  out_u.omega = fixed_w ? fixed_wz : x_opt_buf_[2];
 
   return true;
 }

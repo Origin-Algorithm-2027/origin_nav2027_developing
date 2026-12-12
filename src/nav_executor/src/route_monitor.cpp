@@ -40,6 +40,9 @@ void RouteMonitor::reset()
   deviation_since_.reset();
   stall_since_.reset();
   progress_anchor_ = 0.0;
+  observe_segment_hint_.reset();
+  cached_path_identity_.reset();
+  path_arcs_.clear();
   resetBlocked();
 }
 
@@ -50,6 +53,124 @@ void RouteMonitor::resetBlocked()
   blocked_sample_.reset();
   blocked_since_.reset();
   blocked_count_ = 0;
+  blocked_segment_hint_.reset();
+}
+
+bool RouteMonitor::ensurePathArcs(const nav_msgs::msg::Path & path, PlanIdentity identity)
+{
+  const auto & first = path.poses.front().pose.position;
+  const auto & last = path.poses.back().pose.position;
+  if (cached_path_identity_ && *cached_path_identity_ == identity &&
+    path_arcs_.size() == path.poses.size() &&
+    cached_first_.x == first.x && cached_first_.y == first.y &&
+    cached_last_.x == last.x && cached_last_.y == last.y)
+  {
+    return true;
+  }
+  path_arcs_.clear();
+  path_arcs_.reserve(path.poses.size());
+  double arc = 0.0;
+  auto previous = first;
+  for (size_t i = 0; i < path.poses.size(); ++i) {
+    const auto & point = path.poses[i].pose.position;
+    if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
+      cached_path_identity_.reset();
+      path_arcs_.clear();
+      return false;
+    }
+    if (i > 0) {
+      arc += std::hypot(point.x - previous.x, point.y - previous.y);
+    }
+    path_arcs_.push_back(arc);
+    previous = point;
+  }
+  cached_path_identity_ = identity;
+  cached_first_ = first;
+  cached_last_ = last;
+  observe_segment_hint_.reset();
+  blocked_segment_hint_.reset();
+  return true;
+}
+
+bool RouteMonitor::projectToPath(
+  const nav_msgs::msg::Path & path,
+  PlanIdentity identity,
+  const geometry_msgs::msg::Point & position,
+  std::optional<size_t> & hint_segment,
+  double & out_distance,
+  double & out_progress)
+{
+  if (!ensurePathArcs(path, identity)) {
+    return false;
+  }
+  const size_t count = path.poses.size();
+  if (count == 1) {
+    const auto & p = path.poses.front().pose.position;
+    out_distance = std::hypot(position.x - p.x, position.y - p.y);
+    out_progress = 0.0;
+    hint_segment = 0;
+    return true;
+  }
+
+  double best_dist2 = std::numeric_limits<double>::infinity();
+  double best_progress = 0.0;
+  size_t best_idx = 1;
+
+  const auto evaluateSegment = [&](size_t i) {
+    const auto & a = path.poses[i - 1].pose.position;
+    const auto & b = path.poses[i].pose.position;
+    const double dx = b.x - a.x;
+    const double dy = b.y - a.y;
+    const double length = path_arcs_[i] - path_arcs_[i - 1];
+    const double fraction = length > 1e-9 ?
+      std::clamp(((position.x - a.x) * dx + (position.y - a.y) * dy) / (length * length), 0.0, 1.0) :
+      0.0;
+    const double ex = position.x - a.x - fraction * dx;
+    const double ey = position.y - a.y - fraction * dy;
+    const double dist2 = ex * ex + ey * ey;
+    if (dist2 < best_dist2) {
+      best_dist2 = dist2;
+      best_progress = path_arcs_[i - 1] + fraction * length;
+      best_idx = i;
+    }
+  };
+
+  size_t window_lo = 1;
+  size_t window_hi = count;
+  bool used_local_window = false;
+  if (hint_segment && *hint_segment >= 1 && *hint_segment < count) {
+    const double center_arc = path_arcs_[*hint_segment];
+    const double lo_arc = std::max(0.0, center_arc - 2.0);
+    const double hi_arc = std::min(path_arcs_.back(), center_arc + 3.0);
+    const auto it_lo = std::lower_bound(path_arcs_.begin() + 1, path_arcs_.end(), lo_arc);
+    const auto it_hi = std::upper_bound(path_arcs_.begin() + 1, path_arcs_.end(), hi_arc);
+    window_lo = std::max<size_t>(1, static_cast<size_t>(it_lo - path_arcs_.begin()));
+    window_hi = std::min(count, static_cast<size_t>(it_hi - path_arcs_.begin()) + 1);
+    used_local_window = true;
+    for (size_t i = window_lo; i < window_hi; ++i) {
+      evaluateSegment(i);
+    }
+  }
+
+  const double fallback_thresh2 = config_.deviation_distance * config_.deviation_distance;
+  if (!used_local_window || best_dist2 > fallback_thresh2) {
+    for (size_t i = 1; i < window_lo; ++i) {
+      evaluateSegment(i);
+    }
+    for (size_t i = window_hi; i < count; ++i) {
+      evaluateSegment(i);
+    }
+    if (!used_local_window) {
+      for (size_t i = window_lo; i < window_hi; ++i) {
+        evaluateSegment(i);
+      }
+    }
+  }
+
+  hint_segment = best_idx;
+  out_distance = std::sqrt(best_dist2);
+  out_progress = best_progress;
+  return true;
 }
 
 std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Path & path,
@@ -87,57 +208,41 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
   blocked_sample_ = now;
 
   // 将机器人投影到路径后沿前向弧长检查，兼容重复路点与曲线路径
-  double best_distance = INFINITY;
+  double best_distance = 0.0;
   double progress = 0.0;
-  double arc = 0.0;
-  auto previous = path.poses.front().pose.position;
-  for (const auto & waypoint : path.poses) {
-    const auto & point = waypoint.pose.position;
-    if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
-      resetBlocked();
-      return std::nullopt;
-    }
-    const double dx = point.x - previous.x;
-    const double dy = point.y - previous.y;
-    const double length = std::hypot(dx, dy);
-    const double fraction =
-      length > 1e-9 ? std::clamp(((position.x - previous.x) * dx + (position.y - previous.y) * dy) /
-                                   (length * length),
-                        0.0,
-                        1.0)
-                    : 0.0;
-    const double distance =
-      std::hypot(position.x - previous.x - fraction * dx, position.y - previous.y - fraction * dy);
-    if (distance < best_distance) {
-      best_distance = distance;
-      progress = arc + fraction * length;
-    }
-    arc += length;
-    previous = point;
+  if (!projectToPath(path, identity, position, blocked_segment_hint_, best_distance, progress)) {
+    resetBlocked();
+    return std::nullopt;
   }
-  const double end = std::min(arc, progress + config_.blocked_lookahead_distance);
+  const double total_arc = path_arcs_.back();
+  const double end = std::min(total_arc, progress + config_.blocked_lookahead_distance);
   double blocked_ahead = -1.0;
-  const minco_controller::TrajectorySafety safety(grid, footprint, config_.blocked_safety_margin);
-  arc = 0;
-  previous = path.poses.front().pose.position;
+  const auto & safety = safety_cache_.get(grid, footprint, config_.blocked_safety_margin);
   const double yaw = tf2::getYaw(pose.pose.orientation);
-  for (const auto & waypoint : path.poses) {
-    const auto & point = waypoint.pose.position;
-    const double length = std::hypot(point.x - previous.x, point.y - previous.y);
-    if (length > 1e-9 && arc + length >= progress && arc <= end) {
-      const double lo = std::clamp((progress - arc) / length, 0.0, 1.0);
-      const double hi = std::clamp((end - arc) / length, 0.0, 1.0);
-      minco_controller::State a, b;
-      a.x = previous.x + lo * (point.x - previous.x);
-      a.y = previous.y + lo * (point.y - previous.y);
-      b.x = previous.x + hi * (point.x - previous.x);
-      b.y = previous.y + hi * (point.y - previous.y);
-      a.yaw = b.yaw = yaw;
-      try {safety.checkMotion(a, b, "RouteMonitor 前向轨迹");}
-      catch (const std::runtime_error &) {blocked_ahead = std::max(0.0, arc - progress); break;}
+  if (path.poses.size() > 1) {
+    const auto start_it = std::lower_bound(path_arcs_.begin() + 1, path_arcs_.end(), progress);
+    for (size_t i = static_cast<size_t>(start_it - path_arcs_.begin()); i < path.poses.size(); ++i) {
+      const double seg_start = path_arcs_[i - 1];
+      if (seg_start > end) {
+        break;
+      }
+      const double seg_end = path_arcs_[i];
+      const double length = seg_end - seg_start;
+      if (length > 1e-9 && seg_end >= progress) {
+        const auto & previous = path.poses[i - 1].pose.position;
+        const auto & point = path.poses[i].pose.position;
+        const double lo = std::clamp((progress - seg_start) / length, 0.0, 1.0);
+        const double hi = std::clamp((end - seg_start) / length, 0.0, 1.0);
+        minco_controller::State a, b;
+        a.x = previous.x + lo * (point.x - previous.x);
+        a.y = previous.y + lo * (point.y - previous.y);
+        b.x = previous.x + hi * (point.x - previous.x);
+        b.y = previous.y + hi * (point.y - previous.y);
+        a.yaw = b.yaw = yaw;
+        try {safety.checkMotion(a, b, "RouteMonitor 前向轨迹");}
+        catch (const std::runtime_error &) {blocked_ahead = std::max(0.0, seg_start - progress); break;}
+      }
     }
-    arc += length;
-    previous = point;
   }
   if (blocked_ahead < 0.0) {
     blocked_count_ = 0;
@@ -183,6 +288,7 @@ std::optional<ReplanEvent> RouteMonitor::observe(const nav_msgs::msg::Path & pat
     previous_sample_.reset();
     deviation_since_.reset();
     stall_since_.reset();
+    observe_segment_hint_.reset();
     progress_anchor_ = 0.0;
     if (blocked_identity_ && *blocked_identity_ != identity) {
       resetBlocked();
@@ -192,33 +298,11 @@ std::optional<ReplanEvent> RouteMonitor::observe(const nav_msgs::msg::Path & pat
   previous_sample_ = now;
 
   // 向路径段投影，兼容稀疏路点与重复顶点
-  double distance = std::numeric_limits<double>::infinity();
+  double distance = 0.0;
   double progress = 0.0;
-  double arc_length = 0.0;
-  auto previous = path.poses.front().pose.position;
-  for (const auto & waypoint : path.poses) {
-    const auto & point = waypoint.pose.position;
-    if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
-      reset();
-      return std::nullopt;
-    }
-    const double dx = point.x - previous.x;
-    const double dy = point.y - previous.y;
-    const double length = std::hypot(dx, dy);
-    const double fraction =
-      length > 1e-9 ? std::clamp(((position.x - previous.x) * dx + (position.y - previous.y) * dy) /
-                                   (length * length),
-                        0.0,
-                        1.0)
-                    : 0.0;
-    const double candidate =
-      std::hypot(position.x - previous.x - fraction * dx, position.y - previous.y - fraction * dy);
-    if (candidate < distance) {
-      distance = candidate;
-      progress = arc_length + fraction * length;
-    }
-    arc_length += length;
-    previous = point;
+  if (!projectToPath(path, identity, position, observe_segment_hint_, distance, progress)) {
+    reset();
+    return std::nullopt;
   }
   if (distance > config_.deviation_distance) {
     if (!deviation_since_) {

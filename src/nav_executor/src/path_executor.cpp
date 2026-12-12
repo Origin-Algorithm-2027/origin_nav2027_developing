@@ -585,7 +585,7 @@ public:
     // isCurrent 已按 MapClient 的模式校验健康：动态模式必须有有效点云，
     // 静态模式允许没有点云，后续仍使用同一真实轮廓连续扫掠及制动安全检查。
     const auto footprint = costmap_->footprintInBaseFrame(pose.header.stamp);
-    const minco_controller::TrajectorySafety safety(*captured, footprint, c.collision_margin);
+    const auto & safety = recovery_safety_cache_.get(*captured, footprint, c.collision_margin);
     const double yaw = tf2::getYaw(pose.pose.orientation);
     State observed;
     observed.x = pose.pose.position.x;
@@ -777,7 +777,10 @@ public:
       controller_.notifyZeroCommandPublished();
     }
     nav_msgs::msg::Path predicted_path;
-    auto output = controller_.computeVelocityCommands(pose, speed, &predicted_path).twist;
+    const bool publish_prediction =
+      mpc_prediction_pub_ && mpc_prediction_pub_->get_subscription_count() > 0;
+    auto output = controller_.computeVelocityCommands(
+      pose, speed, publish_prediction ? &predicted_path : nullptr).twist;
 
 
     // 检查 MPC 输出
@@ -815,7 +818,7 @@ public:
     {throw std::runtime_error("Recovery 输入失效、地图生产端重启或控制超时");}
 
     recovery_command_speed_ = output_speed;
-    publishCommand(output, &predicted_path);
+    publishCommand(output, publish_prediction ? &predicted_path : nullptr);
     if (auto * profile = minco_controller::active_recovery_profile) {profile->published = true;}
     minco_controller::recoveryStage("published");
   }
@@ -988,8 +991,11 @@ public:
 
 
       nav_msgs::msg::Path predicted_path;
+      const bool publish_prediction =
+        mpc_prediction_pub_ && mpc_prediction_pub_->get_subscription_count() > 0;
 
-      auto command = controller_.computeVelocityCommands(pose, speed);
+      auto command = controller_.computeVelocityCommands(
+        pose, speed, publish_prediction ? &predicted_path : nullptr);
       if (std::chrono::duration<double>(TaskManager::Clock::now() - began).count() >control_timeout_ ||
           !finiteTwist(command.twist))
       {
@@ -1025,7 +1031,7 @@ public:
         throw std::runtime_error("控制指令发布前已超时，拒绝发布速度");
       }
       map_update_since_.reset();
-      publishCommand(command.twist, &predicted_path);
+      publishCommand(command.twist, publish_prediction ? &predicted_path : nullptr);
     } catch (const minco_controller::MapChanged & exception) {
       if (recovery_phase_ != RecoveryPhase::NONE) {
         publishZero();
@@ -1076,6 +1082,7 @@ public:
   RecoveryConfig recovery_config_;
   RecoveryPlan recovery_plan_;
   minco_controller::RecoveryContacts recovery_contacts_;
+  minco_controller::TrajectorySafetyCache recovery_safety_cache_;
   double recovery_alpha_{0};
   uint64_t recovery_goal_{0};
   double recovery_distance_{0}, recovery_attempt_distance_{0};
