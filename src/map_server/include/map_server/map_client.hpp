@@ -17,6 +17,8 @@ public:
   explicit MapClient(const std::string &name,
                      const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
   std::shared_ptr<const MapView> view() const;
+  // 在同一个不可变视图上检查时效与来源健康，避免连续两次取图跨过一次更新。
+  std::shared_ptr<const MapView> currentView() const;
   bool isCurrent() const;
   bool isCurrent(const MapView &view) const;
   bool isUpdating() const;
