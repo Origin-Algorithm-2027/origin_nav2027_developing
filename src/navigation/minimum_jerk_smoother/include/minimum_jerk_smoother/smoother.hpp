@@ -20,11 +20,32 @@ struct Config
   int topology_iterations{3};
 };
 
+enum class Failure
+{
+  NONE = 0,
+  DISABLED,
+  INVALID_INPUT,
+  CONTROL_POINT_BUDGET_EXCEEDED,
+  CANCELLED,
+  TIMED_OUT,
+  SOLVER_INIT_FAILED,
+  SOLVER_NOT_CONVERGED,
+  SOLVER_INFEASIBLE,
+  SOLVER_NUMERICAL_ERROR,
+  COLLISION_REMAINS,
+  ENDPOINT_COLLISION,
+  TOPOLOGY_VIOLATED,
+  INTERNAL_ERROR
+};
+
+const char * failureName(Failure failure);
+
 struct Result
 {
   topology_global_planner::TopologyPlan plan;
   bool smoothed{false};
   std::string reason;
+  Failure failure{Failure::NONE};
 };
 
 // 无 Node、Service 和后台线程；调用者提供同一次规划的地图快照和拓扑校验。

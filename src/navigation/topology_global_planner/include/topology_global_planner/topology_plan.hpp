@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -7,6 +8,26 @@
 
 namespace topology_global_planner
 {
+enum class PlanningErrorKind
+{
+  CANCELLED,
+  MAP_UNAVAILABLE,
+  TF_UNAVAILABLE,
+  OUTSIDE_REGION,
+  NO_TOPOLOGY_ROUTE,
+  GOAL_UNREACHABLE,
+  INTERNAL_ERROR
+};
+
+class PlanningError : public std::runtime_error
+{
+public:
+  PlanningError(PlanningErrorKind kind_in, const std::string & message)
+  : std::runtime_error(message), kind(kind_in) {}
+
+  PlanningErrorKind kind;
+};
+
 enum class SegmentType
 {
   NORMAL,

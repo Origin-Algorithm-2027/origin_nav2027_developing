@@ -42,6 +42,32 @@ enum class ReplanReason
   MPC_PREDICTED_COLLISION
 };
 
+enum class PlanningFailure
+{
+  NONE = 0,
+  CANCELLED,              // 规划任务被撤销
+  TIMEOUT,                // 全局规划超时
+  MAP_UNAVAILABLE,        // 地图或传感器失效、未就绪或地图服务重启
+  MAP_CHANGED_TRANSIENT,  // 规划完成但复检时因动态地图更新失效（瞬态，可快速重试）
+  TF_UNAVAILABLE,         // 机器人位姿或坐标变换不可用
+  START_BLOCKED,          // 起点净空不足或碰撞
+  GOAL_UNREACHABLE,       // 目标被占或不可达
+  OUTSIDE_REGION,         // 起点/目标超出地图或拓扑区域
+  NO_TOPOLOGY_ROUTE,      // 拓扑图按允许方向无连通路径
+  INVALID_PLAN_OUTPUT,    // 规划输出路径/分段/通道结构校验失败
+  INTERNAL_ERROR          // 其他未分类错误
+};
+
+// 供 nav_executor 内部规划流程携带结构化失败分类抛出。
+class PlanningException : public std::runtime_error
+{
+public:
+  PlanningException(PlanningFailure failure_in, const std::string & message)
+  : std::runtime_error(message), failure(failure_in) {}
+
+  PlanningFailure failure;
+};
+
 struct PlanIdentity
 {
   uint64_t goal_id{0};
@@ -97,6 +123,7 @@ struct PlanningResult
   uint64_t map_producer{0};
   uint64_t map_version{0};
   topology_global_planner::TopologyPlan plan;
+  PlanningFailure failure{PlanningFailure::NONE};
   std::string error;
   nav_msgs::msg::Path original_path;
   // 规划器报告的阻塞位置，避免把后续拓扑分段起点误当成机器人当前位置
@@ -158,6 +185,16 @@ public:
     return last_replan_reason_;
   }
 
+  PlanningFailure lastPlanningFailure() const
+  {
+    return last_planning_failure_;
+  }
+
+  unsigned int transientPlanningFailures() const
+  {
+    return transient_planning_failures_;
+  }
+
   TaskState state() const
   {
     return state_;
@@ -182,6 +219,7 @@ public:
 
   static const char * stateName(TaskState state);
   static const char * reasonName(ReplanReason reason);
+  static const char * planningFailureName(PlanningFailure failure);
 
 private:
   void resetProgress();
@@ -197,10 +235,13 @@ private:
   unsigned int recovery_attempts_{0};
   unsigned int planning_failures_{0};
   unsigned int max_planning_failures_{3};
+  unsigned int transient_planning_failures_{0};
+  unsigned int max_transient_failures_{10};
   nav_msgs::msg::Path recovery_route_;
   Clock::time_point recovery_resume_at_{}, recovery_progress_at_{};
   double recovery_resume_progress_{0.0}, recovery_last_progress_{0.0};
   ReplanReason last_replan_reason_{ReplanReason::NONE};
+  PlanningFailure last_planning_failure_{PlanningFailure::NONE};
   std::optional<geometry_msgs::msg::PoseStamped> goal_;
   TaskState state_{TaskState::IDLE};
   topology_global_planner::TopologyPlan plan_;

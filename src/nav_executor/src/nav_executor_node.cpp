@@ -284,37 +284,45 @@ public:
       [this](const PlanningRequest & request, PathPlanner::CancelChecker cancelled) {
         geometry_msgs::msg::PoseStamped start;
         if (!costmap_->getRobotPose(start)) {
-          throw std::runtime_error("无法取得机器人当前位置的坐标变换");
+          throw PlanningException(
+            PlanningFailure::TF_UNAVAILABLE, "无法取得机器人当前位置的坐标变换");
         }
         const auto began = TaskManager::Clock::now();
         const auto deadline = began + std::chrono::duration<double>(planning_timeout_);
         // 所有拓扑分段共用同一快照，实时地图继续更新
         const auto captured = costmap_->currentView();
         if (!captured) {
-          throw std::runtime_error("全局地图不可用或已过期");
+          throw PlanningException(
+            PlanningFailure::MAP_UNAVAILABLE, "全局地图不可用或已过期");
         }
         snapshot_ = *captured;
         if (snapshot_.geometry().width < 3 || snapshot_.geometry().height < 3) {
-          throw std::runtime_error("全局地图尚无可用数据");
+          throw PlanningException(
+            PlanningFailure::MAP_UNAVAILABLE, "全局地图尚无可用数据");
         }
         // 分段搜索只读同一份快照。动态更新交给主线程在接收路径时复检，
         // 保留生产者变更、传感器失效、任务撤销及总超时的中断语义。
         auto timed_cancel = [this, cancelled, deadline]() {
           if (cancelled() || !rclcpp::ok()) {return true;}
           if (TaskManager::Clock::now() >= deadline) {
-            throw std::runtime_error("全局规划超过允许时间");
+            throw PlanningException(
+              PlanningFailure::TIMEOUT, "全局规划超过允许时间");
           }
           const auto live = costmap_->currentView();
           if (!live) {
-            throw std::runtime_error("规划期间地图或传感器状态失效");
+            throw PlanningException(
+              PlanningFailure::MAP_UNAVAILABLE, "规划期间地图或传感器状态失效");
           }
           if (live->status().producer_id != snapshot_.status().producer_id) {
-            throw std::runtime_error("规划期间地图服务已重启");
+            throw PlanningException(
+              PlanningFailure::MAP_UNAVAILABLE, "规划期间地图服务已重启");
           }
           return false;
         };
         auto path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
-        if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+        if (timed_cancel()) {
+          throw PlanningException(PlanningFailure::CANCELLED, "规划任务已撤销");
+        }
         PlanningResult output;
         output.map_producer = snapshot_.status().producer_id;
         output.map_version = snapshot_.version();
@@ -326,14 +334,17 @@ public:
           std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - began).count());
         if (!get_parameter("path_smoother.enabled").as_bool()) {
           if (!pathIsClear(path.full_path, snapshot_, path_clearance_)) {
-            throw std::runtime_error("原始路径未通过地图快照的碰撞检查");
+            throw PlanningException(
+              PlanningFailure::INVALID_PLAN_OUTPUT, "原始路径未通过地图快照的碰撞检查");
           }
           RCLCPP_INFO(get_logger(),
             "路径平滑未启用：目标编号=%lu，路径版本=%lu，原始点数=%zu，输出点数=%zu，耗时=0毫秒",
             request.identity.goal_id, request.identity.plan_generation,
             path.full_path.poses.size(), path.full_path.poses.size());
           output.plan = std::move(path);
-          if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+          if (timed_cancel()) {
+            throw PlanningException(PlanningFailure::CANCELLED, "规划任务已撤销");
+          }
           return output;
         }
         const auto smoothing_began = TaskManager::Clock::now();
@@ -346,11 +357,14 @@ public:
           },
           timed_cancel);
         if (!result.smoothed) {
-          RCLCPP_WARN(get_logger(), "路径平滑未成功，已回退到原始路径：目标编号=%lu，路径版本=%lu，原因=%s",
-            request.identity.goal_id, request.identity.plan_generation, result.reason.c_str());
+          RCLCPP_WARN(get_logger(),
+            "路径平滑未成功，已回退到原始路径：目标编号=%lu，路径版本=%lu，分类=%s，原因=%s",
+            request.identity.goal_id, request.identity.plan_generation,
+            minimum_jerk_smoother::failureName(result.failure), result.reason.c_str());
         }
         if (!pathIsClear(result.plan.full_path, snapshot_, path_clearance_)) {
-          throw std::runtime_error("平滑路径或回退路径未通过地图快照的碰撞复检");
+          throw PlanningException(
+            PlanningFailure::INVALID_PLAN_OUTPUT, "平滑路径或回退路径未通过地图快照的碰撞复检");
         }
         RCLCPP_INFO(get_logger(),
           "路径平滑：目标编号=%lu，路径版本=%lu，是否成功=%s，原始点数=%zu，输出点数=%zu，耗时=%.3f毫秒",
@@ -358,7 +372,9 @@ public:
           path.full_path.poses.size(), result.plan.full_path.poses.size(),
           std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - smoothing_began).count());
         output.plan = std::move(result.plan);
-        if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+        if (timed_cancel()) {
+          throw PlanningException(PlanningFailure::CANCELLED, "规划任务已撤销");
+        }
         return output;
       },
       [this]() {
@@ -520,12 +536,19 @@ public:
         const bool current_result = result->identity == tasks_.identity();
         auto original_path = std::move(result->original_path);
         if (current_result && result->error.empty() && !result->plan.full_path.poses.empty()) {
-          result->error = pathValidationError(*result);
-          if (!result->error.empty()) {result->plan.full_path.poses.clear();}
+          auto validation = validatePlannedPath(*result);
+          if (validation.failure != PlanningFailure::NONE) {
+            result->failure = validation.failure;
+            result->error = std::move(validation.detail);
+            result->plan.full_path.poses.clear();
+          }
         }
         // 起点净空不足也可能没有实际轮廓接触；用明确错误类型和位置确认，不匹配日志字符串。
-        
-        if (current_result && (!result->error.empty() || result->plan.full_path.poses.empty()) &&
+        const bool skip_recovery_probe =
+          result->failure == PlanningFailure::CANCELLED ||
+          result->failure == PlanningFailure::MAP_UNAVAILABLE;
+        if (current_result && !skip_recovery_probe &&
+          (!result->error.empty() || result->plan.full_path.poses.empty()) &&
           get_parameter("recovery.enabled").as_bool())
         {
           try {
@@ -552,9 +575,10 @@ public:
                 RCLCPP_WARN(get_logger(),
                   "规划起点受阻，启动 Recovery 停车确认：全局起点净空不足=%s，实际轮廓接触栅格=%d",
                   start_blocked ? "是" : "否", contacts);
-              } else {
+              } else if (result->failure != PlanningFailure::MAP_CHANGED_TRANSIENT) {
                 RCLCPP_WARN(get_logger(),
-                  "规划失败未触发 Recovery：实际接触=%d，起点阻塞位置匹配=%s",
+                  "规划失败未触发 Recovery：分类=%s，实际接触=%d，起点阻塞位置匹配=%s",
+                  TaskManager::planningFailureName(result->failure),
                   contacts, start_blocked ? "是" : "否");
               }
 
@@ -569,8 +593,11 @@ public:
             original_path_pub_->publish(original_path);
             smoothed_path_pub_->publish(tasks_.plan().full_path);
           }
-          if (tasks_.state() == TaskState::FAILED) {
-            RCLCPP_WARN(get_logger(), "重新规划失败，原因：%s", tasks_.error().c_str());
+          if (tasks_.state() == TaskState::FAILED || tasks_.state() == TaskState::TERMINAL_FAILED) {
+            RCLCPP_WARN(get_logger(), "规划失败：状态=%s，分类=%s，原因=%s",
+              TaskManager::stateName(tasks_.state()),
+              TaskManager::planningFailureName(tasks_.lastPlanningFailure()),
+              tasks_.error().c_str());
           }
           if (executor_ && tasks_.state() == TaskState::PATH_READY) {
             dispatchPath();
@@ -707,20 +734,28 @@ public:
   }
 
 private:
-  std::string pathValidationError(const PlanningResult & result) const
+  struct PathValidationResult
+  {
+    PlanningFailure failure{PlanningFailure::NONE};
+    std::string detail;
+  };
+
+  PathValidationResult validatePlannedPath(const PlanningResult & result) const
   {
     const auto & path = result.plan.full_path;
-    if (path.header.frame_id != global_frame_) {return "规划结果坐标系不匹配";}
+    if (path.header.frame_id != global_frame_) {
+      return {PlanningFailure::INVALID_PLAN_OUTPUT, "规划结果坐标系不匹配"};
+    }
     // 复检期间若又有新图，最多重查一次，避免阻塞主线程。
     for (int attempt = 0; attempt < 2; ++attempt) {
       const auto grid = costmap_->currentView();
       if (!grid || grid->status().producer_id != result.map_producer) {
-        return "接收路径时地图失效或地图服务已重启";
+        return {PlanningFailure::MAP_UNAVAILABLE, "接收路径时地图失效或地图服务已重启"};
       }
       const bool clear = pathIsClear(path, *grid, path_clearance_);
       const auto latest = costmap_->currentView();
       if (!latest || latest->status().producer_id != result.map_producer) {
-        return "复检路径时地图失效或地图服务已重启";
+        return {PlanningFailure::MAP_UNAVAILABLE, "复检路径时地图失效或地图服务已重启"};
       }
       if (latest->version() != grid->version() ||
           latest->dynamicVersion() != grid->dynamicVersion())
@@ -728,13 +763,15 @@ private:
         continue;
       }
       if (!clear) {
-        return "最新地图阻塞规划路径，规划版本=" + std::to_string(result.map_version) +
-          "，复检版本=" + std::to_string(grid->version()) +
-          "，动态版本=" + std::to_string(grid->dynamicVersion());
+        return {
+          PlanningFailure::MAP_CHANGED_TRANSIENT,
+          "最新地图阻塞规划路径，规划版本=" + std::to_string(result.map_version) +
+            "，复检版本=" + std::to_string(grid->version()) +
+            "，动态版本=" + std::to_string(grid->dynamicVersion())};
       }
       return {};
     }
-    return "路径复检期间地图持续变化";
+    return {PlanningFailure::MAP_CHANGED_TRANSIENT, "路径复检期间地图持续变化"};
   }
 
   void cancelForEmergency()
@@ -1052,12 +1089,13 @@ private:
 
     if (get_parameter("log_enabled").as_bool()) {
       RCLCPP_INFO(get_logger(),
-        "任务状态=%s，目标编号=%lu，路径版本=%lu，路线重规划次数=%lu，原因=%s，错误详情=%s",
+        "任务状态=%s，目标编号=%lu，路径版本=%lu，路线重规划次数=%lu，重规划原因=%s，规划失败分类=%s，错误详情=%s",
         TaskManager::stateName(tasks_.state()),
         static_cast<unsigned long>(tasks_.identity().goal_id),
         static_cast<unsigned long>(tasks_.generation()),
         static_cast<unsigned long>(tasks_.replanCount()),
         TaskManager::reasonName(tasks_.lastReplanReason()),
+        TaskManager::planningFailureName(tasks_.lastPlanningFailure()),
         tasks_.error().c_str());
     }
   }

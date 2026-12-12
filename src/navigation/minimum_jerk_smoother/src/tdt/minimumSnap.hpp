@@ -44,6 +44,39 @@ public:
         Close = 3,          // 闭式求解等式约束路径。
     };
 
+    /// @enum Failure 求解失败分类
+    enum class Failure{
+        None = 0,
+        Cancelled,                   // 外部取消
+        NoInputPath,                 // 未提供有效路径或路径为空
+        InvalidControlPoint,         // 控制点坐标或速度含非有限值
+        OutsideManualCorridor,       // 控制点落在手动走廊之外
+        VelocityUnreachable,         // 单控制点存在非零速度约束
+        InvalidSpeedLimit,           // 自动时间分配的速度或加速度上限非法
+        InvalidTimeAllocation,       // 时间分配、控制点数或多项式阶数非法
+        BackendMismatch,             // 闭式后端收到范围型手动走廊
+        InvalidBackend,              // 未识别的求解后端
+        ControlPointBudgetExceeded,  // 碰撞插点后控制点数量超预算
+        CorridorSizeMismatch,        // 走廊数量与控制点数量不一致
+        InvalidCorridorBounds,       // 走廊边界含非有限值或下界大于上界
+        ConstraintRowDegenerate,     // OSQP 约束行范数退化为 0 或非有限
+        EqualityRowDegenerate,       // 闭式等式约束行范数退化为 0 或非有限
+        EqualitySolveFailed,         // 闭式等式求解残差超限
+        SolverInitFailed,            // OSQP 数据装载或初始化失败
+        NotConverged,                // OSQP 未收敛
+        NonFiniteSolution,           // 求解结果含 NaN/Inf
+        InfeasibleSolution,          // 求解结果不可行或违背约束容差
+        RefinementFailed,            // 五次 Hermite 精修失败或违背 QP 约束
+        ContinuityResidualExceeded,  // 物理时间 C2 连续性复检残差超限
+        SampleBudgetExceeded,        // 采样点数超过预算上限
+        InvalidSampledCurve,         // 采样曲线点数不足或坐标非有限
+        DimensionMismatch,           // 系数矩阵维度与分段数不匹配
+        CollisionRemains,            // 碰撞迭代次数耗尽后仍存在碰撞
+        TimeLimitReached,            // 超过求解时间限制
+    };
+
+    [[nodiscard]] static const char * failureName(Failure failure);
+
     // @param timeAllocated 各段持续时间，长度为控制点数量减1，单位为秒
     // @param items 控制点信息；setPath为只设置xy的兼容接口
     // @param maxSpeed 最大速度，仅影响时间分配，默认值是5，不需要详细调整。
@@ -187,12 +220,14 @@ public:
         int iter = 0;                       // 求解迭代次数
         double time = 0.;                   // 求解时间
         bool success = false;
+        Failure failure = Failure::None;    // 失败分类；成功时为 Failure::None
     };
 
     MinimumSnap()=default;
 
     void setCancelChecker(std::function<bool()> checker) { cancelChecker = std::move(checker); }
     bool interrupted() const;
+    [[nodiscard]] Failure getLastFailure() const { return lastFailure; }
     const std::string & getLastError() const { return lastError; }
 
     // 设置多项式阶数，稳定5阶。
@@ -234,6 +269,7 @@ public:
 protected:
     std::function<bool()> cancelChecker = []() { return false; };
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+    mutable Failure lastFailure = Failure::None;
     mutable std::string lastError;
     int order = 6;      // 阶数
     int _maxdx  = 3;    // 最大导数阶数
@@ -243,6 +279,26 @@ protected:
     mutable std::mutex mapMutex;
     double timeLimit = 1.;      // 迭代求解的时间限制，单位秒
     bool strictCollision = false; // 是否严格碰撞检测
+
+    void clearFailure() const {
+        lastFailure = Failure::None;
+        lastError.clear();
+    }
+
+    void recordFailure(Failure failure, std::string detail = {}) const {
+        lastFailure = failure;
+        lastError = std::move(detail);
+    }
+
+    [[nodiscard]] Failure interruptionFailure() const;
+
+    [[nodiscard]] SolveOutput failedOutput(Failure failure, std::string detail = {}) const {
+        recordFailure(failure, std::move(detail));
+        SolveOutput output;
+        output.success = false;
+        output.failure = failure;
+        return output;
+    }
 
     // 阶乘
     [[nodiscard]] static int factorial(int n);

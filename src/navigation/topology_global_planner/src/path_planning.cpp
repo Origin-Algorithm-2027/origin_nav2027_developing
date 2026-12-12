@@ -102,7 +102,9 @@ geometry_msgs::msg::PoseStamped TopologyGlobalPlanner::normalizePoseFrame(
       normalized.header.frame_id.c_str(),
       global_frame_.c_str(),
       e.what());
-    throw;
+    throw PlanningError(
+      PlanningErrorKind::TF_UNAVAILABLE,
+      "坐标变换失败（" + normalized.header.frame_id + " -> " + global_frame_ + "）：" + e.what());
   }
 }
 

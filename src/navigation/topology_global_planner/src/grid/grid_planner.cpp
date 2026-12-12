@@ -11,6 +11,7 @@
 
 #include "map_server/distance_field.hpp"
 #include "topology_global_planner/grid/eikonal_field.hpp"
+#include "topology_global_planner/topology_plan.hpp"
 
 namespace topology_global_planner::grid
 {
@@ -357,7 +358,9 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     ~StandaloneScope() {if (standalone) {planner.endRequest();}}
   } scope{*this, !request_map_};
   const auto check = [&]() {
-      if (cancelled && cancelled()) {throw std::runtime_error("规划任务已撤销");}
+      if (cancelled && cancelled()) {
+        throw PlanningError(PlanningErrorKind::CANCELLED, "规划任务已撤销");
+      }
     };
   check();
   if (start.header.frame_id != global_frame_ || goal.header.frame_id != global_frame_)
@@ -365,12 +368,16 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
   if (!request_map_) {prepared_.reset();}
   const auto & snapshot = request_map_ ? *request_map_ : *costmap_;
   const auto field = snapshot.derivedMaps();
-  if (!snapshot.ready() || !field) {throw std::runtime_error("缺少与当前地图配套的浮点距离场");}
+  if (!snapshot.ready() || !field) {
+    throw PlanningError(PlanningErrorKind::MAP_UNAVAILABLE, "缺少与当前地图配套的浮点距离场");
+  }
   const auto & dimensions = snapshot.geometry();
   const size_t count = dimensions.size();
   if (dimensions.width < 3 || dimensions.height < 3 ||
     field->distance_field.data.size() != count || field->fused_obstacles.data.size() != count)
-  {throw std::runtime_error("当前地图快照的尺寸或距离场数据无效");}
+  {
+    throw PlanningError(PlanningErrorKind::MAP_UNAVAILABLE, "当前地图快照的尺寸或距离场数据无效");
+  }
   Point begin{start.pose.position.x, start.pose.position.y};
   Point end{goal.pose.position.x, goal.pose.position.y};
   const auto cell = [&](Point point) {
@@ -379,7 +386,9 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
         static_cast<int>(y * dimensions.width + x) : -1;
     };
   const int source = cell(begin), target = cell(end);
-  if (source < 0 || target < 0) {throw std::runtime_error("起点或目标点超出地图范围");}
+  if (source < 0 || target < 0) {
+    throw PlanningError(PlanningErrorKind::OUTSIDE_REGION, "起点或目标点超出地图范围");
+  }
   if (!prepared_) {
     prepared_ = std::make_unique<PreparedMap>(snapshot, options_.clearance_radius, check);
   }
@@ -394,7 +403,10 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
   {throw StartBlocked(start);}
   const double tolerance = policy == GoalPolicy::EXACT ? 0 : options_.tolerance;
   if (tolerance == 0 && (!walkable[target] || !geometry.edgeAllowed(geometry.center(target), end)))
-  {throw std::runtime_error("精确目标点被占用，或目标周围没有足够空间容纳车体");}
+  {
+    throw PlanningError(
+      PlanningErrorKind::GOAL_UNREACHABLE, "精确目标点被占用，或目标周围没有足够空间容纳车体");
+  }
   std_msgs::msg::Header header;
   header.frame_id = global_frame_; header.stamp = clock_->now();
   const auto make_path = [&](const std::vector<Point> & points) {
@@ -471,7 +483,9 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
       }
     }
   }
-  if (selected < 0) {throw std::runtime_error("未找到满足要求且可到达的目标点");}
+  if (selected < 0) {
+    throw PlanningError(PlanningErrorKind::GOAL_UNREACHABLE, "未找到满足要求且可到达的目标点");
+  }
   diagnostics_.graph_ms = ms(began);
   const auto field_began = Clock::now();
   // 精确目标作为点源：以可见的周围栅格中心初始化局部边界，避免末端绕向格心。

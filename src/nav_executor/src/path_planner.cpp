@@ -74,11 +74,43 @@ void PathPlanner::run()
         result = plan_(*request, cancel);
       }
     } catch (const topology_global_planner::grid::StartBlocked & exception) {
+      result.failure = PlanningFailure::START_BLOCKED;
       result.error = exception.what();
       result.blocked_start = exception.start;
+    } catch (const PlanningException & exception) {
+      result.failure = exception.failure;
+      result.error = exception.what();
+    } catch (const topology_global_planner::PlanningError & exception) {
+      using Kind = topology_global_planner::PlanningErrorKind;
+      switch (exception.kind) {
+        case Kind::CANCELLED:
+          result.failure = PlanningFailure::CANCELLED;
+          break;
+        case Kind::MAP_UNAVAILABLE:
+          result.failure = PlanningFailure::MAP_UNAVAILABLE;
+          break;
+        case Kind::TF_UNAVAILABLE:
+          result.failure = PlanningFailure::TF_UNAVAILABLE;
+          break;
+        case Kind::OUTSIDE_REGION:
+          result.failure = PlanningFailure::OUTSIDE_REGION;
+          break;
+        case Kind::NO_TOPOLOGY_ROUTE:
+          result.failure = PlanningFailure::NO_TOPOLOGY_ROUTE;
+          break;
+        case Kind::GOAL_UNREACHABLE:
+          result.failure = PlanningFailure::GOAL_UNREACHABLE;
+          break;
+        case Kind::INTERNAL_ERROR:
+          result.failure = PlanningFailure::INTERNAL_ERROR;
+          break;
+      }
+      result.error = exception.what();
     } catch (const std::exception & exception) {
+      result.failure = PlanningFailure::INTERNAL_ERROR;
       result.error = exception.what();
     } catch (...) {
+      result.failure = PlanningFailure::INTERNAL_ERROR;
       result.error = "Unknown planning exception";
     }
     std::lock_guard<std::mutex> lock(mutex_);

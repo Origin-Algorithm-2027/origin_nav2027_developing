@@ -110,7 +110,101 @@ Plan split(const Plan & original, nav_msgs::msg::Path curve, double radius)
   }
   return result;
 }
+
+Failure mapSolverFailure(tdt::MinimumSnap::Failure failure)
+{
+  using SolverFailure = tdt::MinimumSnap::Failure;
+  switch (failure) {
+    case SolverFailure::None:
+      return Failure::NONE;
+    case SolverFailure::Cancelled:
+      return Failure::CANCELLED;
+    case SolverFailure::TimeLimitReached:
+      return Failure::TIMED_OUT;
+    case SolverFailure::NoInputPath:
+    case SolverFailure::InvalidControlPoint:
+    case SolverFailure::OutsideManualCorridor:
+    case SolverFailure::VelocityUnreachable:
+    case SolverFailure::InvalidSpeedLimit:
+    case SolverFailure::InvalidTimeAllocation:
+    case SolverFailure::BackendMismatch:
+    case SolverFailure::InvalidBackend:
+    case SolverFailure::CorridorSizeMismatch:
+    case SolverFailure::InvalidCorridorBounds:
+      return Failure::INVALID_INPUT;
+    case SolverFailure::ControlPointBudgetExceeded:
+      return Failure::CONTROL_POINT_BUDGET_EXCEEDED;
+    case SolverFailure::SolverInitFailed:
+      return Failure::SOLVER_INIT_FAILED;
+    case SolverFailure::NotConverged:
+      return Failure::SOLVER_NOT_CONVERGED;
+    case SolverFailure::InfeasibleSolution:
+      return Failure::SOLVER_INFEASIBLE;
+    case SolverFailure::ConstraintRowDegenerate:
+    case SolverFailure::EqualityRowDegenerate:
+    case SolverFailure::EqualitySolveFailed:
+    case SolverFailure::NonFiniteSolution:
+    case SolverFailure::RefinementFailed:
+    case SolverFailure::ContinuityResidualExceeded:
+    case SolverFailure::SampleBudgetExceeded:
+    case SolverFailure::InvalidSampledCurve:
+    case SolverFailure::DimensionMismatch:
+      return Failure::SOLVER_NUMERICAL_ERROR;
+    case SolverFailure::CollisionRemains:
+      return Failure::COLLISION_REMAINS;
+  }
+  return Failure::INTERNAL_ERROR;
+}
+
+// 仅对缩小走廊可能改善的几何/数值失败继续尝试；取消、超时、输入/规模类失败直接回退。
+bool isRetryableWithNarrowerCorridor(tdt::MinimumSnap::Failure failure)
+{
+  using SolverFailure = tdt::MinimumSnap::Failure;
+  switch (failure) {
+    case SolverFailure::CollisionRemains:
+    case SolverFailure::NotConverged:
+    case SolverFailure::InfeasibleSolution:
+    case SolverFailure::NonFiniteSolution:
+    case SolverFailure::RefinementFailed:
+    case SolverFailure::ContinuityResidualExceeded:
+    case SolverFailure::SampleBudgetExceeded:
+    case SolverFailure::InvalidSampledCurve:
+      return true;
+    default:
+      return false;
+  }
+}
+
+std::string formatSolverReason(tdt::MinimumSnap::Failure failure, const std::string & detail)
+{
+  const std::string tag = tdt::MinimumSnap::failureName(failure);
+  if (detail.empty()) {
+    return tag;
+  }
+  return "[" + tag + "] " + detail;
+}
 }  // namespace
+
+const char * failureName(Failure failure)
+{
+  switch (failure) {
+    case Failure::NONE: return "NONE";
+    case Failure::DISABLED: return "DISABLED";
+    case Failure::INVALID_INPUT: return "INVALID_INPUT";
+    case Failure::CONTROL_POINT_BUDGET_EXCEEDED: return "CONTROL_POINT_BUDGET_EXCEEDED";
+    case Failure::CANCELLED: return "CANCELLED";
+    case Failure::TIMED_OUT: return "TIMED_OUT";
+    case Failure::SOLVER_INIT_FAILED: return "SOLVER_INIT_FAILED";
+    case Failure::SOLVER_NOT_CONVERGED: return "SOLVER_NOT_CONVERGED";
+    case Failure::SOLVER_INFEASIBLE: return "SOLVER_INFEASIBLE";
+    case Failure::SOLVER_NUMERICAL_ERROR: return "SOLVER_NUMERICAL_ERROR";
+    case Failure::COLLISION_REMAINS: return "COLLISION_REMAINS";
+    case Failure::ENDPOINT_COLLISION: return "ENDPOINT_COLLISION";
+    case Failure::TOPOLOGY_VIOLATED: return "TOPOLOGY_VIOLATED";
+    case Failure::INTERNAL_ERROR: return "INTERNAL_ERROR";
+  }
+  return "UNKNOWN";
+}
 
 Smoother::Smoother(Config config) : config_(config)
 {
@@ -129,21 +223,39 @@ Smoother::Smoother(Config config) : config_(config)
 Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
   double body_radius, Validate topology_valid, Cancel cancelled) const
 {
-  Result fallback{original, false, "disabled"};
+  Result fallback{original, false, "disabled", Failure::DISABLED};
   if (!config_.enabled) {
     return fallback;
   }
+  auto is_cancelled = [&]() { return cancelled && cancelled(); };
   const auto deadline = Clock::now() + std::chrono::duration<double>(config_.timeout);
-  auto interrupted = [&]() { return cancelled() || Clock::now() >= deadline; };
+  auto interrupted = [&]() { return is_cancelled() || Clock::now() >= deadline; };
+  auto finalize_interrupt = [&]() {
+    if (is_cancelled()) {
+      fallback.failure = Failure::CANCELLED;
+      fallback.reason = "Smoothing cancelled";
+    } else if (Clock::now() >= deadline) {
+      fallback.failure = Failure::TIMED_OUT;
+      fallback.reason = "Smoothing timed out";
+    }
+  };
+  fallback.failure = Failure::INTERNAL_ERROR;
   fallback.reason = "Optimization failed or exceeded its deadline";
   try {
+    if (interrupted()) {
+      finalize_interrupt();
+      return fallback;
+    }
     if (!std::isfinite(body_radius) || body_radius <= 0 || !topology_valid ||
         original.full_path.poses.size() < 2 || original.segments.empty() ||
-        map.geometry().width < 3 || map.geometry().height < 3 || interrupted()) {
+        map.geometry().width < 3 || map.geometry().height < 3) {
+      fallback.failure = Failure::INVALID_INPUT;
+      fallback.reason = "Invalid smoothing input or map geometry";
       return fallback;
     }
     for (const auto & segment : original.segments) {
       if (segment.path.poses.empty()) {
+        fallback.failure = Failure::INVALID_INPUT;
         fallback.reason = "Original plan contains an empty segment";
         return fallback;
       }
@@ -154,7 +266,10 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
     const auto blocked = map.clearanceMask(padding);
     tdt::MinimumSnap::Map binary(map.geometry().height, map.geometry().width);
     for (unsigned int y = 0; y < map.geometry().height; ++y) {
-      if (interrupted()) {return fallback;}
+      if (interrupted()) {
+        finalize_interrupt();
+        return fallback;
+      }
       for (unsigned int x = 0; x < map.geometry().width; ++x) {
         binary(y, x) = blocked.data[static_cast<size_t>(y) * map.geometry().width + x] ? 0 : 255;
       }
@@ -165,13 +280,16 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
     solver.setMaxDx(3);  // 最小化 jerk，跨全部 NORMAL/CONNECTOR 保证 C2 连续。
     solver.setStrictCollision(true);
     solver.setDt(resolution * 0.25);
-    solver.setCancelChecker(interrupted);
+    // 仅传递外部取消给求解器；超时由 setTL 独立区分，避免将超时误判为取消。
+    solver.setCancelChecker(is_cancelled);
     // 按原始折线弧长选点，保留转角；只去掉重复位置及短共线边。
     std::vector<Eigen::Vector2f> points;
     for (const auto & pose : original.full_path.poses) {
       const auto & p = pose.pose.position;
       Eigen::Vector2f next(p.x, p.y);
       if (!next.allFinite()) {
+        fallback.failure = Failure::INVALID_INPUT;
+        fallback.reason = "Original path contains non-finite coordinates";
         return fallback;
       }
       if (!points.empty() && (next - points.back()).norm() < 1e-5) {
@@ -187,7 +305,17 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
       }
       points.push_back(next);
     }
-    if (points.size() < 2 || points.size() > 100000 || interrupted()) {
+    if (interrupted()) {
+      finalize_interrupt();
+      return fallback;
+    }
+    if (points.size() < 2 || points.size() > 100000) {
+      fallback.failure = points.size() > 100000
+        ? Failure::CONTROL_POINT_BUDGET_EXCEEDED
+        : Failure::INVALID_INPUT;
+      fallback.reason = points.size() > 100000
+        ? "Original path point count exceeds simplification limit"
+        : "Original path collapsed to fewer than 2 distinct points";
       return fallback;
     }
     // Douglas-Peucker 简化保留拐角，随后按距离补点，控制稠密 QP 的规模。
@@ -223,6 +351,10 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
       }
     };
     simplify(0, points.size() - 1, 0);
+    if (interrupted()) {
+      finalize_interrupt();
+      return fallback;
+    }
     std::vector<Eigen::Vector2f> controls{points.front()};
     for (size_t i = 1; i < points.size(); ++i) {
       if (!keep[i]) {
@@ -233,6 +365,7 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
       const size_t count =
         std::max(1, static_cast<int>(std::ceil(length / config_.control_spacing)));
       if (controls.size() + count > 256) {
+        fallback.failure = Failure::CONTROL_POINT_BUDGET_EXCEEDED;
         fallback.reason = "Control point budget exceeded";
         return fallback;
       }
@@ -253,8 +386,18 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
       solver.setTL(std::max(1e-6, std::chrono::duration<double>(deadline - Clock::now()).count()));
       const auto output = solver.solve(input);
       if (!output.success || output.path.size() < 2 || interrupted()) {
-        if (!solver.getLastError().empty()) {
-          fallback.reason = solver.getLastError();
+        const auto solver_failure = output.failure != tdt::MinimumSnap::Failure::None
+          ? output.failure
+          : solver.getLastFailure();
+        if (solver_failure != tdt::MinimumSnap::Failure::None) {
+          fallback.failure = mapSolverFailure(solver_failure);
+          fallback.reason = formatSolverReason(solver_failure, solver.getLastError());
+        } else if (output.path.size() < 2) {
+          fallback.failure = Failure::SOLVER_NUMERICAL_ERROR;
+          fallback.reason = "Solver returned fewer than 2 trajectory samples";
+        }
+        if (interrupted() || !isRetryableWithNarrowerCorridor(solver_failure)) {
+          break;
         }
         continue;
       }
@@ -281,30 +424,32 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
         const auto & b = curve.poses[j].pose.position;
         clear = !solver.lineInObsticle(Eigen::Vector2f(a.x, a.y), Eigen::Vector2f(b.x, b.y));
         if (j % 128 == 0 && interrupted()) {
+          finalize_interrupt();
           return fallback;
         }
       }
       if (!clear) {
+        fallback.failure = Failure::ENDPOINT_COLLISION;
+        fallback.reason = "Smoothed curve collided after endpoint restoration";
         continue;
       }
       try {
         auto candidate = split(original, std::move(curve), body_radius + resolution * 0.25);
         if (topology_valid(candidate) && !interrupted()) {
-          return {std::move(candidate), true, {}};
+          return {std::move(candidate), true, {}, Failure::NONE};
         }
+        fallback.failure = Failure::TOPOLOGY_VIOLATED;
         fallback.reason = "Smoothed path violates topology";
       } catch (const std::exception & error) {
+        fallback.failure = Failure::TOPOLOGY_VIOLATED;
         fallback.reason = error.what();
       }
     }
   } catch (const std::exception & error) {
+    fallback.failure = Failure::INTERNAL_ERROR;
     fallback.reason = error.what();
   }
-  if (cancelled()) {
-    fallback.reason = "Smoothing cancelled";
-  } else if (Clock::now() >= deadline) {
-    fallback.reason = "Smoothing timed out";
-  }
+  finalize_interrupt();
   return fallback;
 }
 }  // namespace minimum_jerk_smoother

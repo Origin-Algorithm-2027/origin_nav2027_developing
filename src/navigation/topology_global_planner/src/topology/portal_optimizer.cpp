@@ -50,7 +50,7 @@ TopologyPlan TopologyGlobalPlanner::makePortalOptimizedTopologyPath(
 
   for (size_t step = 0; step < topology.connector_indices.size(); ++step) {
     if (cancel_checker_()) {
-      throw std::runtime_error("Planning cancelled");
+      throw PlanningError(PlanningErrorKind::CANCELLED, "Planning cancelled");
     }
 
     const auto index = topology.connector_indices[step];
@@ -107,7 +107,8 @@ nav_msgs::msg::Path TopologyGlobalPlanner::makeConnectorPath(
   const double progress =
     (start.pose.position.x - wait.x) * ux + (start.pose.position.y - wait.y) * uy;
   if (progress < -connector_entry_clearance_ || progress > length + 0.05) {
-    throw std::runtime_error("重新规划起点超出已锁定通道的前后边界：通道=" + segment.connector_id +
+    throw PlanningError(PlanningErrorKind::OUTSIDE_REGION,
+      "重新规划起点超出已锁定通道的前后边界：通道=" + segment.connector_id +
       "，沿通道位置=" + std::to_string(progress) + "米，允许范围=[" +
       std::to_string(-connector_entry_clearance_) + "," + std::to_string(length + 0.05) +
       "]米。为遵守通道方向约束，本次规划被拒绝");

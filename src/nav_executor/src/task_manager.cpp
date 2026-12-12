@@ -9,7 +9,8 @@ namespace nav_executor
 {
 TaskManager::TaskManager(double goal_tolerance, double retry_delay,
   double replan_cooldown, int max_planning_failures, double mpc_collision_replan_delay)
-    : goal_tolerance_(goal_tolerance), max_planning_failures_(max_planning_failures)
+    : goal_tolerance_(goal_tolerance), max_planning_failures_(max_planning_failures),
+      max_transient_failures_(std::max(10u, static_cast<unsigned int>(std::max(1, max_planning_failures)) * 3u))
 {
   if (max_planning_failures < 1 || !std::isfinite(goal_tolerance) || goal_tolerance < 0.0 ||
       !std::isfinite(retry_delay) ||
@@ -41,6 +42,8 @@ bool TaskManager::setGoal(const geometry_msgs::msg::PoseStamped & goal)
 
   recovery_attempts_ = 0;
   planning_failures_ = 0;
+  transient_planning_failures_ = 0;
+  last_planning_failure_ = PlanningFailure::NONE;
   recovery_route_ = nav_msgs::msg::Path{};
   goal_ = goal;
   ++identity_.goal_id;
@@ -63,6 +66,7 @@ bool TaskManager::replan()
   plan_ = {};
   resetProgress();
   error_.clear();
+  last_planning_failure_ = PlanningFailure::NONE;
   route_replan_pending_ = false;
   return true;
 }
@@ -73,6 +77,8 @@ void TaskManager::cancel()
   goal_.reset();
   recovery_attempts_ = 0;
   planning_failures_ = 0;
+  transient_planning_failures_ = 0;
+  last_planning_failure_ = PlanningFailure::NONE;
   recovery_route_ = nav_msgs::msg::Path{};
   plan_ = {};
   resetProgress();
@@ -247,14 +253,18 @@ bool TaskManager::accept(PlanningResult result, Clock::time_point now)
       result.error = "Full path differs from executable segments";
     }
   }
+  if (!result.error.empty() && result.failure == PlanningFailure::NONE) {
+    result.failure = PlanningFailure::INVALID_PLAN_OUTPUT;
+  }
   if (!result.error.empty() || result.plan.full_path.poses.empty() || result.plan.segments.empty())
   {
+    const PlanningFailure failure = result.failure != PlanningFailure::NONE
+      ? result.failure
+      : PlanningFailure::INVALID_PLAN_OUTPUT;
+    last_planning_failure_ = failure;
     error_ = result.error.empty() ? "TopologyPlanner returned an empty path" : result.error;
     plan_ = {};
     resetProgress();
-    retry_at_ = now + retry_delay_;
-    // 已脱困但仍规划不通，交回同一轮 Recovery；不能绕过 max_attempts 无限规划。
-    ++planning_failures_;
     // 首次规划也可能因起点碰撞失败，此时尚无可复用的历史导航路径。
     // 单点参考只让 RecoveryPlanner 缺省反向提示，实际运动仍由脱困搜索生成。
     const bool initial_collision = result.recovery_start &&
@@ -263,8 +273,39 @@ bool TaskManager::accept(PlanningResult result, Clock::time_point now)
       recovery_route_.header = result.recovery_start->header;
       recovery_route_.poses.push_back(*result.recovery_start);
     }
-    state_ = recovery_attempts_ > 0 || initial_collision ? TaskState::RECOVERY_PENDING :
-      (planning_failures_ >= max_planning_failures_ ? TaskState::TERMINAL_FAILED : TaskState::FAILED);
+    if (recovery_attempts_ > 0 || initial_collision) {
+      // 已脱困但仍规划不通，交回同一轮 Recovery；不能绕过 max_attempts 无限规划。
+      retry_at_ = now + retry_delay_;
+      ++planning_failures_;
+      state_ = TaskState::RECOVERY_PENDING;
+    } else if (failure == PlanningFailure::CANCELLED) {
+      retry_at_ = now;
+      state_ = TaskState::WAITING_FOR_MAP;
+    } else if (failure == PlanningFailure::MAP_CHANGED_TRANSIENT ||
+               failure == PlanningFailure::MAP_UNAVAILABLE)
+    {
+      ++transient_planning_failures_;
+      if (transient_planning_failures_ <= max_transient_failures_) {
+        const auto short_backoff = std::chrono::duration_cast<Clock::duration>(
+          std::chrono::milliseconds(failure == PlanningFailure::MAP_CHANGED_TRANSIENT ? 150 : 200));
+        retry_at_ = now + std::min(retry_delay_, short_backoff);
+        state_ = failure == PlanningFailure::MAP_UNAVAILABLE
+          ? TaskState::WAITING_FOR_MAP
+          : TaskState::FAILED;
+      } else {
+        retry_at_ = now + retry_delay_;
+        ++planning_failures_;
+        state_ = planning_failures_ >= max_planning_failures_
+          ? TaskState::TERMINAL_FAILED
+          : TaskState::FAILED;
+      }
+    } else {
+      retry_at_ = now + retry_delay_;
+      ++planning_failures_;
+      state_ = planning_failures_ >= max_planning_failures_
+        ? TaskState::TERMINAL_FAILED
+        : TaskState::FAILED;
+    }
   } else {
     plan_ = std::move(result.plan);
     resetProgress();
@@ -282,7 +323,9 @@ bool TaskManager::accept(PlanningResult result, Clock::time_point now)
       segment_ends_.push_back(path_arcs_[count - 1]);
     }
     error_.clear();
+    last_planning_failure_ = PlanningFailure::NONE;
     planning_failures_ = 0;
+    transient_planning_failures_ = 0;
     recovery_resume_at_ = recovery_progress_at_ = now;
     recovery_resume_progress_ = recovery_last_progress_ = 0;
     state_ = TaskState::PATH_READY;
@@ -403,6 +446,8 @@ bool TaskManager::confirmRecoveryProgress(Clock::time_point now,
   {return false;}
   recovery_attempts_ = 0;
   planning_failures_ = 0;
+  transient_planning_failures_ = 0;
+  last_planning_failure_ = PlanningFailure::NONE;
   recovery_route_ = nav_msgs::msg::Path{};
   return true;
 }
@@ -415,6 +460,8 @@ bool TaskManager::executionSucceeded(PlanIdentity identity)
   active_connector_.reset();
   recovery_attempts_ = 0;
   planning_failures_ = 0;
+  transient_planning_failures_ = 0;
+  last_planning_failure_ = PlanningFailure::NONE;
   recovery_route_ = nav_msgs::msg::Path{};
   segment_index_ = plan_.segments.size();
   state_ = TaskState::SUCCEEDED;
@@ -657,6 +704,37 @@ const char * TaskManager::reasonName(ReplanReason reason)
     return "PATH_BLOCKED";
   case ReplanReason::MPC_PREDICTED_COLLISION:
     return "MPC_PREDICTED_COLLISION";
+  }
+  return "UNKNOWN";
+}
+
+const char * TaskManager::planningFailureName(PlanningFailure failure)
+{
+  switch (failure) {
+  case PlanningFailure::NONE:
+    return "NONE";
+  case PlanningFailure::CANCELLED:
+    return "CANCELLED";
+  case PlanningFailure::TIMEOUT:
+    return "TIMEOUT";
+  case PlanningFailure::MAP_UNAVAILABLE:
+    return "MAP_UNAVAILABLE";
+  case PlanningFailure::MAP_CHANGED_TRANSIENT:
+    return "MAP_CHANGED_TRANSIENT";
+  case PlanningFailure::TF_UNAVAILABLE:
+    return "TF_UNAVAILABLE";
+  case PlanningFailure::START_BLOCKED:
+    return "START_BLOCKED";
+  case PlanningFailure::GOAL_UNREACHABLE:
+    return "GOAL_UNREACHABLE";
+  case PlanningFailure::OUTSIDE_REGION:
+    return "OUTSIDE_REGION";
+  case PlanningFailure::NO_TOPOLOGY_ROUTE:
+    return "NO_TOPOLOGY_ROUTE";
+  case PlanningFailure::INVALID_PLAN_OUTPUT:
+    return "INVALID_PLAN_OUTPUT";
+  case PlanningFailure::INTERNAL_ERROR:
+    return "INTERNAL_ERROR";
   }
   return "UNKNOWN";
 }
