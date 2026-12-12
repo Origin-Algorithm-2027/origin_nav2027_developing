@@ -21,6 +21,8 @@ std::optional<double> findPathObstacle(const nav_msgs::msg::Path & path,
   const double radius = robot_radius + grid.geometry().resolution * std::sqrt(0.5);
   const double resolution = grid.geometry().resolution;
   const auto & obstacles = grid.derived().fused_obstacles.data;
+  // 最新动态层可能先于融合栅格到达，不能漏掉尚未进入 EDT 的新障碍。
+  const bool pending_dynamic = grid.dynamicVersion() > grid.derived().dynamic_version;
   double blocked_ahead = -1.0;
   double arc = 0.0;
   auto previous = path.poses.front().pose.position;
@@ -63,7 +65,7 @@ std::optional<double> findPathObstacle(const nav_msgs::msg::Path & path,
       for (int y = y0; y <= y1 && blocked_ahead < 0.0; ++y) {
         for (int x = x0; x <= x1; ++x) {
           const auto cost = obstacles[static_cast<size_t>(y) * grid.geometry().width + x];
-          if (cost == 0) {
+          if (cost == 0 && (!pending_dynamic || !grid.latestOccupied(x, y))) {
             continue;
           }
           const double wx = grid.geometry().origin_x + (x + 0.5) * resolution;

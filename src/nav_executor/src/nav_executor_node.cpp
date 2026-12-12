@@ -281,47 +281,64 @@ public:
     planner_executor_.add_node(planner_node_);
     worker_ = std::make_unique<PathPlanner>(
       [this](const PlanningRequest & request, PathPlanner::CancelChecker cancelled) {
-        if (!costmap_->isCurrent()) {
-          throw std::runtime_error("全局地图不可用或已过期");
-        }
         geometry_msgs::msg::PoseStamped start;
         if (!costmap_->getRobotPose(start)) {
           throw std::runtime_error("无法取得机器人当前位置的坐标变换");
         }
-        const auto deadline =
-          TaskManager::Clock::now() + std::chrono::duration<double>(planning_timeout_);
+        const auto began = TaskManager::Clock::now();
+        const auto deadline = began + std::chrono::duration<double>(planning_timeout_);
         // 所有拓扑分段共用同一快照，实时地图继续更新
-        snapshot_ = *costmap_->view();
+        const auto captured = costmap_->currentView();
+        if (!captured) {
+          throw std::runtime_error("全局地图不可用或已过期");
+        }
+        snapshot_ = *captured;
         if (snapshot_.geometry().width < 3 || snapshot_.geometry().height < 3) {
           throw std::runtime_error("全局地图尚无可用数据");
         }
-        // 保留原始快照，避免平滑时重复膨胀车体余量
-        const auto smoothing_map = snapshot_;
+        // 分段搜索只读同一份快照。动态更新交给主线程在接收路径时复检，
+        // 保留生产者变更、传感器失效、任务撤销及总超时的中断语义。
         auto timed_cancel = [this, cancelled, deadline]() {
-          return cancelled() || !rclcpp::ok() || TaskManager::Clock::now() >= deadline ||
-            !costmap_->isCurrent(snapshot_);
+          if (cancelled() || !rclcpp::ok()) {return true;}
+          if (TaskManager::Clock::now() >= deadline) {
+            throw std::runtime_error("全局规划超过允许时间");
+          }
+          const auto live = costmap_->currentView();
+          if (!live) {
+            throw std::runtime_error("规划期间地图或传感器状态失效");
+          }
+          if (live->status().producer_id != snapshot_.status().producer_id) {
+            throw std::runtime_error("规划期间地图服务已重启");
+          }
+          return false;
         };
         auto path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
-        if (TaskManager::Clock::now() >= deadline) {
-          throw std::runtime_error("全局规划超过允许时间");
-        }
-        // 在同一规划线程平滑整条普通路段与通道路线
-        original_planning_path_ = path.full_path;
+        if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+        PlanningResult output;
+        output.map_producer = snapshot_.status().producer_id;
+        output.map_version = snapshot_.version();
+        output.original_path = path.full_path;
+        RCLCPP_INFO(get_logger(),
+          "拓扑搜索完成：路径版本=%lu，起点=(%.3f, %.3f)，目标=(%.3f, %.3f)，地图版本=%lu，耗时=%.2f毫秒",
+          request.identity.plan_generation, start.pose.position.x, start.pose.position.y,
+          request.goal.pose.position.x, request.goal.pose.position.y, output.map_version,
+          std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - began).count());
         if (!get_parameter("path_smoother.enabled").as_bool()) {
-          if (timed_cancel()) {throw std::runtime_error("本次规划使用的地图快照已过期");}
-          if (!pathIsClear(path.full_path, smoothing_map, path_clearance_)) {
+          if (!pathIsClear(path.full_path, snapshot_, path_clearance_)) {
             throw std::runtime_error("原始路径未通过地图快照的碰撞检查");
           }
           RCLCPP_INFO(get_logger(),
             "路径平滑未启用：目标编号=%lu，路径版本=%lu，原始点数=%zu，输出点数=%zu，耗时=0毫秒",
             request.identity.goal_id, request.identity.plan_generation,
             path.full_path.poses.size(), path.full_path.poses.size());
-          return path;
+          output.plan = std::move(path);
+          if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+          return output;
         }
         const auto smoothing_began = TaskManager::Clock::now();
-        const auto result = smoother_->smooth(
+        auto result = smoother_->smooth(
           path,
-          smoothing_map,
+          snapshot_,
           smoothing_body_radius_,
           [this, &path](const auto & candidate) {
             return planner_->validateSmoothedPlan(path, candidate);
@@ -331,8 +348,7 @@ public:
           RCLCPP_WARN(get_logger(), "路径平滑未成功，已回退到原始路径：目标编号=%lu，路径版本=%lu，原因=%s",
             request.identity.goal_id, request.identity.plan_generation, result.reason.c_str());
         }
-        if (timed_cancel()) {throw std::runtime_error("规划已取消、超时或使用的地图快照已过期");}
-        if (!pathIsClear(result.plan.full_path, smoothing_map, path_clearance_)) {
+        if (!pathIsClear(result.plan.full_path, snapshot_, path_clearance_)) {
           throw std::runtime_error("平滑路径或回退路径未通过地图快照的碰撞复检");
         }
         RCLCPP_INFO(get_logger(),
@@ -340,7 +356,9 @@ public:
           request.identity.goal_id, request.identity.plan_generation, result.smoothed ? "是" : "否",
           path.full_path.poses.size(), result.plan.full_path.poses.size(),
           std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - smoothing_began).count());
-        return result.plan;
+        output.plan = std::move(result.plan);
+        if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+        return output;
       },
       [this]() {
         if (!rclcpp::ok()) {
@@ -357,9 +375,6 @@ public:
             "规划器回调或地图激活失败：%s",
             exception.what());
         }
-      },
-      [this]() {
-        return original_planning_path_;
       });
 
     goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
@@ -502,15 +517,10 @@ public:
       
       if (auto result = worker_->takeResult()) {
         const bool current_result = result->identity == tasks_.identity();
-        auto original_path = result->original_path;
-        if (result->identity == tasks_.identity() && !result->plan.full_path.poses.empty()) {
-          const auto grid = costmap_->view();
-          if (!costmap_->isCurrent(*grid) || result->plan.full_path.header.frame_id != global_frame_ ||
-              !pathIsClear(result->plan.full_path, *grid, path_clearance_))
-          {
-            result->plan.full_path.poses.clear();
-            result->error = "Rejected plan: latest costmap is stale or path footprint is blocked";
-          }
+        auto original_path = std::move(result->original_path);
+        if (current_result && result->error.empty() && !result->plan.full_path.poses.empty()) {
+          result->error = pathValidationError(*result);
+          if (!result->error.empty()) {result->plan.full_path.poses.clear();}
         }
         // 起点净空不足也可能没有实际轮廓接触；用明确错误类型和位置确认，不匹配日志字符串。
         
@@ -696,6 +706,36 @@ public:
   }
 
 private:
+  std::string pathValidationError(const PlanningResult & result) const
+  {
+    const auto & path = result.plan.full_path;
+    if (path.header.frame_id != global_frame_) {return "规划结果坐标系不匹配";}
+    // 复检期间若又有新图，最多重查一次，避免阻塞主线程。
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      const auto grid = costmap_->currentView();
+      if (!grid || grid->status().producer_id != result.map_producer) {
+        return "接收路径时地图失效或地图服务已重启";
+      }
+      const bool clear = pathIsClear(path, *grid, path_clearance_);
+      const auto latest = costmap_->currentView();
+      if (!latest || latest->status().producer_id != result.map_producer) {
+        return "复检路径时地图失效或地图服务已重启";
+      }
+      if (latest->version() != grid->version() ||
+          latest->dynamicVersion() != grid->dynamicVersion())
+      {
+        continue;
+      }
+      if (!clear) {
+        return "最新地图阻塞规划路径，规划版本=" + std::to_string(result.map_version) +
+          "，复检版本=" + std::to_string(grid->version()) +
+          "，动态版本=" + std::to_string(grid->dynamicVersion());
+      }
+      return {};
+    }
+    return "路径复检期间地图持续变化";
+  }
+
   void cancelForEmergency()
   {
     emergency_stop_requested_ = false;
@@ -1048,7 +1088,6 @@ private:
   std::unique_ptr<topology_global_planner::TopologyGlobalPlanner> planner_;
   std::unique_ptr<PathPlanner> worker_;
   std::unique_ptr<minimum_jerk_smoother::Smoother> smoother_;
-  nav_msgs::msg::Path original_planning_path_; // 仅由规划线程访问
   double smoothing_body_radius_{0.0};
   std::unique_ptr<PathExecutor> executor_;
   std::unique_ptr<RouteMonitor> monitor_;

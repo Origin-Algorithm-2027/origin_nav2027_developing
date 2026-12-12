@@ -6,8 +6,8 @@
 
 namespace nav_executor
 {
-PathPlanner::PathPlanner(Plan plan, Poll poll, std::function<nav_msgs::msg::Path()> original_path)
-    : plan_(std::move(plan)), poll_(std::move(poll)), original_path_(std::move(original_path)),
+PathPlanner::PathPlanner(Plan plan, Poll poll)
+    : plan_(std::move(plan)), poll_(std::move(poll)),
       worker_(&PathPlanner::run, this)
 {
 }
@@ -66,14 +66,12 @@ void PathPlanner::run()
       continue;
     }
     PlanningResult result;
-    result.identity = request->identity;
     const auto cancel = [this, generation = request->identity.plan_generation]() {
       return stopping_ || generation_ != generation;
     };
     try {
       if (!cancel()) {
-        result.plan = plan_(*request, cancel);
-        result.original_path = original_path_();
+        result = plan_(*request, cancel);
       }
     } catch (const topology_global_planner::grid::StartBlocked & exception) {
       result.error = exception.what();
@@ -85,6 +83,7 @@ void PathPlanner::run()
     }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!cancel()) {
+      result.identity = request->identity;
       result_ = std::move(result);
     }
   }
