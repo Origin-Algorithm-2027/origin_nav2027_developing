@@ -41,7 +41,8 @@
     max_scan_range: 50.0
     scan_min_z: -2.0
     scan_max_z: 3.0
-    map_min_z: -2.0
+    # Filter out the solid STL underside slab at z=-0.06m so GICP locks onto the real drivable floor (z>=0.03m)
+    map_min_z: 0.02
     map_max_z: 3.0
 
     # Cached local target map. Set radius <= 0 to always use the full map.
