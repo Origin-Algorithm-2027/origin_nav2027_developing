@@ -280,7 +280,9 @@ void MincoMpcController::checkPrediction(
   const std::vector<State> & prediction, 
   const std::string & stage,
   const TrajectorySafety & field,
-  size_t start_index) const
+  size_t start_index,
+  double start_time,
+  double step_dt) const
 {
   RecoveryTimer timer(RecoveryMetric::PREDICTION);
 
@@ -297,6 +299,11 @@ void MincoMpcController::checkPrediction(
         }
       } else {
         field.checkMotion(previous, prediction[i], stage);
+        if (step_dt > 0.0) {
+          const double t_a = (i > 0) ? (start_time + static_cast<double>(i - 1) * step_dt) : start_time;
+          const double t_b = start_time + static_cast<double>(i) * step_dt;
+          field.checkDynamicMotion(previous, prediction[i], t_a, t_b, stage);
+        }
       }
     }
   } catch (const FootprintObstacleViolation & error) {
@@ -495,7 +502,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   try {
     recoveryStage("delay_safety");
     checkPrediction({observed, current}, "延迟期间按当前实测速度预测", field,
-      checked_observed_pose ? 1 : 0);
+      checked_observed_pose ? 1 : 0, 0.0, control_delay_);
   } catch (const std::exception & trigger) {
     // 诊断与停车检查统一使用同一快照、同一 Footprint 和同一安全余量。
     try {
@@ -579,7 +586,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   recoveryStage("prediction_safety");
   {
     RecoveryTimer prediction_timer(RecoveryMetric::PREDICTED_PATH);
-    checkPrediction(prediction, "预测轨迹检查", field, 1);
+    checkPrediction(prediction, "预测轨迹检查", field, 1, control_delay_, config_.dt);
   }
   {
     RecoveryTimer final_timer(RecoveryMetric::FINAL);
@@ -623,6 +630,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       } else {
         field.checkEnvelope(observed, control, control_delay_, config_.control_period,
           "指令保持期间的轮廓安全检查");
+        field.checkDynamicEnvelope(observed, control, control_delay_, config_.control_period,
+          "指令保持期间的动态时空安全检查");
       }
     } catch (FootprintObstacleViolation & error) {
       if (!recovery_mode_) {

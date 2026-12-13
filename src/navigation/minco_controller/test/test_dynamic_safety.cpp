@@ -1,0 +1,114 @@
+#include "map_server/costmap_generator.hpp"
+#include "map_server/edt_2d.hpp"
+#include "map_server/footprint.hpp"
+#include "map_server/map_view.hpp"
+#include "minco_controller/mpc_solver.hpp"
+#include "minco_controller/trajectory_safety.hpp"
+
+#include <cmath>
+#include <gtest/gtest.h>
+#include <memory>
+
+namespace minco_controller
+{
+namespace
+{
+
+map_server::Footprint makeCircleFootprint(double radius, int count = 32)
+{
+  map_server::Footprint fp;
+  fp.reserve(static_cast<size_t>(count));
+  const double two_pi = 2.0 * std::acos(-1.0);
+  for (int i = 0; i < count; ++i) {
+    const double angle = two_pi * static_cast<double>(i) / static_cast<double>(count);
+    geometry_msgs::msg::Point p;
+    p.x = radius * std::cos(angle);
+    p.y = radius * std::sin(angle);
+    p.z = 0.0;
+    fp.push_back(p);
+  }
+  return fp;
+}
+
+map_server::MapView makeEmptyMapWithTrack(const map_server::TrackedObstacle & track)
+{
+  map_server::GridGeometry g{120, 120, 0.05, 0.0, 0.0};
+  auto statics = std::make_shared<map_server::StaticMap>();
+  statics->geometry = g;
+  statics->occupancy = {g, std::vector<uint8_t>(g.size(), 0)};
+  statics->region_id = {g, std::vector<map_server::RegionId>(g.size(), map_server::INVALID_REGION)};
+
+  auto dyn = std::make_shared<map_server::DynamicObstacleView>();
+  dyn->version = 1;
+  dyn->stamp_s = 1.0;
+  dyn->tracks.push_back(track);
+
+  auto derived = std::make_shared<map_server::DerivedMaps>();
+  derived->version = 1;
+  derived->dynamic_version = 1;
+  derived->geometry = g;
+  derived->dynamic_obstacles = dyn;
+  derived->fused_obstacles = statics->occupancy;
+  derived->distance_field = map_server::preciseEdt(derived->fused_obstacles);
+  map_server::CostmapOptions cost_opts;
+  cost_opts.robot_radius = 0.20;
+  cost_opts.inflation_radius = 0.80;
+  cost_opts.cost_scaling_factor = 5.0;
+  map_server::generateCosts(*derived, cost_opts);
+
+  return map_server::MapView(statics, derived);
+}
+
+TEST(DynamicSafetyTest, DeepPenetrationAlwaysGeneratesDynamicSafetyPlane)
+{
+  // P0-3 回归测试 1：即使预测点深入未来动态障碍占区超过 trust_region，
+  // TrajectorySafety::sample 也必须生成硬分离平面，不得静默跳过。
+  map_server::TrackedObstacle track;
+  track.id = 7;
+  track.state = map_server::TrackState::MOVING;
+  track.position = Eigen::Vector2d(4.0, 3.0);
+  track.velocity = Eigen::Vector2d(-2.0, 0.0);
+  track.radius_m = 0.35;
+
+  const auto map = makeEmptyMapWithTrack(track);
+  const auto footprint = makeCircleFootprint(0.20, 32);
+  const TrajectorySafety safety(map, footprint, 0.02, 0.15);
+
+  // t = 0.5 s 时目标预测在 (3.0, 3.0)，此处测试点 (2.95, 3.0) 深度穿透（中心距 0.05 m << required ~0.61 m）
+  CostLinearization cost;
+  ASSERT_TRUE(safety.sample(Eigen::Vector2d(2.95, 3.0), 0.5, cost, 1.0, 0.6, 0.08));
+  ASSERT_FALSE(cost.safety_planes.empty());
+  const auto & plane = cost.safety_planes.front();
+  const Eigen::Vector2d pred_p = track.predictPosition(0.5);
+  EXPECT_GT(plane.offset - plane.normal.dot(pred_p), 0.20 + track.predictRadius(0.5));
+}
+
+TEST(DynamicSafetyTest, ContinuousDynamicMotionCatchesHeadOnCrossingAndAllowsSidestep)
+{
+  // P0-3 回归测试 2：独立连续时空校验能捕获迎面交错冲突，放行安全侧移轨迹。
+  map_server::TrackedObstacle track;
+  track.id = 12;
+  track.state = map_server::TrackState::MOVING;
+  track.position = Eigen::Vector2d(4.0, 3.0);
+  track.velocity = Eigen::Vector2d(-2.0, 0.0);
+  track.radius_m = 0.30;
+
+  const auto map = makeEmptyMapWithTrack(track);
+  const auto footprint = makeCircleFootprint(0.20, 32);
+  const TrajectorySafety safety(map, footprint, 0.02, 0.15);
+
+  // 迎面相撞：自车从 (2.0, 3.0) -> (3.0, 3.0)，对手在 [0, 0.5] 从 (4.0, 3.0) -> (3.0, 3.0)
+  State a{2.0, 3.0, 0.0, 2.0, 0.0, 0.0};
+  State b{3.0, 3.0, 0.0, 2.0, 0.0, 0.0};
+  EXPECT_THROW(
+    safety.checkDynamicMotion(a, b, 0.0, 0.5, "迎面碰撞测试"),
+    FootprintObstacleViolation);
+
+  // 侧向绕行：自车在 y = 4.2 处错身通过，安全距 > 1.0 m
+  State sa{2.0, 4.2, 0.0, 2.0, 0.0, 0.0};
+  State sb{3.0, 4.2, 0.0, 2.0, 0.0, 0.0};
+  EXPECT_NO_THROW(safety.checkDynamicMotion(sa, sb, 0.0, 0.5, "安全侧移测试"));
+}
+
+}  // namespace
+}  // namespace minco_controller

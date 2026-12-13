@@ -66,7 +66,9 @@ private:
     const std::vector<State> & prediction,
     const std::string & stage,
     const TrajectorySafety & field,
-    size_t start_index = 0
+    size_t start_index = 0,
+    double start_time = 0.0,
+    double step_dt = 0.0
   ) const;
 
   rclcpp::Node::WeakPtr node_;

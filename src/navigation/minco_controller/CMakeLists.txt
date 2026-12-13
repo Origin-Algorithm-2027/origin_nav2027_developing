@@ -62,4 +62,13 @@ ament_export_targets(minco_controller_targets HAS_LIBRARY_TARGET)
 ament_export_include_directories(include)
 ament_export_dependencies(Eigen3 ${dependencies})
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_dynamic_safety test/test_dynamic_safety.cpp)
+  if(TARGET test_dynamic_safety)
+    target_link_libraries(test_dynamic_safety minco_mpc_solver)
+    ament_target_dependencies(test_dynamic_safety ${dependencies})
+  endif()
+endif()
+
 ament_package()

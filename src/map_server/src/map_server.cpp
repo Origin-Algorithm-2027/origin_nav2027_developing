@@ -3,6 +3,7 @@
 #include "map_server/radar_rasterizer.hpp"
 #include <algorithm>
 #include <chrono>
+#include <unordered_set>
 namespace map_server
 {
 namespace
@@ -369,9 +370,28 @@ void MapServer::run()
           const auto clusters =
               detection.filtered ? clusterer_.cluster(*detection.filtered, r)
                                  : std::vector<DynamicCluster>{};
-          auto track_out = tracker_.update(clusters, f.observation_stamp_s);
-          // 动静态双层分流：仅 QUASI_STATIC 簇写入记忆栅格，MOVING 目标不写记忆（零拖影）。
-          memory_.observe(track_out.quasi_static_cells, f.observation_stamp_s, f.received_stamp_s);
+          auto track_out = tracker_.update(clusters, f.observation_stamp_s, now);
+          // 完整障碍占用保底：以全量 detection.cells 为基准，仅剔除已真实关联到
+          // MOVING 轨迹的聚类栅格，确保 DBSCAN 未聚出、尺寸超限或邻近静止障碍绝不漏检。
+          if (track_out.moving_excluded_cells.empty())
+          {
+            memory_.observe(detection.cells, f.observation_stamp_s, f.received_stamp_s);
+          }
+          else
+          {
+            std::unordered_set<DynamicCell, DynamicCellHash> excluded(
+                track_out.moving_excluded_cells.begin(), track_out.moving_excluded_cells.end());
+            std::vector<DynamicCell> memory_cells;
+            memory_cells.reserve(detection.cells.size());
+            for (const auto &cell : detection.cells)
+            {
+              if (!excluded.count(cell))
+              {
+                memory_cells.push_back(cell);
+              }
+            }
+            memory_.observe(memory_cells, f.observation_stamp_s, f.received_stamp_s);
+          }
           current_tracks = std::move(track_out.tracks);
           current_moving_bodies = std::move(track_out.moving_bodies);
         }
@@ -401,8 +421,8 @@ void MapServer::run()
       else if (config_.tracker.enabled)
       {
         tracker_.advance(now);
-        current_tracks = tracker_.confirmedTracks();
-        current_moving_bodies = tracker_.movingBodies();
+        current_tracks = tracker_.confirmedTracks(now);
+        current_moving_bodies = tracker_.movingBodies(now);
       }
       std::shared_ptr<const BinaryGrid> mask;
       if (window.width)

@@ -450,12 +450,13 @@ public:
     result.safety_planes.clear();
 
     const auto dynamic = grid_.dynamicObstacles();
-    if (preview_t >= 0.0 && dynamic && !dynamic->tracks.empty() &&
-      (dynamic_cost_scale > 0.0 || velocity_field_scale > 0.0))
+    if (preview_t >= 0.0 && dynamic && !dynamic->tracks.empty())
     {
       const double robot_r = field_->robot_radius_m + std::max(0.0, dynamic_margin);
       const double infl_r = std::max(robot_r + 0.15, field_->inflation_radius_m + std::max(0.0, dynamic_margin));
       const double hard_robot_r = std::max(field_->robot_radius_m, vertex_extent_) + margin_;
+      // 与静态 samplePatches 一致，为 QP 平面加 2 mm 数值余量，覆盖 dt 离散步间弦误差。
+      constexpr double kDynamicPlaneBuffer = 0.002;
 
       for (const auto & track : dynamic->tracks) {
         if (track.state != map_server::TrackState::MOVING) {
@@ -482,10 +483,11 @@ public:
             result.dynamic_gradient += dynamic_cost_scale * dyn_pen.derivative * normal;
           }
         }
-        // 在 trust_region 可达范围内追加时空分离半平面，避免迎面硬碰且不破坏 QP 可行性。
-        const double required_dist = hard_robot_r + pred_r;
+        // 无条件为所有可能触及或已深入未来动态占区的步生成硬时空分离半平面；
+        // MpcSolver 会针对深度穿透步自动放宽局部 Trust Region，确保硬约束绝不被静默跳过。
+        const double required_dist = hard_robot_r + pred_r + kDynamicPlaneBuffer;
         const double reach = required_dist + std::sqrt(2.0) * trust_region_;
-        if (center_dist < reach && center_dist + 0.9 * trust_region_ >= required_dist) {
+        if (center_dist < reach) {
           SafetyPlane plane;
           plane.normal = normal;
           plane.offset = normal.dot(pred_pos) + required_dist;
@@ -741,6 +743,84 @@ public:
       checkPatches(vertices, Control{}, "Recovery 制动连续包络",
         collisionCellCount(previous) > 0 ? &contacts : nullptr);
       previous = pose;
+    }
+  }
+
+  // 独立连续时空碰撞校验：验证自车预测运动段 [a->b] 在时间段 [t_a, t_b] 内
+  // 与所有 MOVING 目标的阻尼 CA 预测轨迹不发生连续时空交叠。
+  void checkDynamicMotion(
+    const State & a,
+    const State & b,
+    double t_a,
+    double t_b,
+    const std::string & stage) const
+  {
+    const auto dynamic = grid_.dynamicObstacles();
+    if (!dynamic || dynamic->tracks.empty()) {return;}
+    if (!finite(a) || !finite(b) || !std::isfinite(t_a) || !std::isfinite(t_b) ||
+      t_a < 0.0 || t_b < t_a)
+    {
+      throw std::runtime_error(stage + "：动态时空检查收到无效状态或时间区间");
+    }
+    const double hard_robot_r = std::max(field_->robot_radius_m, vertex_extent_) + margin_;
+    const Point pa(a.x, a.y), pb(b.x, b.y);
+    const Point dp = pb - pa;
+    for (const auto & track : dynamic->tracks) {
+      if (track.state != map_server::TrackState::MOVING) {
+        continue;
+      }
+      const Point obs_a = track.predictPosition(t_a);
+      const Point obs_b = track.predictPosition(t_b);
+      const Point r0 = pa - obs_a;
+      const Point v_rel = dp - (obs_b - obs_a);
+      const double v_sq = v_rel.squaredNorm();
+      const double s = (v_sq > 1e-18) ? std::clamp(-r0.dot(v_rel) / v_sq, 0.0, 1.0) : 0.0;
+      const double min_dist = (r0 + s * v_rel).norm();
+      const double t_star = t_a + s * (t_b - t_a);
+      const double required = hard_robot_r + track.predictRadius(t_star);
+      if (min_dist <= required) {
+        throw FootprintObstacleViolation(
+          stage + "：与动态目标 ID=" + std::to_string(track.id) +
+          " 在未来时刻 t=" + std::to_string(t_star) +
+          " 秒存在时空碰撞风险，最小中心距=" + std::to_string(min_dist) +
+          " 米，安全距离要求=" + std::to_string(required) + " 米");
+      }
+    }
+  }
+
+  // 覆盖 [0, delay] 延迟段与 [delay, delay + period] 指令保持段的动态目标时空碰撞校验。
+  void checkDynamicEnvelope(
+    const State & observed,
+    const Control & command,
+    double delay,
+    double period,
+    const std::string & stage) const
+  {
+    const auto dynamic = grid_.dynamicObstacles();
+    if (!dynamic || dynamic->tracks.empty()) {return;}
+    if (!finite(observed) || !Eigen::Vector3d(observed.vx, observed.vy, observed.omega).allFinite() ||
+      !Eigen::Vector3d(command.vx, command.vy, command.omega).allFinite() ||
+      !std::isfinite(delay) || delay < 0.0 || !std::isfinite(period) || period <= 0.0)
+    {
+      throw std::invalid_argument("动态延迟时空安全检查参数无效");
+    }
+    constexpr int kDelaySamples = 4;
+    const int steps = (delay > 1e-6) ? kDelaySamples : 0;
+    for (int i = 0; i <= steps; ++i) {
+      const double latency = (steps > 0) ? (delay * static_cast<double>(i) / steps) : 0.0;
+      State delayed = observed;
+      delayed.x += observed.vx * latency;
+      delayed.y += observed.vy * latency;
+      delayed.yaw += observed.omega * latency;
+      if (latency > 1e-6) {
+        checkDynamicMotion(observed, delayed, 0.0, latency, stage);
+      }
+      const double hold_duration = delay + period - latency;
+      State held = delayed;
+      held.x += command.vx * hold_duration;
+      held.y += command.vy * hold_duration;
+      held.yaw += command.omega * hold_duration;
+      checkDynamicMotion(delayed, held, latency, delay + period, stage);
     }
   }
 

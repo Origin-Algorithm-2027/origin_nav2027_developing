@@ -105,16 +105,110 @@ TEST(DynamicTrackerTest, TracksMovingTargetWithoutGhostingAndExpiresCleanly)
   EXPECT_NEAR(moving_track->velocity.x(), 1.5, 0.25);
   EXPECT_NEAR(moving_track->velocity.y(), 0.0, 0.15);
 
-  // 动静态双层分流：移动目标栅格不能污染 quasi_static_cells，仅静止障碍回流。
+  // 动静态双层分流：仅真实关联到 MOVING 轨迹的栅格在 moving_excluded_cells 中，静止障碍保留。
   ASSERT_EQ(out.quasi_static_cells.size(), 1u);
   EXPECT_EQ(out.quasi_static_cells[0].x, 120);
   EXPECT_EQ(out.quasi_static_cells[0].y, 120);
+  ASSERT_EQ(out.moving_excluded_cells.size(), 1u);
   ASSERT_EQ(out.moving_bodies.size(), 1u);
 
   // 超出 max_coast_s 后自动清除，无残余拖影。
   tracker.advance(0.7 + 0.5);
   EXPECT_TRUE(tracker.confirmedTracks().empty());
   EXPECT_TRUE(tracker.movingBodies().empty());
+}
+
+TEST(DynamicTrackerTest, AdvanceAheadOfNextObservationDoesNotResetTracks)
+{
+  // P0-1 回归测试：无新点云周期按 ROS 当前时间 advance(10.15) 后，
+  // 下一帧传感器观测时间戳为 10.10（晚于上一帧 10.00、早于 10.15），绝不能触发 clear()。
+  TrackerOptions opts;
+  opts.min_hits = 2;
+  opts.max_coast_s = 0.35;
+  opts.moving_speed_on_mps = 0.25;
+  DynamicTracker tracker(opts);
+
+  auto makeMovingCluster = [](double t_rel)
+  {
+    DynamicCluster c;
+    c.center = Eigen::Vector2d(2.0 + 1.5 * t_rel, 3.0);
+    c.z_min = 0.1;
+    c.z_max = 0.6;
+    c.radius_m = 0.3;
+    c.bbox_size = Eigen::Vector3d(0.5, 0.5, 0.5);
+    c.cells = {DynamicCell{static_cast<int>(std::floor(c.center.x() / 0.05)), 60}};
+    return c;
+  };
+
+  // 第 1、2 帧：obs = 10.00, 10.10 建立并确认 MOVING 轨迹
+  tracker.update({makeMovingCluster(0.0)}, 10.00, 10.04);
+  const auto out2 = tracker.update({makeMovingCluster(0.1)}, 10.10, 10.14);
+  ASSERT_EQ(out2.tracks.size(), 1u);
+  const uint32_t id_before = out2.tracks[0].id;
+  EXPECT_EQ(out2.tracks[0].state, TrackState::MOVING);
+
+  // 无点云周期：系统时钟推进到 10.25（超前于即将到来的 obs=10.20）
+  tracker.advance(10.25);
+  const auto coasted = tracker.confirmedTracks(10.25);
+  ASSERT_EQ(coasted.size(), 1u);
+  EXPECT_EQ(coasted[0].id, id_before);
+  EXPECT_GT(coasted[0].position.x(), out2.tracks[0].position.x());
+
+  // 下一帧点云到达：obs = 10.20（< 10.25，但 > 10.10），now = 10.28
+  const auto out3 = tracker.update({makeMovingCluster(0.2)}, 10.20, 10.28);
+  ASSERT_EQ(out3.tracks.size(), 1u);
+  EXPECT_EQ(out3.tracks[0].id, id_before);
+  EXPECT_EQ(out3.tracks[0].state, TrackState::MOVING);
+  EXPECT_NEAR(out3.tracks[0].velocity.x(), 1.5, 0.35);
+
+  // 真正的观测时钟回退（obs = 9.00 < 10.20）仍会重置
+  const auto out_rollback = tracker.update({makeMovingCluster(0.0)}, 9.00, 9.02);
+  EXPECT_TRUE(out_rollback.tracks.empty());
+}
+
+TEST(DynamicTrackerTest, ExcludesOnlyAssociatedMovingClusterAndPreservesAdjacentStatic)
+{
+  // P0-2 回归测试：静止障碍物紧挨移动目标（0.5 m 内）时，按真实匈牙利关联分流，
+  // 不能误把静止障碍物排除出 DynamicMemory。
+  TrackerOptions opts;
+  opts.min_hits = 2;
+  opts.moving_speed_on_mps = 0.25;
+  DynamicTracker tracker(opts);
+
+  TrackerUpdateOutput out;
+  for (int k = 0; k < 5; ++k)
+  {
+    const double t = 0.1 * k;
+    DynamicCluster moving;
+    moving.center = Eigen::Vector2d(1.0 + 1.5 * t, 2.0);
+    moving.z_min = 0.1;
+    moving.z_max = 0.6;
+    moving.radius_m = 0.3;
+    moving.cells = {DynamicCell{static_cast<int>(std::floor(moving.center.x() / 0.05)), 40}};
+
+    // 紧邻 k=4 时刻移动目标（1.6, 2.0）仅 0.45 m 处的静止障碍物
+    DynamicCluster nearby_static;
+    nearby_static.center = Eigen::Vector2d(1.6, 2.45);
+    nearby_static.z_min = 0.1;
+    nearby_static.z_max = 0.6;
+    nearby_static.radius_m = 0.25;
+    nearby_static.cells = {DynamicCell{32, 49}};
+
+    out = tracker.update({moving, nearby_static}, t);
+  }
+
+  // 仅移动目标的栅格在 moving_excluded_cells 中，邻近静止障碍 (32, 49) 必须保留。
+  ASSERT_EQ(out.moving_excluded_cells.size(), 1u);
+  EXPECT_NE(out.moving_excluded_cells[0].y, 49);
+  bool static_preserved = false;
+  for (const auto &c : out.quasi_static_cells)
+  {
+    if (c.x == 32 && c.y == 49)
+    {
+      static_preserved = true;
+    }
+  }
+  EXPECT_TRUE(static_preserved);
 }
 
 TEST(VelocityFieldTest, AsymmetricTeardropGradientAndCostmapInvariant)

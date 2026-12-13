@@ -339,10 +339,21 @@ bool MpcSolver::buildCondensedQP(const State & curr,
   }
 
   // 仅对存在局部障碍梯度或活动安全平面的步施加 Trust-Region。
+  // 当预测种子已深入未来动态障碍禁区超过默认 Trust Region 时，按该步平面穿透量自适应放宽，
+  // 确保硬时空分离平面在 QP 内可行且不被静默放弃。
   for (int i = 0; i < n_costs; ++i) {
     const auto & cost = costs[static_cast<size_t>(i)];
     if (cost.gradient.squaredNorm() == 0.0 && cost.safety_planes.empty()) {
       continue;
+    }
+    double tr = config_.obstacle_trust_region;
+    for (const auto & plane : cost.safety_planes) {
+      if (plane.preview_time == 0.0 && plane.origin_offset.squaredNorm() == 0.0) {
+        const double violation = plane.offset - plane.normal.dot(cost.position);
+        if (violation > 0.0) {
+          tr = std::max(tr, std::min(1.0, violation + 0.05));
+        }
+      }
     }
     for (int j = 0; j <= i; ++j) {
       A_con_buf_(row + 0, j * nu + 0) = dt;
@@ -350,10 +361,10 @@ bool MpcSolver::buildCondensedQP(const State & curr,
     }
     const double dx = cost.position.x() - x0.x();
     const double dy = cost.position.y() - x0.y();
-    lbA_buf_(row + 0) = dx - config_.obstacle_trust_region;
-    ubA_buf_(row + 0) = dx + config_.obstacle_trust_region;
-    lbA_buf_(row + 1) = dy - config_.obstacle_trust_region;
-    ubA_buf_(row + 1) = dy + config_.obstacle_trust_region;
+    lbA_buf_(row + 0) = dx - tr;
+    ubA_buf_(row + 0) = dx + tr;
+    lbA_buf_(row + 1) = dy - tr;
+    ubA_buf_(row + 1) = dy + tr;
     row += 2;
   }
 
