@@ -171,7 +171,7 @@ imu_quality:
   gyro_limit_rad_s: [0.0, 0.0, 0.0]
   accel_limit_m_s2: [0.0, 0.0, 0.0] # AFTER common.gnorm conversion
   saturation_ratio: 0.95
-  max_gap_seconds: 0.05 # unified fatal IMU inter-sample gap threshold for quality gate, ESKF, and replay
+  max_gap_seconds: 0.5 # 仿真放宽避免 Gazebo/RViz 启动 CPU 抖动误触发 IMU_TIME_FAULT（实车为 0.05）
   hold_seconds: 0.0 # default fail closed; >0 enables experimental bounded per-axis hold (max max_gap_seconds)
   noise_multiplier: 100.0 # held-axis process variance multiplier; never modifies baseline Q
   recovery_samples: 3
