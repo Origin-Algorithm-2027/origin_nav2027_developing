@@ -201,6 +201,7 @@ MapClient::MapClient(const std::string &name, const rclcpp::NodeOptions &options
           auto dynamic = std::make_shared<DynamicObstacleView>();
           dynamic->input_version = m->input_version;
           dynamic->version = m->version;
+          dynamic->stamp_s = std::isfinite(m->stamp_s) ? m->stamp_s : rclcpp::Time(m->header.stamp).seconds();
           if (!m->cloud_mask.empty())
           {
             auto g = geometry(m->cloud_info);
@@ -218,6 +219,30 @@ MapClient::MapClient(const std::string &name, const rclcpp::NodeOptions &options
                 !std::isfinite(c.radius_m) || c.radius_m < 0)
               throw std::invalid_argument("Invalid obstacle circle");
             dynamic->circles.push_back({{c.center.x, c.center.y}, c.radius_m});
+          }
+          if (m->tracks.size() > 256)
+            throw std::invalid_argument("Excessive tracked obstacle count");
+          dynamic->tracks.reserve(m->tracks.size());
+          for (const auto &t : m->tracks)
+          {
+            if (t.state > 2 || !std::isfinite(t.position.x) || !std::isfinite(t.position.y) ||
+                !std::isfinite(t.position.z) || !std::isfinite(t.velocity.x) ||
+                !std::isfinite(t.velocity.y) || !std::isfinite(t.acceleration.x) ||
+                !std::isfinite(t.acceleration.y) || !std::isfinite(t.radius_m) || t.radius_m < 0 ||
+                !std::isfinite(t.bbox_size.x) || !std::isfinite(t.bbox_size.y) ||
+                !std::isfinite(t.bbox_size.z) || !std::isfinite(t.confidence))
+              throw std::invalid_argument("Invalid tracked obstacle");
+            TrackedObstacle obs;
+            obs.id = t.id;
+            obs.state = static_cast<TrackState>(t.state);
+            obs.position = Eigen::Vector2d(t.position.x, t.position.y);
+            obs.z_center = t.position.z;
+            obs.velocity = Eigen::Vector2d(t.velocity.x, t.velocity.y);
+            obs.acceleration = Eigen::Vector2d(t.acceleration.x, t.acceleration.y);
+            obs.radius_m = t.radius_m;
+            obs.bbox_size = Eigen::Vector3d(t.bbox_size.x, t.bbox_size.y, t.bbox_size.z);
+            obs.confidence = t.confidence;
+            dynamic->tracks.push_back(std::move(obs));
           }
           const auto stamp = rclcpp::Time(m->header.stamp).seconds();
           std::lock_guard<std::mutex> lock(mutex_);

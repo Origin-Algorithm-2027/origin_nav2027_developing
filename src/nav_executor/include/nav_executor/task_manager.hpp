@@ -111,7 +111,8 @@ class TaskManager
 public:
   using Clock = std::chrono::steady_clock;
   explicit TaskManager(
-    double goal_tolerance = 0.02, double retry_delay = 1.0, double replan_cooldown = 2.0, int max_planning_failures = 3);
+    double goal_tolerance = 0.02, double retry_delay = 1.0, double replan_cooldown = 2.0,
+    int max_planning_failures = 3, double mpc_collision_replan_delay = 0.25);
   bool setGoal(const geometry_msgs::msg::PoseStamped & goal);
   bool replan();
   void cancel();
@@ -188,6 +189,7 @@ private:
   Clock::duration retry_delay_;
   Clock::time_point retry_at_{};
   Clock::duration replan_cooldown_;
+  Clock::duration mpc_collision_replan_delay_;
   Clock::time_point next_route_plan_at_{};
   bool route_replan_pending_{false}; // 记录路线重规划的调度原因
   PlanIdentity identity_;

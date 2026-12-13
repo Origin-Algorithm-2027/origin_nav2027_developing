@@ -62,6 +62,9 @@ struct CostLinearization
   Eigen::Vector2d position{0.0, 0.0};
   double cost{0.0};
   Eigen::Vector2d gradient{0.0, 0.0};
+  // 动态移动目标时空代价与梯度（不参与静态走廊参考基线扣减，确保始终主动避让）。
+  double dynamic_cost{0.0};
+  Eigen::Vector2d dynamic_gradient{0.0, 0.0};
   std::vector<SafetyPlane> safety_planes;
 };
 
@@ -106,6 +109,10 @@ struct MPCConfig
   double obstacle_weight{30.0};
   double obstacle_trust_region{0.15};  // metres, per predicted x/y
   int obstacle_iterations{3};
+  // 动态移动目标（CA 轨迹预测 + velocity_delta 扩散场）时空软代价参数。
+  double dynamic_obstacle_weight{1.0};
+  double dynamic_velocity_field_weight{0.6};
+  double dynamic_safety_margin{0.08};
   // 未标定执行延迟的保守上界，和控制器的名义延迟共用同一配置。
   double safety_preview_time{0.0};
   double control_period{0.05};

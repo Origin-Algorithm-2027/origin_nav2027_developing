@@ -38,6 +38,9 @@ void MpcSolver::setConfig(const MPCConfig & config)
     config.max_working_set_recalculations <= 0 ||
     !std::isfinite(config.obstacle_weight) || config.obstacle_weight < 0.0 ||
     !std::isfinite(config.obstacle_trust_region) || config.obstacle_trust_region <= 0.0 ||
+    !std::isfinite(config.dynamic_obstacle_weight) || config.dynamic_obstacle_weight < 0.0 ||
+    !std::isfinite(config.dynamic_velocity_field_weight) || config.dynamic_velocity_field_weight < 0.0 ||
+    !std::isfinite(config.dynamic_safety_margin) || config.dynamic_safety_margin < 0.0 ||
     !std::isfinite(config.control_period) || config.control_period <= 0.0 ||
     !std::isfinite(config.safety_preview_time) || config.safety_preview_time < 0.0 ||
     config.obstacle_iterations < 1 || config.obstacle_iterations > 10)
@@ -400,13 +403,13 @@ bool MpcSolver::solve(const State & curr,
   first_motion_minimum_ = 0.0;
   first_motion_direction_.setZero();
 
-  // 参考轨迹的基线障碍代价在死区重试分支中复用，避免重复采样。
+  // 参考轨迹的基线障碍代价在死区重试分支中复用，避免重复采样（仅静态基线，preview_t = -1）。
   std::vector<double> reference_cost;
   if (sample_cost && static_cast<int>(ref_traj.size()) >= config_.horizon) {
     reference_cost.assign(static_cast<size_t>(config_.horizon), 0.0);
     for (int i = 0; i < config_.horizon; ++i) {
       CostLinearization sample;
-      if (sample_cost(ref_traj[static_cast<size_t>(i)].pos, sample) &&
+      if (sample_cost(ref_traj[static_cast<size_t>(i)].pos, -1.0, sample) &&
         std::isfinite(sample.cost) && sample.cost >= 0.0)
       {
         reference_cost[static_cast<size_t>(i)] = sample.cost;
@@ -500,7 +503,7 @@ bool MpcSolver::solveImpl(const State & curr,
       local_reference_cost.assign(static_cast<size_t>(config_.horizon), 0.0);
       for (int i = 0; i < config_.horizon; ++i) {
         CostLinearization sample;
-        if (sample_cost(ref_traj[static_cast<size_t>(i)].pos, sample) &&
+        if (sample_cost(ref_traj[static_cast<size_t>(i)].pos, -1.0, sample) &&
           std::isfinite(sample.cost) && sample.cost >= 0.0)
         {
           local_reference_cost[static_cast<size_t>(i)] = sample.cost;
@@ -517,21 +520,34 @@ bool MpcSolver::solveImpl(const State & curr,
         objective = 0.0;
         costs.clear();
         costs.reserve(static_cast<size_t>(config_.horizon));
+        std::vector<SafetyPlane> motion_planes;
         for (int i = 0; i < config_.horizon; ++i) {
           const auto & state = prediction[static_cast<size_t>(i + 1)];
           const auto & ref = ref_traj[static_cast<size_t>(i)];
+          const double preview_t = config_.safety_preview_time + (i + 1) * config_.dt;
           CostLinearization cost;
           cost.position = Eigen::Vector2d(state.x, state.y);
-          if (!sample_cost(cost.position, cost) || !std::isfinite(cost.cost) ||
-            cost.cost < 0.0 || !cost.gradient.allFinite()) {return false;}
+          if (!sample_cost(cost.position, preview_t, cost) || !std::isfinite(cost.cost) ||
+            cost.cost < 0.0 || !cost.gradient.allFinite() ||
+            !std::isfinite(cost.dynamic_cost) || cost.dynamic_cost < 0.0 ||
+            !cost.dynamic_gradient.allFinite()) {return false;}
           cost.position = Eigen::Vector2d(state.x, state.y);
-          // 平面由这一候选解的真实轮廓朝向和完整移动过程重建，不使用外接圆。
-          if (!sample_motion(prediction[static_cast<size_t>(i)], state, cost.safety_planes)) {
+          // 保留动态时空分离平面，并与真实轮廓扫掠平面合并。
+          auto dynamic_planes = std::move(cost.safety_planes);
+          motion_planes.clear();
+          if (!sample_motion(prediction[static_cast<size_t>(i)], state, motion_planes)) {
             return false;
           }
-          const double excess = cost.cost - reference_cost[static_cast<size_t>(i)];
-          cost.cost = std::max(0.0, excess);
-          if (excess <= 0.0) {cost.gradient.setZero();}
+          cost.safety_planes = std::move(motion_planes);
+          cost.safety_planes.insert(
+            cost.safety_planes.end(), dynamic_planes.begin(), dynamic_planes.end());
+          // 仅对静态走廊基线做 excess 扣减，动态目标代价与梯度始终完整保留。
+          const double static_excess = cost.cost - reference_cost[static_cast<size_t>(i)];
+          const double static_cost = std::max(0.0, static_excess);
+          const Eigen::Vector2d static_grad =
+            (static_excess > 0.0) ? cost.gradient : Eigen::Vector2d::Zero();
+          cost.cost = static_cost + cost.dynamic_cost;
+          cost.gradient = static_grad + cost.dynamic_gradient;
           for (const auto & plane : cost.safety_planes) {
             if (!plane.normal.allFinite() || plane.normal.squaredNorm() < 1e-12 ||
               !std::isfinite(plane.offset) || !std::isfinite(plane.preview_time) ||

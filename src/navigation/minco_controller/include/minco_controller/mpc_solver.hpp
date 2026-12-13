@@ -15,7 +15,9 @@ class MpcSolver
 {
 public:
   // Evaluated only between QP solves. False means unavailable/invalid map data.
-  using CostSampler = std::function<bool(const Eigen::Vector2d &, CostLinearization &)>;
+  // preview_t < 0 表示仅查询静态/基础距离场（用于参考轨迹走廊基线）；
+  // preview_t >= 0 表示在未来 preview_t 秒做动态目标时空联合查询。
+  using CostSampler = std::function<bool(const Eigen::Vector2d &, double, CostLinearization &)>;
 
   using EnvelopeSampler = std::function<bool(
     const State &, const Control &, std::vector<SafetyPlane> &)>;

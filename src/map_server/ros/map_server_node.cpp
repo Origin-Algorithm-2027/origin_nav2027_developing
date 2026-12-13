@@ -5,15 +5,19 @@
 #include "map_server/msg/dynamic_obstacles.hpp"
 #include "map_server/msg/map_status.hpp"
 #include "map_server/msg/static_map.hpp"
+#include "map_server/msg/tracked_obstacle.hpp"
 #include "map_server/ros_adapters.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "tf2_ros/transform_listener.hpp"
 #include <pcl/common/point_tests.h>
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/io/pcd_io.h>
+#include "visualization_msgs/msg/marker_array.hpp"
 #include <pcl_conversions/pcl_conversions.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <limits>
 namespace map_server
@@ -49,6 +53,40 @@ msg::DynamicHealth healthMessage(const DynamicHealth &h, const std_msgs::msg::He
   out.radar_time_degraded = h.radar_time_degraded;
   out.map_error = h.map_error;
   return out;
+}
+// 将归一化扩散强度 phi in [0, 1] 映射为同款彩虹热力色标（外缘洋红/紫 -> 蓝 -> 青 -> 绿 -> 黄 -> 核心红）。
+void velocityHeatColor(float phi, uint8_t &r, uint8_t &g, uint8_t &b)
+{
+  const float t = std::clamp(phi, 0.0f, 1.0f);
+  struct Stop
+  {
+    float p;
+    float r, g, b;
+  };
+  static constexpr Stop kStops[] = {
+      {0.00f, 200.0f, 20.0f, 255.0f},  // 外缘：紫/洋红
+      {0.22f, 40.0f, 60.0f, 255.0f},   // 蓝
+      {0.45f, 0.0f, 210.0f, 240.0f},   // 青
+      {0.68f, 40.0f, 235.0f, 60.0f},   // 绿
+      {0.85f, 255.0f, 225.0f, 0.0f},   // 黄
+      {1.00f, 255.0f, 30.0f, 20.0f},   // 核心：红
+  };
+  constexpr size_t kCount = sizeof(kStops) / sizeof(kStops[0]);
+  for (size_t i = 1; i < kCount; ++i)
+  {
+    if (t <= kStops[i].p)
+    {
+      const float span = std::max(1e-5f, kStops[i].p - kStops[i - 1].p);
+      const float f = (t - kStops[i - 1].p) / span;
+      r = static_cast<uint8_t>(std::lround(kStops[i - 1].r + f * (kStops[i].r - kStops[i - 1].r)));
+      g = static_cast<uint8_t>(std::lround(kStops[i - 1].g + f * (kStops[i].g - kStops[i - 1].g)));
+      b = static_cast<uint8_t>(std::lround(kStops[i - 1].b + f * (kStops[i].b - kStops[i - 1].b)));
+      return;
+    }
+  }
+  r = 255;
+  g = 30;
+  b = 20;
 }
 } // namespace
 class MapServerNode : public rclcpp::Node
@@ -99,6 +137,71 @@ public:
     c.cloud_memory.obstacle_timeout = declare_parameter("memory.obstacle_timeout", 1.0);
     c.cloud_memory.nominal_dt = declare_parameter("memory.nominal_dt", 0.05);
     c.cloud_memory.maximum_evidence_dt = declare_parameter("memory.maximum_evidence_dt", 0.2);
+    c.dbscan.eps_m = declare_parameter("dbscan.eps_m", c.dbscan.eps_m);
+    c.dbscan.min_points = declare_parameter("dbscan.min_points", c.dbscan.min_points);
+    c.dbscan.min_extent_m = declare_parameter("dbscan.min_extent_m", c.dbscan.min_extent_m);
+    c.dbscan.max_extent_m = declare_parameter("dbscan.max_extent_m", c.dbscan.max_extent_m);
+    c.dbscan.min_height_m = declare_parameter("dbscan.min_height_m", c.dbscan.min_height_m);
+    c.dbscan.min_radius_m = declare_parameter("dbscan.min_radius_m", c.dbscan.min_radius_m);
+    c.dbscan.max_radius_m = declare_parameter("dbscan.max_radius_m", c.dbscan.max_radius_m);
+    c.dbscan.max_z_gap_m = declare_parameter("dbscan.max_z_gap_m", c.dbscan.max_z_gap_m);
+    c.tracker.enabled = declare_parameter("tracker.enabled", c.tracker.enabled);
+    c.tracker.association_gate_m =
+        declare_parameter("tracker.association_gate_m", c.tracker.association_gate_m);
+    c.tracker.association_speed_gain_s =
+        declare_parameter("tracker.association_speed_gain_s", c.tracker.association_speed_gain_s);
+    c.tracker.min_hits = declare_parameter("tracker.min_hits", c.tracker.min_hits);
+    c.tracker.max_coast_s = declare_parameter("tracker.max_coast_s", c.tracker.max_coast_s);
+    c.tracker.moving_speed_on_mps =
+        declare_parameter("tracker.moving_speed_on_mps", c.tracker.moving_speed_on_mps);
+    c.tracker.moving_speed_off_mps =
+        declare_parameter("tracker.moving_speed_off_mps", c.tracker.moving_speed_off_mps);
+    c.tracker.moving_displacement_m =
+        declare_parameter("tracker.moving_displacement_m", c.tracker.moving_displacement_m);
+    c.tracker.quasi_static_hold_s =
+        declare_parameter("tracker.quasi_static_hold_s", c.tracker.quasi_static_hold_s);
+    c.tracker.process_noise_accel =
+        declare_parameter("tracker.process_noise_accel", c.tracker.process_noise_accel);
+    c.tracker.measurement_noise_pos =
+        declare_parameter("tracker.measurement_noise_pos", c.tracker.measurement_noise_pos);
+    c.tracker.accel_decay_rate =
+        declare_parameter("tracker.accel_decay_rate", c.tracker.accel_decay_rate);
+    c.tracker.predict_accel_damping =
+        declare_parameter("tracker.predict_accel_damping", c.tracker.predict_accel_damping);
+    c.tracker.max_speed_mps = declare_parameter("tracker.max_speed_mps", c.tracker.max_speed_mps);
+    c.tracker.max_accel_mps2 =
+        declare_parameter("tracker.max_accel_mps2", c.tracker.max_accel_mps2);
+    c.tracker.uncertainty_rate_mps =
+        declare_parameter("tracker.uncertainty_rate_mps", c.tracker.uncertainty_rate_mps);
+    c.tracker.max_uncertainty_m =
+        declare_parameter("tracker.max_uncertainty_m", c.tracker.max_uncertainty_m);
+    c.velocity_field.enabled =
+        declare_parameter("velocity_field.enabled", c.velocity_field.enabled);
+    c.velocity_field.min_speed_mps =
+        declare_parameter("velocity_field.min_speed_mps", c.velocity_field.min_speed_mps);
+    c.velocity_field.forward_horizon_s =
+        declare_parameter("velocity_field.forward_horizon_s", c.velocity_field.forward_horizon_s);
+    c.velocity_field.max_forward_length_m = declare_parameter(
+        "velocity_field.max_forward_length_m", c.velocity_field.max_forward_length_m);
+    c.velocity_field.core_margin_m =
+        declare_parameter("velocity_field.core_margin_m", c.velocity_field.core_margin_m);
+    c.velocity_field.back_margin_m =
+        declare_parameter("velocity_field.back_margin_m", c.velocity_field.back_margin_m);
+    c.velocity_field.lateral_margin_m =
+        declare_parameter("velocity_field.lateral_margin_m", c.velocity_field.lateral_margin_m);
+    c.velocity_field.lateral_speed_gain_s = declare_parameter(
+        "velocity_field.lateral_speed_gain_s", c.velocity_field.lateral_speed_gain_s);
+    c.velocity_field.cost_weight =
+        declare_parameter("velocity_field.cost_weight", c.velocity_field.cost_weight);
+    c.velocity_field.delta_base_m =
+        declare_parameter("velocity_field.delta_base_m", c.velocity_field.delta_base_m);
+    c.velocity_field.delta_speed_gain_s = declare_parameter("velocity_field.delta_speed_gain_s",
+                                                            c.velocity_field.delta_speed_gain_s);
+    c.velocity_field.max_delta_m =
+        declare_parameter("velocity_field.max_delta_m", c.velocity_field.max_delta_m);
+    c.velocity_field.viz_threshold =
+        declare_parameter("velocity_field.viz_threshold", c.velocity_field.viz_threshold);
+    velocity_field_horizon_s_ = c.velocity_field.forward_horizon_s;
     c.radar.stale_after = declare_parameter("radar.stale_after", 2.5);
     c.radar.confidence_half_life = declare_parameter("radar.confidence_half_life", 2.0);
     c.radar.target_max_age = declare_parameter("radar.target_max_age", 4.0);
@@ -219,6 +322,10 @@ public:
     create_publisher<sensor_msgs::msg::PointCloud2>(
         "/map_server/filtered_cloud",
         rclcpp::SensorDataQoS().keep_last(1));
+    velocity_delta_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+        "/map_server/velocity_delta_cloud", rclcpp::SensorDataQoS().keep_last(1));
+    tracker_markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        "/map_server/tracked_obstacles_markers", rclcpp::QoS(1).reliable());
     esdf_timer_ = create_wall_timer(std::chrono::milliseconds(200), [this] { publishEsdf(); });
     publishStatic();
     if (dynamic_enabled)
@@ -319,6 +426,8 @@ private:
       visualized_ = 0;
       debug_version_ = 0;
       dynamic_version_ = 0;
+      marker_version_ = 0;
+      last_velocity_delta_.reset();
       publishStatic();
     }
     last_time_ = time;
@@ -360,7 +469,12 @@ private:
     // 动态层独立发布；派生消息记录自身使用的动态版本，状态消息确认发布水位。
     const bool show_distance = distance_pub_->get_subscription_count() != 0;
     const bool show_matches = matches_pub_->get_subscription_count() != 0;
+    const bool show_diff = difference_cloud_pub_->get_subscription_count() != 0;
+    const bool show_filtered = filtered_cloud_pub_->get_subscription_count() != 0;
+    const bool show_vel_delta = velocity_delta_pub_->get_subscription_count() != 0;
+    const bool show_markers = tracker_markers_pub_->get_subscription_count() != 0;
     server_->setNearestDebug(show_distance || show_matches);
+    server_->setVelocityDeltaDebug(show_vel_delta);
     const auto publication = server_->publication();
 
 // ==================== 新增代码 ====================
@@ -387,17 +501,11 @@ if (cloud_debug != last_cloud_debug_)
         if (show_matches && cloud_debug->matches)
             publishDebugCloud(cloud_debug->matches, matches_pub_, stamp);
 
-        // 发布原始差分点云
-        publishDebugCloud(
-            cloud_debug->difference,
-            difference_cloud_pub_,
-            stamp);
-
-        // 发布SOR滤波后的点云
-        publishDebugCloud(
-            cloud_debug->filtered,
-            filtered_cloud_pub_,
-            stamp);
+        // 仅在有订阅者时转换并发布调试点云，避免无谓 CPU 开销
+        if (show_diff)
+            publishDebugCloud(cloud_debug->difference, difference_cloud_pub_, stamp);
+        if (show_filtered)
+            publishDebugCloud(cloud_debug->filtered, filtered_cloud_pub_, stamp);
     }
     else
     {
@@ -406,19 +514,20 @@ if (cloud_debug != last_cloud_debug_)
             publishDebugCloud<DistanceCloud>(nullptr, distance_pub_, now());
         if (show_matches)
             publishDebugCloud(nullptr, matches_pub_, now());
-        publishDebugCloud(
-            nullptr,
-            difference_cloud_pub_,
-            now());
-
-        publishDebugCloud(
-            nullptr,
-            filtered_cloud_pub_,
-            now());
+        if (show_diff)
+            publishDebugCloud(nullptr, difference_cloud_pub_, now());
+        if (show_filtered)
+            publishDebugCloud(nullptr, filtered_cloud_pub_, now());
     }
 
     // 记录当前发布的快照
     last_cloud_debug_ = cloud_debug;
+}
+
+if (show_vel_delta && publication.velocity_delta != last_velocity_delta_)
+{
+    publishVelocityDeltaCloud(publication.velocity_delta, header);
+    last_velocity_delta_ = publication.velocity_delta;
 }
 
 // ==================== 新增结束 ====================
@@ -438,6 +547,7 @@ const auto &error = publication.worker_error;
       out.producer_id = producer_id_;
       out.version = dynamic->version;
       out.input_version = dynamic->input_version;
+      out.stamp_s = dynamic->stamp_s;
       if (dynamic->cloud_mask)
       {
         out.cloud_info = metadata(dynamic->cloud_mask->geometry);
@@ -451,8 +561,35 @@ const auto &error = publication.worker_error;
         c.radius_m = circle.radius_m;
         out.circles.push_back(c);
       }
+      out.tracks.reserve(dynamic->tracks.size());
+      for (const auto &track : dynamic->tracks)
+      {
+        msg::TrackedObstacle t;
+        t.id = track.id;
+        t.state = static_cast<uint8_t>(track.state);
+        t.position.x = track.position.x();
+        t.position.y = track.position.y();
+        t.position.z = track.z_center;
+        t.velocity.x = track.velocity.x();
+        t.velocity.y = track.velocity.y();
+        t.velocity.z = 0.0;
+        t.acceleration.x = track.acceleration.x();
+        t.acceleration.y = track.acceleration.y();
+        t.acceleration.z = 0.0;
+        t.radius_m = static_cast<float>(track.radius_m);
+        t.bbox_size.x = track.bbox_size.x();
+        t.bbox_size.y = track.bbox_size.y();
+        t.bbox_size.z = track.bbox_size.z();
+        t.confidence = static_cast<float>(track.confidence);
+        out.tracks.push_back(std::move(t));
+      }
       dynamic_pub_->publish(std::move(out));
       dynamic_version_ = dynamic->version;
+    }
+    if (show_markers && dynamic && dynamic->version != marker_version_)
+    {
+      publishTrackerMarkers(dynamic->tracks, header);
+      marker_version_ = dynamic->version;
     }
     if (maps && maps->version != published_)
     {
@@ -502,6 +639,167 @@ const auto &error = publication.worker_error;
     status.worker_error = error;
     status_pub_->publish(std::move(status));
   }
+  void publishVelocityDeltaCloud(const std::shared_ptr<const VelocityDeltaSnapshot> &snapshot,
+                                 const std_msgs::msg::Header &header)
+  {
+    pcl::PointCloud<pcl::PointXYZRGB> cloud;
+    if (snapshot && !snapshot->cells.empty())
+    {
+      cloud.reserve(snapshot->cells.size());
+      for (const auto &c : snapshot->cells)
+      {
+        pcl::PointXYZRGB pt;
+        pt.x = c.x;
+        pt.y = c.y;
+        pt.z = 0.03f;
+        uint8_t r = 0, g = 0, b = 0;
+        velocityHeatColor(c.phi, r, g, b);
+        pt.r = r;
+        pt.g = g;
+        pt.b = b;
+        cloud.push_back(pt);
+      }
+    }
+    cloud.width = static_cast<uint32_t>(cloud.size());
+    cloud.height = 1;
+    cloud.is_dense = true;
+    sensor_msgs::msg::PointCloud2 msg;
+    pcl::toROSMsg(cloud, msg);
+    msg.header = header;
+    velocity_delta_pub_->publish(std::move(msg));
+  }
+
+  void publishTrackerMarkers(const std::vector<TrackedObstacle> &tracks,
+                             const std_msgs::msg::Header &header)
+  {
+    visualization_msgs::msg::MarkerArray array;
+    visualization_msgs::msg::Marker clear;
+    clear.header = header;
+    clear.action = visualization_msgs::msg::Marker::DELETEALL;
+    array.markers.push_back(clear);
+
+    const auto makePoint = [](double x, double y, double z)
+    {
+      geometry_msgs::msg::Point p;
+      p.x = x;
+      p.y = y;
+      p.z = z;
+      return p;
+    };
+
+    for (const auto &t : tracks)
+    {
+      const bool moving = (t.state == TrackState::MOVING);
+      const double hx = 0.5 * std::max(0.25, t.bbox_size.x());
+      const double hy = 0.5 * std::max(0.25, t.bbox_size.y());
+      const double hz = 0.5 * std::max(0.25, t.bbox_size.z());
+      const double cx = t.position.x();
+      const double cy = t.position.y();
+      const double cz = std::max(hz, t.z_center);
+
+      // 1. 3D 线框包围盒 (12 条棱)
+      visualization_msgs::msg::Marker box;
+      box.header = header;
+      box.ns = "tracker_box";
+      box.id = static_cast<int>(t.id);
+      box.type = visualization_msgs::msg::Marker::LINE_LIST;
+      box.action = visualization_msgs::msg::Marker::ADD;
+      box.pose.orientation.w = 1.0;
+      box.scale.x = 0.03;
+      box.color.r = 1.0f;
+      box.color.g = moving ? 0.15f : 0.65f;
+      box.color.b = moving ? 0.15f : 0.0f;
+      box.color.a = 0.95f;
+      box.lifetime = rclcpp::Duration::from_seconds(0.4);
+
+      const geometry_msgs::msg::Point v[8] = {
+          makePoint(cx - hx, cy - hy, cz - hz), makePoint(cx + hx, cy - hy, cz - hz),
+          makePoint(cx + hx, cy + hy, cz - hz), makePoint(cx - hx, cy + hy, cz - hz),
+          makePoint(cx - hx, cy - hy, cz + hz), makePoint(cx + hx, cy - hy, cz + hz),
+          makePoint(cx + hx, cy + hy, cz + hz), makePoint(cx - hx, cy + hy, cz + hz),
+      };
+      constexpr int kEdges[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
+                                     {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+      box.points.reserve(24);
+      for (const auto &e : kEdges)
+      {
+        box.points.push_back(v[e[0]]);
+        box.points.push_back(v[e[1]]);
+      }
+      array.markers.push_back(std::move(box));
+
+      // 2. 速度矢量箭头 + CA 预测轨迹中心线
+      const double spd = t.speed();
+      if (moving && spd > 0.1)
+      {
+        visualization_msgs::msg::Marker arrow;
+        arrow.header = header;
+        arrow.ns = "tracker_vel";
+        arrow.id = static_cast<int>(t.id);
+        arrow.type = visualization_msgs::msg::Marker::ARROW;
+        arrow.action = visualization_msgs::msg::Marker::ADD;
+        arrow.pose.orientation.w = 1.0;
+        arrow.scale.x = 0.04;
+        arrow.scale.y = 0.09;
+        arrow.scale.z = 0.12;
+        arrow.color.r = 0.1f;
+        arrow.color.g = 1.0f;
+        arrow.color.b = 0.25f;
+        arrow.color.a = 0.95f;
+        arrow.lifetime = rclcpp::Duration::from_seconds(0.4);
+        const double arrow_scale = 0.6;
+        arrow.points.push_back(makePoint(cx, cy, cz));
+        arrow.points.push_back(
+            makePoint(cx + t.velocity.x() * arrow_scale, cy + t.velocity.y() * arrow_scale, cz));
+        array.markers.push_back(std::move(arrow));
+
+        visualization_msgs::msg::Marker pred;
+        pred.header = header;
+        pred.ns = "tracker_pred";
+        pred.id = static_cast<int>(t.id);
+        pred.type = visualization_msgs::msg::Marker::LINE_STRIP;
+        pred.action = visualization_msgs::msg::Marker::ADD;
+        pred.pose.orientation.w = 1.0;
+        pred.scale.x = 0.025;
+        pred.color.r = 1.0f;
+        pred.color.g = 0.9f;
+        pred.color.b = 0.1f;
+        pred.color.a = 0.85f;
+        pred.lifetime = rclcpp::Duration::from_seconds(0.4);
+        constexpr int kSteps = 10;
+        const double horizon = std::clamp(velocity_field_horizon_s_, 0.3, 2.5);
+        for (int s = 0; s <= kSteps; ++s)
+        {
+          const double tau = horizon * static_cast<double>(s) / static_cast<double>(kSteps);
+          const Eigen::Vector2d p = t.predictPosition(tau);
+          pred.points.push_back(makePoint(p.x(), p.y(), 0.08));
+        }
+        array.markers.push_back(std::move(pred));
+      }
+
+      // 3. 悬浮文本标签（ID + 速率 + 状态）
+      visualization_msgs::msg::Marker text;
+      text.header = header;
+      text.ns = "tracker_text";
+      text.id = static_cast<int>(t.id);
+      text.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+      text.action = visualization_msgs::msg::Marker::ADD;
+      text.pose.position = makePoint(cx, cy, cz + hz + 0.25);
+      text.pose.orientation.w = 1.0;
+      text.scale.z = 0.22;
+      text.color.r = 1.0f;
+      text.color.g = 1.0f;
+      text.color.b = moving ? 0.2f : 0.85f;
+      text.color.a = 1.0f;
+      text.lifetime = rclcpp::Duration::from_seconds(0.4);
+      char buf[96];
+      std::snprintf(buf, sizeof(buf), "ID:%u  %.2fm/s  %s", t.id, spd, moving ? "DYN" : "STAT");
+      text.text = buf;
+      array.markers.push_back(std::move(text));
+    }
+    tracker_markers_pub_->publish(std::move(array));
+  }
+
   void publishEsdf()
   {
     if (esdf_pub_->get_subscription_count() == 0)
@@ -606,10 +904,15 @@ const auto &error = publication.worker_error;
   // SOR滤波后的点云发布器
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
       filtered_cloud_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr velocity_delta_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr tracker_markers_pub_;
 
-  // 记录上一次发布的点云快照
+  // 记录上一次发布的点云与速度扩散场快照
   std::shared_ptr<const CloudDebugSnapshot>
       last_cloud_debug_;
+  std::shared_ptr<const VelocityDeltaSnapshot> last_velocity_delta_;
+  uint64_t marker_version_{0};
+  double velocity_field_horizon_s_{1.4};
 };
 } // namespace map_server
 int main(int argc, char **argv)

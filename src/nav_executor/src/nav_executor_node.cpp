@@ -148,7 +148,8 @@ public:
         tasks_(declare_parameter("goal_tolerance", 0.02),
           declare_parameter("retry_delay", 1.0),
           declare_parameter("route_monitor.replan_cooldown", 2.0),
-          declare_parameter("max_planning_failures", 3))
+          declare_parameter("max_planning_failures", 3),
+          declare_parameter("route_monitor.mpc_collision_replan_delay", 0.25))
   {
     declare_parameter("log_enabled", true);
     planning_timeout_ = declare_parameter("planning_timeout", 5.0);

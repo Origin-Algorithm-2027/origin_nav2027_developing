@@ -20,8 +20,8 @@ map_server:
     tf_wait_timeout: 0.15             # s，点云按观测时间查询 TF 时允许的等待时限
     max_cloud_points: 200000          # 原始仿真帧为 60000 点；与 MapServer 默认输入预算一致，超限仍拒绝
     max_accumulated_points: 500000    # ROI/体素过滤后的累积点数预算，与 MapServer 默认值一致
-    accumulate_frames: 4              # 最多累积的点云帧数，与下面的时间窗口共同限制
-    accumulate_duration: 0.35         # s，点云累积时间窗口
+    accumulate_frames: 2              # 最多累积的点云帧数；短窗避免高速动态目标被拉成长条
+    accumulate_duration: 0.12         # s，点云累积时间窗口
     roi:
       min_radius: 0.4  # m，相对机器人位置的检测内半径，过滤近身点
       max_radius: 5.0  # m，相对机器人位置的检测外半径
@@ -43,6 +43,47 @@ map_server:
       off_threshold: 0.1      # 置信度降至此值后清除；应低于 on_threshold，防止反复闪烁
       obstacle_timeout: 1.0     # s，超过此时间未再次命中，强制清除该动态障碍
       maximum_evidence_dt: 0.2  # s，单次命中最多计入的时间，避免长时间断流后置信度突增
+    dbscan:
+      eps_m: 0.22               # m，动态前景 2D/2.5D DBSCAN 邻域半径
+      min_points: 8             # 形成有效动态簇的最小点数
+      min_extent_m: 0.12        # m，过滤零散噪点的最小平面跨度
+      max_extent_m: 1.4         # m，过滤大块静态残余的最大平面跨度
+      min_height_m: 0.08        # m，过滤地面残余的最小高度跨度
+      min_radius_m: 0.25        # m，动态目标等效半径下限
+      max_radius_m: 0.90        # m，动态目标等效半径上限
+      max_z_gap_m: 0.60         # m，同簇允许的最大高度差
+    tracker:
+      enabled: true             # 启用 DBSCAN + CA-KF 多目标追踪与动静态双层无拖影分流
+      association_gate_m: 0.65  # m，匈牙利关联基础位置门限
+      association_speed_gain_s: 0.35  # s，按估计速度自适应放宽关联门限
+      min_hits: 2               # 连续命中帧数达到该值后确认目标
+      max_coast_s: 0.35         # s，丢失观测后的最大外推保持时长（超时立即清除，避免拖影）
+      moving_speed_on_mps: 0.25 # m/s，判定为 MOVING 的速度进入阈值
+      moving_speed_off_mps: 0.15  # m/s，退出 MOVING 的迟滞速度阈值
+      moving_displacement_m: 0.25 # m，累计位移超过该值也视为运动目标
+      quasi_static_hold_s: 0.5  # s，低速持续达到该时长后回流准静态记忆层
+      process_noise_accel: 4.0  # m/s^2，CA 模型过程加速度噪声标准差
+      measurement_noise_pos: 0.06 # m，聚类中心观测位置噪声标准差
+      accel_decay_rate: 1.0     # 1/s，滤波内加速度自然衰减率
+      predict_accel_damping: 1.8  # 1/s，外推轨迹加速度阻尼率，防长时域二次项发散
+      max_speed_mps: 6.0        # m/s，估计速度饱和上限
+      max_accel_mps2: 4.5       # m/s^2，估计加速度饱和上限
+      uncertainty_rate_mps: 0.08  # m/s，预测半径随前瞻时间的线性膨胀率
+      max_uncertainty_m: 0.45   # m，预测半径额外膨胀上限
+    velocity_field:
+      enabled: true             # 启用非对称水滴/胶囊动态速度扩散场（velocity_delta）
+      min_speed_mps: 0.20       # m/s，低于该速率的目标不生成前向扩散尾翼
+      forward_horizon_s: 1.4    # s，前向扩散时间视野（沿目标速度拉伸）
+      max_forward_length_m: 2.6 # m，前向拉伸长度上限
+      core_margin_m: 0.25       # m，目标核心扩散基础外扩
+      back_margin_m: 0.30       # m，车尾紧贴扩散余量（短尾，鼓励从目标后方绕行）
+      lateral_margin_m: 0.45    # m，横向扩散基础半宽
+      lateral_speed_gain_s: 0.20  # s，横向半宽随目标速度的展宽系数
+      cost_weight: 8.0          # 叠加到 costmap 的最大软代价权重（有限值，不改变碰撞掩码）
+      delta_base_m: 0.35        # m，velocity_delta 基础等效距离增量
+      delta_speed_gain_s: 0.25  # s，velocity_delta 随速度增益
+      max_delta_m: 1.0          # m，velocity_delta 上限
+      viz_threshold: 0.02       # 稀疏可视化点云裁剪阈值（低于此值保持透明）
 
 
 map_client:
@@ -89,6 +130,7 @@ nav_executor:
       minimum_progress: 0.1       # m，卡住判断中要求取得的最小路径进度
       maximum_sample_gap: 0.25    # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
       replan_cooldown: 1.0        # s，两次路线重规划之间的最短间隔
+      mpc_collision_replan_delay: 0.25  # s，MPC 预测碰撞触发重规划前的短暂停顿冷却
       path_blocked:
         enabled: true
         lookahead_distance: 5.0  # m，从当前路径投影位置向前检查阻塞的弧长
@@ -130,6 +172,9 @@ nav_executor:
       obstacle_weight: 30.0                  # EDT 障碍软代价权重；不能替代 Footprint 硬碰撞检查
       obstacle_trust_region: 0.15            # m，每次局部线性化时预测 x/y 各自允许偏移的范围
       obstacle_iterations: 3                 # 障碍代价与安全平面重新线性化的最大迭代次数
+      dynamic_obstacle_weight: 1.0           # 动态目标 CA 时空预测软代价倍率
+      dynamic_velocity_field_weight: 0.6     # 非对称 velocity_delta 提前侧移势场权重
+      dynamic_safety_margin: 0.08            # m，针对移动目标预测轨迹的额外软安全余量
       vx_min: -4.3
       vx_max: 4.3
       vy_min: -4.3

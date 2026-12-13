@@ -17,6 +17,7 @@
 #include "map_server/distance_field.hpp"
 #include "map_server/map_view.hpp"
 #include "map_server/footprint.hpp"
+#include "map_server/velocity_field.hpp"
 #include "minco_controller/mpc_types.hpp"
 #include "minco_controller/recovery_profile.hpp"
 
@@ -424,14 +425,89 @@ public:
 
   bool sample(const Eigen::Vector2d & position, CostLinearization & result) const
   {
+    return sample(position, -1.0, result, 0.0, 0.0, 0.0);
+  }
+
+  // 时空联合采样：preview_t < 0 仅采静态基础 EDT；
+  // preview_t >= 0 时额外叠加 MOVING 目标的阻尼 CA 预测距离惩罚、velocity_delta 提前侧移势场及动态分离平面。
+  bool sample(
+    const Eigen::Vector2d & position,
+    double preview_t,
+    CostLinearization & result,
+    double dynamic_cost_scale = 1.0,
+    double velocity_field_scale = 0.6,
+    double dynamic_margin = 0.08) const
+  {
     map_server::DistanceSample value;
     if (!map_server::sampleDistance(*field_, position.x(), position.y(), value)) {return false;}
     const auto penalty = map_server::distancePenalty(value.distance, field_->robot_radius_m,
       field_->inflation_radius_m, field_->cost_scaling_factor);
-    result.position = position; result.cost = penalty.cost;
+    result.position = position;
+    result.cost = penalty.cost;
     result.gradient = penalty.derivative * Eigen::Vector2d(value.dx, value.dy);
+    result.dynamic_cost = 0.0;
+    result.dynamic_gradient.setZero();
     result.safety_planes.clear();
-    return std::isfinite(result.cost) && result.gradient.allFinite();
+
+    const auto dynamic = grid_.dynamicObstacles();
+    if (preview_t >= 0.0 && dynamic && !dynamic->tracks.empty() &&
+      (dynamic_cost_scale > 0.0 || velocity_field_scale > 0.0))
+    {
+      const double robot_r = field_->robot_radius_m + std::max(0.0, dynamic_margin);
+      const double infl_r = std::max(robot_r + 0.15, field_->inflation_radius_m + std::max(0.0, dynamic_margin));
+      const double hard_robot_r = std::max(field_->robot_radius_m, vertex_extent_) + margin_;
+
+      for (const auto & track : dynamic->tracks) {
+        if (track.state != map_server::TrackState::MOVING) {
+          continue;
+        }
+        const Eigen::Vector2d pred_pos = track.predictPosition(preview_t);
+        const double pred_r = track.predictRadius(preview_t);
+        const Eigen::Vector2d diff = position - pred_pos;
+        const double center_dist = diff.norm();
+        Eigen::Vector2d normal(1.0, 0.0);
+        if (center_dist > 1e-4) {
+          normal = diff / center_dist;
+        } else if (track.velocity.norm() > 1e-4) {
+          // 正好重合时沿目标速度法向推开，避免零梯度死锁。
+          const Eigen::Vector2d u = track.velocity.normalized();
+          normal = Eigen::Vector2d(-u.y(), u.x());
+        }
+        const double surface_dist = std::max(0.0, center_dist - pred_r);
+        if (dynamic_cost_scale > 0.0) {
+          const auto dyn_pen = map_server::distancePenalty(
+            surface_dist, robot_r, infl_r, field_->cost_scaling_factor);
+          if (dyn_pen.cost > 0.0) {
+            result.dynamic_cost += dynamic_cost_scale * dyn_pen.cost;
+            result.dynamic_gradient += dynamic_cost_scale * dyn_pen.derivative * normal;
+          }
+        }
+        // 在 trust_region 可达范围内追加时空分离半平面，避免迎面硬碰且不破坏 QP 可行性。
+        const double required_dist = hard_robot_r + pred_r;
+        const double reach = required_dist + std::sqrt(2.0) * trust_region_;
+        if (center_dist < reach && center_dist + 0.9 * trust_region_ >= required_dist) {
+          SafetyPlane plane;
+          plane.normal = normal;
+          plane.offset = normal.dot(pred_pos) + required_dist;
+          plane.preview_time = 0.0;
+          plane.origin_offset.setZero();
+          result.safety_planes.push_back(plane);
+        }
+      }
+
+      // 叠加非对称 velocity_delta 光滑方向势场，引导机器人在接触前提前平滑侧移绕到对手后方。
+      if (velocity_field_scale > 0.0) {
+        static const map_server::VelocityFieldGenerator kVelField{};
+        const auto vf = kVelField.evaluatePoint(position, dynamic->tracks);
+        if (vf.phi > 0.0 && vf.grad_phi.allFinite()) {
+          result.dynamic_cost += velocity_field_scale * vf.phi;
+          result.dynamic_gradient += velocity_field_scale * vf.grad_phi;
+        }
+      }
+    }
+
+    return std::isfinite(result.cost) && result.gradient.allFinite() &&
+      std::isfinite(result.dynamic_cost) && result.dynamic_gradient.allFinite();
   }
 
   bool sampleMotion(

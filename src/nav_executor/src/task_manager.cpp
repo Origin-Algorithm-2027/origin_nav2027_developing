@@ -8,20 +8,23 @@
 namespace nav_executor
 {
 TaskManager::TaskManager(double goal_tolerance, double retry_delay,
-  double replan_cooldown, int max_planning_failures)
+  double replan_cooldown, int max_planning_failures, double mpc_collision_replan_delay)
     : goal_tolerance_(goal_tolerance), max_planning_failures_(max_planning_failures)
 {
   if (max_planning_failures < 1 || !std::isfinite(goal_tolerance) || goal_tolerance < 0.0 ||
       !std::isfinite(retry_delay) ||
-      retry_delay <= 0.0 || !std::isfinite(replan_cooldown) || replan_cooldown < 0.0)
+      retry_delay <= 0.0 || !std::isfinite(replan_cooldown) || replan_cooldown < 0.0 ||
+      !std::isfinite(mpc_collision_replan_delay) || mpc_collision_replan_delay < 0.0)
   {
     throw std::invalid_argument(
-      "goal_tolerance >= 0, retry_delay > 0, replan_cooldown >= 0 required");
+      "goal_tolerance >= 0, retry_delay > 0, replan_cooldown >= 0, mpc_collision_replan_delay >= 0 required");
   }
   retry_delay_ =
     std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(retry_delay));
   replan_cooldown_ =
     std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(replan_cooldown));
+  mpc_collision_replan_delay_ = std::chrono::duration_cast<Clock::duration>(
+    std::chrono::duration<double>(mpc_collision_replan_delay));
 }
 
 
@@ -631,7 +634,7 @@ bool TaskManager::routeInvalid(const ReplanEvent & event, Clock::time_point now)
   retry_at_ = std::max(now, next_route_plan_at_);
 
   if (event.reason == ReplanReason::MPC_PREDICTED_COLLISION) {
-    retry_at_ = std::max(retry_at_, now + std::chrono::milliseconds(1200)); // mpc预测碰撞 停车后延迟1.2s开始重规划
+    retry_at_ = std::max(retry_at_, now + mpc_collision_replan_delay_);
   }
 
   route_replan_pending_ = true;

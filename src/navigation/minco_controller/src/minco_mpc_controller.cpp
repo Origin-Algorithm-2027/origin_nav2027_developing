@@ -94,6 +94,9 @@ void MincoMpcController::initialize(
   config_.obstacle_weight = parameter("obstacle_weight", 30.0);
   config_.obstacle_trust_region = parameter("obstacle_trust_region", 0.15);
   config_.obstacle_iterations = parameter("obstacle_iterations", 3);
+  config_.dynamic_obstacle_weight = parameter("dynamic_obstacle_weight", 1.0);
+  config_.dynamic_velocity_field_weight = parameter("dynamic_velocity_field_weight", 0.6);
+  config_.dynamic_safety_margin = parameter("dynamic_safety_margin", 0.08);
   reference_speed_ = parameter("reference_speed", 0.6);
   connector_speed_ = parameter("connector_speed", 0.8);
   reference_acceleration_ = parameter("reference_acceleration", 1.0);
@@ -524,8 +527,15 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     throw;
   }
 
-  const auto sample_cost = [&field](const Eigen::Vector2d & p, CostLinearization & cost) {
-      return field.sample(p, cost);
+  const auto sample_cost = [&field, this](const Eigen::Vector2d & p, double preview_t,
+    CostLinearization & cost) {
+      return field.sample(
+        p,
+        recovery_mode_ ? -1.0 : preview_t,
+        cost,
+        config_.dynamic_obstacle_weight,
+        config_.dynamic_velocity_field_weight,
+        config_.dynamic_safety_margin);
     };
 
   const auto sample_envelope = [&](const State & measured, const Control & command, auto & planes)
