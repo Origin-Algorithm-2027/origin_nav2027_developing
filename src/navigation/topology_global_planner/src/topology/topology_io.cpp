@@ -44,6 +44,10 @@ bool TopologyGlobalPlanner::loadTopologyYaml(const std::string & yaml_path)
       connector.from = connector_node["from"].as<std::string>();
       connector.to = connector_node["to"].as<std::string>();
       connector.cost = connector_node["cost"] ? connector_node["cost"].as<double>() : 1.0;
+      if (!std::isfinite(connector.cost) || connector.cost < 0.0) {
+        RCLCPP_ERROR(logger_, "通道 %s 的代价必须为非负有限值", connector.id.c_str());
+        return false;
+      }
       connector.action = connector_node["action"].as<std::string>();
 
       if (connector.action != "down" && connector.action != "step") {
