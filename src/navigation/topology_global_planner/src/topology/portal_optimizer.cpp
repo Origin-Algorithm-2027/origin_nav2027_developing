@@ -20,7 +20,7 @@ geometry_msgs::msg::PoseStamped TopologyGlobalPlanner::makePoseFromPoint(
 TopologyPlan TopologyGlobalPlanner::makePortalOptimizedTopologyPath(
   const geometry_msgs::msg::PoseStamped & start,
   const geometry_msgs::msg::PoseStamped & goal,
-  const TopologySearchResult & topology)
+  const TopologySearchResult & topology, Leg & current_leg)
 {
   if (topology.region_path.empty() ||
       topology.connector_indices.size() + 1 != topology.region_path.size())
@@ -30,6 +30,7 @@ TopologyPlan TopologyGlobalPlanner::makePortalOptimizedTopologyPath(
 
   TopologyPlan plan;
   auto current = start;
+  int previous = START;
 
   const auto add_normal = [&](const geometry_msgs::msg::PoseStamped & target,
                             const std::string & region,
@@ -64,7 +65,7 @@ TopologyPlan TopologyGlobalPlanner::makePortalOptimizedTopologyPath(
     if (segment.path.poses.empty() ||
         !pathInsideRegionWithTolerance(segment.path, region, region_constraint_tolerance_))
     {
-      throw std::runtime_error("Normal segment leaves region " + region);
+      throw grid::SegmentInfeasible("Normal segment leaves region " + region);
     }
     appendSegment(plan.full_path, segment.path);
     plan.segments.push_back(std::move(segment));
@@ -104,13 +105,18 @@ TopologyPlan TopologyGlobalPlanner::makePortalOptimizedTopologyPath(
     setYaw(segment.wait_pose, yaw);
     setYaw(segment.exit_pose, yaw);
 
+    const int next = directedId(index, forward);
+    current_leg = {previous, next};
     add_normal(segment.wait_pose, segment.from_region, grid::GoalPolicy::EXACT);
+    current_leg = {next, next};
     segment.path = makeConnectorPath(segment.wait_pose, segment);
     appendSegment(plan.full_path, segment.path);
     plan.segments.push_back(segment);
     current = segment.exit_pose;
+    previous = next;
   }
 
+  current_leg = {previous, GOAL};
   add_normal(goal, topology.region_path.back(), grid::GoalPolicy::WITHIN_TOLERANCE);
   return plan;
 }
@@ -161,7 +167,7 @@ nav_msgs::msg::Path TopologyGlobalPlanner::makeConnectorPath(
 
   if (path.poses.empty() || !pathInsideConnectorStrip(path, begin, end, connector_path_half_width_))
   {
-    throw std::runtime_error("Unsafe directed connector or exit clearance path");
+    throw grid::SegmentInfeasible("Unsafe directed connector or exit clearance path");
   }
   return path;
 }

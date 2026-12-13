@@ -48,7 +48,7 @@ nav_msgs::msg::Path TopologyGlobalPlanner::makeInnerPlannerPath(
     const auto end = path.poses.back().pose.position;
     const double offset = std::hypot(end.x - goal.pose.position.x, end.y - goal.pose.position.y);
     if (goal_policy == grid::GoalPolicy::EXACT && offset > 1e-6) {
-      throw std::runtime_error("GridPlanner did not reach the exact segment endpoint");
+      throw grid::SegmentInfeasible("GridPlanner did not reach the exact segment endpoint");
     }
     // GridPlanner 已保留精确起点，避免重复插入制造零长度边。
     if (path.poses.front().pose.position != start.pose.position) {

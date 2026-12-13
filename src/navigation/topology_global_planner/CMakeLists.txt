@@ -102,4 +102,12 @@ if(BUILD_TESTING)
   endif()
 endif()
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_topology_fallback test/test_topology_fallback.cpp
+    ENV "ROS_AUTOMATIC_DISCOVERY_RANGE=OFF"
+    APPEND_LIBRARY_DIRS "${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(test_topology_fallback ${TOPO_LIB_NAME} yaml-cpp)
+endif()
+
 ament_package()

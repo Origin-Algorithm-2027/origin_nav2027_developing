@@ -408,6 +408,9 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
         static_cast<int>(y * dimensions.width + x) : -1;
     };
   const int source = cell(begin), target = cell(end);
+  if (source >= 0 && target < 0 && policy == GoalPolicy::EXACT) {
+    throw SegmentInfeasible("通道端点超出地图范围");
+  }
   if (source < 0 || target < 0) {
     throw PlanningError(PlanningErrorKind::OUTSIDE_REGION, "起点或目标点超出地图范围");
   }
@@ -509,8 +512,7 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
   if (tolerance == 0 && (tx < roi_x0 || tx > roi_x1 || ty < roi_y0 || ty > roi_y1 ||
       !walkable[target] || !geometry.edgeAllowed(geometry.center(target), end)))
   {
-    throw PlanningError(
-      PlanningErrorKind::GOAL_UNREACHABLE, "精确目标点被占用，或目标周围没有足够空间容纳车体");
+    throw SegmentInfeasible("精确目标点被占用，或目标周围没有足够空间容纳车体");
   }
   std_msgs::msg::Header header;
   header.frame_id = global_frame_; header.stamp = clock_->now();
@@ -533,7 +535,7 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     };
   if (distance(begin, end) < 1e-12) {
     auto path = make_path({begin});
-    if (!valid(path)) {throw std::runtime_error("起终点重合，但该位置不满足拓扑或车体净空要求");}
+    if (!valid(path)) {throw SegmentInfeasible("起终点重合，但该位置不满足拓扑或车体净空要求");}
     if (!options_.use_final_approach_orientation) {path.poses.back().pose.orientation = goal.pose.orientation;}
     diagnostics_.extraction = "coincident";
     return path;
@@ -603,7 +605,7 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     }
   }
   if (selected < 0) {
-    throw PlanningError(PlanningErrorKind::GOAL_UNREACHABLE, "未找到满足要求且可到达的目标点");
+    throw SegmentInfeasible("未找到满足要求且可到达的目标点");
   }
   diagnostics_.graph_ms = ms(began);
   const auto field_began = Clock::now();
@@ -648,7 +650,7 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     diagnostics_.field_reachable = navigation.reachable;
     diagnostics_.max_residual = navigation.max_residual;
     if (!std::isfinite(navigation.values[source]))
-    {throw std::runtime_error("连续势场无法连接搜索已判可达的起点，本次规划失败");}
+    {throw SegmentInfeasible("连续势场无法连接搜索已判可达的起点，本次规划失败");}
     trace_began = Clock::now();
     try {
       continuous = extractGradient(geometry, {navigation, walkable}, begin, end, header,
@@ -688,10 +690,10 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     if (diagnostics_.failure_reason.empty()) {
       diagnostics_.failure_reason = "连续势场提取没有生成路径";
     }
-    throw std::runtime_error("连续势场路径提取失败：" + diagnostics_.failure_reason);
+    throw SegmentInfeasible("连续势场路径提取失败：" + diagnostics_.failure_reason);
   }
   auto path = std::move(continuous);
-  if (!valid(path)) {throw std::runtime_error("规划输出未满足车体净空或拓扑约束");}
+  if (!valid(path)) {throw SegmentInfeasible("规划输出未满足车体净空或拓扑约束");}
   // 路径方向由实际亚栅格切线确定，精确端点位置及 GoalPolicy 保持不变。
   for (size_t i = 1; i < path.poses.size(); ++i) {
     const auto & a = path.poses[i - 1].pose.position;

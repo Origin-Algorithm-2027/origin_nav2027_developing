@@ -23,6 +23,13 @@ public:
   geometry_msgs::msg::PoseStamped start;
 };
 
+// 仅表示当前分段不可行。取消、快照失效和真实起点受阻必须直接上抛。
+class SegmentInfeasible : public std::runtime_error
+{
+public:
+  using std::runtime_error::runtime_error;
+};
+
 enum class GoalPolicy {EXACT, WITHIN_TOLERANCE};
 
 struct PlanningDiagnostics

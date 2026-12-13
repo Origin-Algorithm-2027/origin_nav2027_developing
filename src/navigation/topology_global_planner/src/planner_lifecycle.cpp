@@ -247,12 +247,51 @@ TopologyPlan TopologyGlobalPlanner::plan(const geometry_msgs::msg::PoseStamped &
     throw PlanningError(PlanningErrorKind::OUTSIDE_REGION, "起点或目标点不在任何拓扑区域内");
   }
 
-  const auto topology = searchTopology(start_region, goal_region, route_start, goal_global);
-  if (!topology.success) {
-    throw PlanningError(PlanningErrorKind::NO_TOPOLOGY_ROUTE, "按允许的通行方向找不到拓扑路线");
+  // 所有候选共用 beginRequest 冻结的地图和调用方的总时限。
+  // 每次失败至少排除一条有向衔接或通道，绝不把排除项带到下一次请求。
+  std::set<Leg> blocked;
+  std::string last_error;
+  TopologyPlan suffix;
+  const auto label = [&](int state) -> std::string {
+      if (state == START) {return "起点";}
+      if (state == GOAL) {return "目标";}
+      return connectors_.at(state / 2).id + (state % 2 ? "(反向)" : "(正向)");
+    };
+  while (true) {
+    const auto topology = searchTopology(start_region, goal_region, route_start, goal_global, blocked);
+    if (!topology.success) {
+      if (blocked.empty()) {
+        throw PlanningError(PlanningErrorKind::NO_TOPOLOGY_ROUTE, "按允许的通行方向找不到拓扑路线");
+      }
+      throw PlanningError(
+        PlanningErrorKind::NO_TOPOLOGY_ROUTE, "可选拓扑路线已耗尽，最后失败分段：" + last_error);
+    }
+    std::string route = start_region;
+    for (size_t i = 0; i < topology.connector_indices.size(); ++i) {
+      route += " -> " + connectors_.at(topology.connector_indices[i]).id +
+        " -> " + topology.region_path[i + 1];
+    }
+    RCLCPP_INFO(logger_, "拓扑候选 #%zu：%s", blocked.size() + 1, route.c_str());
+    Leg leg{START, GOAL};
+    try {
+      suffix = makePortalOptimizedTopologyPath(route_start, goal_global, topology, leg);
+      break;
+    } catch (const grid::SegmentInfeasible & error) {
+      last_error = error.what();
+    } catch (const grid::StartBlocked & error) {
+      // 首段真实起点受阻须交回执行器恢复。后续分段的起点只是通道端点。
+      if (leg.first == START) {throw;}
+      last_error = error.what();
+    }
+    if (cancel_checker_()) {
+      throw PlanningError(PlanningErrorKind::CANCELLED, "规划任务已撤销");
+    }
+    if (!blocked.insert(leg).second) {throw std::logic_error("拓扑搜索重复选择已排除分段");}
+    const auto section = leg.first == leg.second ? label(leg.first) + "内部" :
+      label(leg.first) + " -> " + label(leg.second);
+    last_error = section + "：" + last_error;
+    RCLCPP_WARN(logger_, "本次规划排除分段 %s，重新搜索拓扑路线", last_error.c_str());
   }
-
-  auto suffix = makePortalOptimizedTopologyPath(route_start, goal_global, topology);
   appendSegment(prefix.full_path, suffix.full_path);
   prefix.segments.insert(prefix.segments.end(), suffix.segments.begin(), suffix.segments.end());
   return prefix;
