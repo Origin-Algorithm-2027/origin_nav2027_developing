@@ -8,6 +8,9 @@
 #include "map_server/ros_adapters.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "tf2_ros/transform_listener.hpp"
+#include <pcl/common/point_tests.h>
+#include <pcl/filters/voxel_grid.h>
+#include <pcl/io/pcd_io.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <algorithm>
 #include <chrono>
@@ -119,11 +122,7 @@ public:
                          declare_parameter("height_yaml", std::string{}),
                          declare_parameter("depth_yaml", std::string{}),
                          declare_parameter("static_pcd", std::string{})};
-    if (!dynamic_enabled)
-    {
-      files.static_pcd.clear();
-    }
-    else if (files.static_pcd.rfind("package://", 0) == 0)
+    if (files.static_pcd.rfind("package://", 0) == 0)
     {
       const auto split = files.static_pcd.find('/', 10);
       if (split == std::string::npos)
@@ -140,8 +139,13 @@ public:
       // 沿用原输入规则：纯文件名从定位包的 PCD 目录读取，带目录的路径保持原义。
       if (!file.is_absolute() && !file.has_parent_path())
       {
-        files.static_pcd = "/home/sb/nav2027_origin/" + files.static_pcd; 
+        files.static_pcd = "/home/sb/nav2027_origin/" + files.static_pcd;
       }
+    }
+    const std::string resolved_static_pcd = files.static_pcd;
+    if (!dynamic_enabled)
+    {
+      files.static_pcd.clear();
     }
     if (dynamic_enabled && files.static_pcd.empty())
     {
@@ -151,6 +155,40 @@ public:
     if (!server_->loadStaticMap(files))
       throw std::runtime_error(server_->lastError());
     static_ = server_->getStaticMap();
+
+    // Even when dynamic_obstacles_enabled is false, load static_pcd for RViz preview (/map_server/static_cloud)
+    // if configured and readable, without enabling any dynamic obstacle pipeline.
+    if (!dynamic_enabled && !resolved_static_pcd.empty())
+    {
+      DynamicCloud loaded;
+      if (pcl::io::loadPCDFile(resolved_static_pcd, loaded) >= 0)
+      {
+        auto finite = std::make_shared<DynamicCloud>();
+        finite->reserve(loaded.size());
+        for (const auto &pt : loaded)
+        {
+          if (pcl::isFinite(pt))
+            finite->push_back(pt);
+        }
+        if (!finite->empty())
+        {
+          auto filtered = std::make_shared<DynamicCloud>();
+          const float leaf = static_cast<float>(
+              c.cloud_filter.static_voxel_size > 0.0 ? c.cloud_filter.static_voxel_size : 0.05);
+          pcl::VoxelGrid<pcl::PointXYZ> vg;
+          vg.setInputCloud(finite);
+          vg.setLeafSize(leaf, leaf, leaf);
+          vg.filter(*filtered);
+          preview_static_cloud_ = filtered;
+          RCLCPP_INFO(get_logger(), "静态模式下已加载先验 PCD 用于 RViz 预览：%s (%zu pts)",
+                      resolved_static_pcd.c_str(), preview_static_cloud_->size());
+        }
+      }
+      else
+      {
+        RCLCPP_WARN(get_logger(), "静态模式下未能加载预览 PCD：%s", resolved_static_pcd.c_str());
+      }
+    }
 
     if (files.region_yaml.empty())
       RCLCPP_INFO(get_logger(),
@@ -165,7 +203,7 @@ public:
     debug_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map_server/costmap", qos);
     map_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map", qos);
     esdf_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/map_server/esdf_grid", qos);
-    if (dynamic_enabled)
+    if (dynamic_enabled || preview_static_cloud_)
       prior_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
           "/map_server/static_cloud", qos);
     distance_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
@@ -527,7 +565,7 @@ const auto &error = publication.worker_error;
     // Keep the complete KD-tree input for late-joining RViz subscribers.
     if (prior_cloud_pub_)
     {
-      const auto cloud = server_->getStaticCloud();
+      const auto cloud = server_->getStaticCloud() ? server_->getStaticCloud() : preview_static_cloud_;
       if (cloud)
         publishDebugCloud(cloud, prior_cloud_pub_, now());
     }
@@ -553,6 +591,7 @@ const auto &error = publication.worker_error;
   uint64_t dynamic_version_{0};
   rclcpp::Publisher<msg::StaticMap>::SharedPtr static_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr prior_cloud_pub_;
+  DynamicCloud::ConstPtr preview_static_cloud_;
   rclcpp::Publisher<msg::MapStatus>::SharedPtr status_pub_;
   rclcpp::Publisher<msg::DynamicObstacles>::SharedPtr dynamic_pub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr debug_pub_, map_pub_;

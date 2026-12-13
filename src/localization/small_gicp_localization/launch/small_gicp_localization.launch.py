@@ -16,13 +16,15 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "pcd_file",
                 description="Absolute path of the target PCD map",
-                default_value="/home/sb/nav2027_origin/2026_12_03.pcd"
+                default_value=PathJoinSubstitution(
+                    [FindPackageShare("bringup"), "map", "rmuc_2027.pcd"]
+                ),
             ),
             DeclareLaunchArgument(
                 "cloud_topic",
                 default_value="/livox/scan",
             ),
-            DeclareLaunchArgument("use_sim_time", default_value="false"),
+            DeclareLaunchArgument("use_sim_time", default_value="true"),
             Node(
                 package="small_gicp_localization",
                 executable="small_gicp_localization_node",

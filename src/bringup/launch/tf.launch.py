@@ -96,7 +96,7 @@ def generate_launch_description():
         outpost_x_cmd,
         outpost_y_cmd,
         # base_link_to_livox_node,
-        aft_mapped_to_base_link_node,
+        # aft_mapped_to_base_link_node,  # 仿真由 Gazebo robot_state_publisher 广播倾斜的 livox_frame
         # map_to_odom_node,
         map_to_buff_node,
         map_to_outpost_node,

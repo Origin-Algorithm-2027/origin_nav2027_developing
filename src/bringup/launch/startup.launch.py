@@ -135,6 +135,7 @@ def generate_launch_description():
         executable="rviz2",
         namespace='',
         arguments=["-d", rviz_path],
+        parameters=[{'use_sim_time': True}],
         output="screen",
         remappings=[
             ("/tf", "tf"),
@@ -182,7 +183,7 @@ def generate_launch_description():
             get_package_share_directory('map_server'), 'launch', 'map_server.launch.py')),
         launch_arguments={
             'map': map_path,
-            'use_sim_time': 'false',
+            'use_sim_time': 'true',
             'params_file': nav_params_file,
         }.items(),
     )
@@ -196,7 +197,8 @@ def generate_launch_description():
     fake_baselink = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('fake_baselink')+"/launch/fake_baselink.launch.py"
-        )
+        ),
+        launch_arguments={'use_sim_time': 'true'}.items(),
     )
 
     rm_serial = IncludeLaunchDescription(
@@ -210,7 +212,11 @@ def generate_launch_description():
             PythonLaunchDescriptionSource(
                 
                 get_package_share_directory('small_gicp_localization')+'/launch/small_gicp_localization.launch.py'
-            )
+            ),
+            launch_arguments={
+                'pcd_file': os.path.join(bringup_dir, 'map', 'rmuc_2027.pcd'),
+                'use_sim_time': 'true',
+            }.items(),
         )
 
 
@@ -259,9 +265,9 @@ def generate_launch_description():
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
             #modify,
-            livox_ros_driver2,
+            # livox_ros_driver2,  # 仿真测试禁用实车雷达驱动，由 Gazebo 提供
             gicp,
-            rm_serial,
+            # rm_serial,          # 仿真测试禁用实车串口，由 Gazebo rmoss_gz_base 接收 /cmd_vel_chassis
             # pointlio,
             ada_lio,
             container,

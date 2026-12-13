@@ -1,6 +1,6 @@
 map_server:
   ros__parameters:
-    use_sim_time: false
+    use_sim_time: true
     global_frame: map
     robot_base_frame: base_link_fake
     footprint_frame: base_link_fake
@@ -13,9 +13,9 @@ map_server:
     grid_margin_factor: 0.7071067811865476  # 栅格离散余量系数；乘地图分辨率得到米，当前值为半格对角线
     update_frequency: 10.0                  # Hz，地图后台更新频率；障碍未变化时复用已有 EDT
 
-    dynamic_obstacles_enabled: true
+    dynamic_obstacles_enabled: false
     cloud_topic: /livox/scan          # /cloud_registered
-    static_pcd: "2026_12_03.pcd"
+    static_pcd: "package://bringup/map/rmuc_2027.pcd"
     cloud_timeout: 0.5                # s，点云观测超过此时间视为过期
     tf_wait_timeout: 0.15             # s，点云按观测时间查询 TF 时允许的等待时限
     max_cloud_points: 200000          # 原始仿真帧为 60000 点；与 MapServer 默认输入预算一致，超限仍拒绝
@@ -47,7 +47,7 @@ map_server:
 
 map_client:
   ros__parameters:
-    use_sim_time: false
+    use_sim_time: true
     global_frame: map                 # 地图与规划使用的固定坐标系
     robot_base_frame: base_link_fake
     footprint_frame: base_link_fake
@@ -64,7 +64,7 @@ map_client:
 
 nav_executor:
   ros__parameters:
-    use_sim_time: false
+    use_sim_time: true
     log_enbaled: false                # 是否输出终端 Task state 日志
     tick_frequency: 20.0              # TaskManager 检查规划结果、任务状态和路径阻塞的频率
     goal_tolerance: 0.05              # m，重复目标去重的距离阈值；不是控制器到点判据
@@ -160,9 +160,9 @@ nav_executor:
 
 topology_planner:
   ros__parameters:
-    use_sim_time: false
+    use_sim_time: true
     TopoPlanner:
-      use_topology: true
+      use_topology: false
       topology_yaml: "1212_topo.yaml"
       allow_nearest_region_fallback: false  # 起终点不属于任何区域时，是否允许选择最近区域
       region_boundary_tolerance: 0.03       # m，识别点是否位于 Region 边界时的容差

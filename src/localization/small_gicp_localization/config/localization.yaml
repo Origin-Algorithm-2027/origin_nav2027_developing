@@ -85,7 +85,8 @@
     # are applied as persistent dx/dy/dyaw corrections on top of the accepted GICP result.
     enable_tf_modify: true
     modify_shared_memory_key: direction
-    X: -10.398292617797852
-    Y: -0.8144226789474487
+    # rmuc_2027 Gazebo spawn pose (实车为 X=-10.398292617797852, Y=-0.8144226789474487)
+    X: 3.4
+    Y: 9.5
     Rotation: 0.0
 

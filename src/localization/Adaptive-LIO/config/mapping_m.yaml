@@ -2,17 +2,16 @@ YAML: 1.0
 
 preprocess:
   point_filter_num: 1
-  lidar_type: 1 # 1-AVIA 2-velodyne 3-ouster  4-robosense 5-pandar
+  lidar_type: 2 # 仿真用 PointCloud2 (2-velodyne PointXYZIRT); 实车改回 1-AVIA (CustomMsg)
   blind: 0.1
   sweep_cut_num: 1 # 不要动
 
 common:
-  # imu_topic: /livox/imu #/imu_raw   /gps/gtimu
-  # lid_topic: /livox/lidar #/points_raw  /rslidar_points /velodyne_points
-  imu_topic: /livox/imu_192_168_1_173 #/imu_raw   /gps/gtimu
-  lid_topic: /livox/lidar_192_168_1_173 #/points_raw  /rslidar_points /velodyne_points
-  aux_lidar_topic: /livox/lidar_192_168_1_160 # 双 MID360 副雷达（+45° 倾角，与 173 互补构成全向视场）
-  gnorm: 9.805 # Livox IMU reports acceleration in g; convert to m/s^2 before ESKF integration
+  # 仿真话题（实车为 /livox/imu_192_168_1_173, /livox/lidar_192_168_1_173, /livox/lidar_192_168_1_160）
+  imu_topic: /livox/imu
+  lid_topic: /velodyne_points
+  aux_lidar_topic: /velodyne_points_aux # 仿真双 MID360 副雷达（+45° 倾角，与主雷达互补）
+  gnorm: 1.0 # 仿真 Gazebo IMU 已为 m/s^2（实车 Livox IMU 为 g，需改回 9.805）
   # Fusion frame alignment
   # Assume IMU frame == aft_mapped frame.
   # Relative transform aft_mapped -> base_link: [x, y, z, roll, pitch, yaw] (m, rad)
@@ -54,8 +53,10 @@ aux_lidar:
   min_points_per_measurement: 1000
   time_offset: 0.0       # corrected_aux_time = raw_aux_time + time_offset, seconds
   sync_margin: 0.01      # only for finding overlapping aux packets; residual points use true main window
-  extrinsic_xyz: [0.0069221555, 0.0377462450, 0.0100252707]       # p_main = R_main_aux * p_aux + t_main_aux
-  extrinsic_rpy_deg: [-0.1115011650, -0.0249020116, 0.6677653321]   # residual correction between current published topics
+  # 仿真中 point_cloud_converter 已按精确外参转到 aft_mapped，残差置 0；
+  # 实车标定残差: extrinsic_xyz=[0.0069221555, 0.0377462450, 0.0100252707], extrinsic_rpy_deg=[-0.1115011650, -0.0249020116, 0.6677653321]
+  extrinsic_xyz: [0.0, 0.0, 0.0]
+  extrinsic_rpy_deg: [0.0, 0.0, 0.0]
 
 odometry:
   lidar_covariance_mode: fixed # adaptive is uncalibrated; requires independent replay acceptance
