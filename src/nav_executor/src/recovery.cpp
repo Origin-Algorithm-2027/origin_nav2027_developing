@@ -89,7 +89,8 @@ RecoveryPlan RecoveryPlanner::plan(
     const map_server::Footprint & footprint,
     const minco_controller::State & start,
     const Eigen::Vector2d & reverse,
-    const std::vector<Eigen::Vector2d> & previous_endpoints) const
+    const std::vector<Eigen::Vector2d> & previous_endpoints,
+    const std::unordered_set<size_t> * allowed_contacts) const
 {
     using Clock = std::chrono::steady_clock;
 
@@ -103,6 +104,8 @@ RecoveryPlan RecoveryPlanner::plan(
     std::unordered_set<size_t> initial_contacts;
     int start_collision = safety.collisionCellCount(start, &initial_contacts);
     if (start_collision < 0) {throw std::runtime_error("起点碰撞栅格数不合法，为-1");}
+    const auto & escape_contacts = (allowed_contacts && !allowed_contacts->empty()) ?
+      *allowed_contacts : initial_contacts;
 
     if (start_collision == 0) {
         safety.checkPose(start, "Recovery起点碰撞检查");
@@ -198,7 +201,7 @@ RecoveryPlan RecoveryPlanner::plan(
 
             // 检查起点到终点的连续运动是否安全
             if (start_collision > 0) {     // 如果已经发生碰撞
-                if (!safety.checkEscapeMotion(start, end, &initial_contacts) ||
+                if (!safety.checkEscapeMotion(start, end, &escape_contacts) ||
                     safety.collisionCellCount(end) != 0) {    // 撞了就搜下一个方向
                         continue;
                 }
@@ -211,6 +214,14 @@ RecoveryPlan RecoveryPlanner::plan(
                     blocked[i] = true;
                     continue;
                 }
+            }
+
+            // 避开正在驶入脱困轨迹的动态障碍（如往返圆柱），等待空隙或选择反方向脱困
+            try {
+                const double escape_duration = std::min(1.5, length / config_.speed);
+                safety.checkDynamicMotion(start, end, 0.0, escape_duration, "Recovery 动态避让检查");
+            } catch (const std::runtime_error &) {
+                continue;
             }
 
             // 检查终点净空

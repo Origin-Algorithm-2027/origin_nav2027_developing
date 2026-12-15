@@ -436,7 +436,8 @@ public:
     CostLinearization & result,
     double dynamic_cost_scale = 1.0,
     double velocity_field_scale = 0.6,
-    double dynamic_margin = 0.08) const
+    double dynamic_margin = 0.08,
+    const map_server::VelocityFieldGenerator * velocity_field = nullptr) const
   {
     map_server::DistanceSample value;
     if (!map_server::sampleDistance(*field_, position.x(), position.y(), value)) {return false;}
@@ -499,8 +500,9 @@ public:
 
       // 叠加非对称 velocity_delta 光滑方向势场，引导机器人在接触前提前平滑侧移绕到对手后方。
       if (velocity_field_scale > 0.0) {
-        static const map_server::VelocityFieldGenerator kVelField{};
-        const auto vf = kVelField.evaluatePoint(position, dynamic->tracks);
+        static const map_server::VelocityFieldGenerator kDefaultVelField{};
+        const auto & vel_field = velocity_field ? *velocity_field : kDefaultVelField;
+        const auto vf = vel_field.evaluatePoint(position, dynamic->tracks);
         if (vf.phi > 0.0 && vf.grad_phi.allFinite()) {
           result.dynamic_cost += velocity_field_scale * vf.phi;
           result.dynamic_gradient += velocity_field_scale * vf.grad_phi;
@@ -652,6 +654,7 @@ public:
     if (!std::isfinite(count) || count > 10000) {return false;}
     const int steps = std::max(1, static_cast<int>(count));
     State previous = start;
+    bool escaped = (last_count == 0);
     try {
       for (int i = 1; i <= steps; ++i) {
         const double t = static_cast<double>(i) / steps;
@@ -660,9 +663,11 @@ public:
         pose.y += (end.y - start.y) * t;
         pose.yaw += (end.yaw - start.yaw) * t;
         const int contacts = collisionCellCount(pose);
-        if (contacts < 0 || contacts > last_count) {return false;}
-        checkMotion(previous, pose, "Recovery 连续脱困检查", last_count ? &allowed : nullptr);
-        last_count = contacts;
+        if (contacts < 0) {return false;}
+        if (escaped && contacts > 0) {return false;}
+        // 允许在初始冻结接触面（含定位抖动边界）内平滑脱离，禁止碰触任何新障碍或脱离后二次碰撞。
+        checkMotion(previous, pose, "Recovery 连续脱困检查", escaped ? nullptr : &allowed);
+        if (contacts == 0) {escaped = true;}
         previous = pose;
       }
     } catch (const std::runtime_error &) {return false;}
@@ -1420,11 +1425,55 @@ struct RecoveryContacts
     const State & start)
   {
     *this = RecoveryContacts{};
-    count = safety.collisionCellCount(start, &cells);
+    std::unordered_set<size_t> seed_cells;
+    count = safety.collisionCellCount(start, &seed_cells);
     if (count < 0) {throw std::runtime_error("Recovery 初始接触集合初始化失败");}
     geometry = map.geometry();
     producer = map.status().producer_id;
     previous = start;
+    cells = seed_cells;
+
+    // 吸收 LIO/GICP 厘米级定位抖动导致的同障碍边界栅格闪烁（仅限与初始接触 8 邻域连通的同一障碍面）。
+    if (count > 0 && geometry.width > 0 && geometry.height > 0) {
+      const double jitter = std::min(0.025, 0.5 * geometry.resolution);
+      const double offsets[3] = {-jitter, 0.0, jitter};
+      const int w = geometry.width;
+      const int h = geometry.height;
+      auto adjacent_to_seed = [&](size_t idx) {
+          if (seed_cells.count(idx)) {return true;}
+          const int cx = static_cast<int>(idx % static_cast<size_t>(w));
+          const int cy = static_cast<int>(idx / static_cast<size_t>(w));
+          for (int dy = -1; dy <= 1; ++dy) {
+            const int ny = cy + dy;
+            if (ny < 0 || ny >= h) {continue;}
+            for (int dx = -1; dx <= 1; ++dx) {
+              const int nx = cx + dx;
+              if (nx < 0 || nx >= w) {continue;}
+              if (seed_cells.count(static_cast<size_t>(ny) * static_cast<size_t>(w) +
+                static_cast<size_t>(nx)))
+              {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+      for (const double dx : offsets) {
+        for (const double dy : offsets) {
+          if (dx == 0.0 && dy == 0.0) {continue;}
+          State shifted = start;
+          shifted.x += dx;
+          shifted.y += dy;
+          std::unordered_set<size_t> jitter_cells;
+          if (safety.collisionCellCount(shifted, &jitter_cells) > 0) {
+            for (const auto idx : jitter_cells) {
+              if (adjacent_to_seed(idx)) {cells.insert(idx);}
+            }
+          }
+        }
+      }
+    }
+
     ready = true;
     if (!safety.checkEscapeMotion(start, start, &cells)) {
       ready = false;
@@ -1442,13 +1491,24 @@ struct RecoveryContacts
       producer != map.status().producer_id) {
       throw std::runtime_error("Recovery 初始集合未就绪、地图几何变化或生产端重启");
     }
-    const int current = safety.collisionCellCount(observed);
+    std::unordered_set<size_t> current_cells;
+    const int current = safety.collisionCellCount(observed, &current_cells);
     State from = previous;
     // TF 的 yaw 在 ±π 处折返，跨周期复检使用相邻的实际朝向。
     from.yaw = observed.yaw + std::atan2(std::sin(previous.yaw - observed.yaw),
       std::cos(previous.yaw - observed.yaw));
-    if (current < 0 || current > count ||
-      !safety.checkEscapeMotion(from, observed, &cells))
+    const bool escaped_already = (count == 0);
+    bool has_new_contact = false;
+    if (current > 0) {
+      for (const auto idx : current_cells) {
+        if (!cells.count(idx)) {
+          has_new_contact = true;
+          break;
+        }
+      }
+    }
+    if (current < 0 || (escaped_already && current > 0) || has_new_contact ||
+      !safety.checkEscapeMotion(from, observed, escaped_already ? nullptr : &cells))
     {throw std::runtime_error("Recovery 实际接触增加、新接触或脱离后重新碰撞");}
     count = current;
     previous = observed;

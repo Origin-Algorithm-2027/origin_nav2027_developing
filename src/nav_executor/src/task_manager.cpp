@@ -55,12 +55,19 @@ bool TaskManager::setGoal(const geometry_msgs::msg::PoseStamped & goal)
 }
 
 
-bool TaskManager::replan()
+bool TaskManager::replan(bool reset_attempts)
 {
   if (!goal_) {
     return false;
   }
-  ++identity_.plan_generation;
+  if (reset_attempts) {
+    recovery_attempts_ = 0;
+    planning_failures_ = 0;
+    transient_planning_failures_ = 0;
+    recovery_route_ = nav_msgs::msg::Path{};
+  }
+  identity_.plan_generation = nextGeneration();
+  rolling_identity_.reset();
   state_ = TaskState::WAITING_FOR_MAP;
   retry_at_ = Clock::time_point{};
   plan_ = {};
@@ -73,7 +80,8 @@ bool TaskManager::replan()
 
 void TaskManager::cancel()
 {
-  ++identity_.plan_generation;
+  identity_.plan_generation = nextGeneration();
+  rolling_identity_.reset();
   goal_.reset();
   recovery_attempts_ = 0;
   planning_failures_ = 0;
@@ -166,7 +174,8 @@ std::optional<PlanningRequest> TaskManager::nextRequest(
     route_replan_pending_ = false;
   }
 
-  ++identity_.plan_generation;
+  identity_.plan_generation = nextGeneration();
+  rolling_identity_.reset();
   state_ = TaskState::PLANNING;
 
   return PlanningRequest{identity_, *goal_, active_connector_};
@@ -366,7 +375,8 @@ bool TaskManager::executionFailed(
   if (!isPlanConfirmed(identity)) {
     return false;
   }
-  ++identity_.plan_generation;
+  identity_.plan_generation = nextGeneration();
+  rolling_identity_.reset();
   plan_ = {};
   resetProgress();
   error_ = error;
@@ -392,6 +402,7 @@ bool TaskManager::beginRecovery(PlanIdentity identity, Clock::time_point now, in
     return false;
   }
   ++recovery_attempts_;
+  rolling_identity_.reset();
   recovery_progress_at_ = now;
   state_ = TaskState::RECOVERING;
   return true;
@@ -407,7 +418,8 @@ bool TaskManager::recoveryConfirmed(PlanIdentity identity) const
 bool TaskManager::terminalFailure(PlanIdentity identity, const std::string & error)
 {
   if (!goal_ || identity != identity_) {return false;}
-  ++identity_.plan_generation;
+  identity_.plan_generation = nextGeneration();
+  rolling_identity_.reset();
   state_ = TaskState::TERMINAL_FAILED;
   error_ = error;
   plan_ = {};
@@ -458,6 +470,7 @@ bool TaskManager::executionSucceeded(PlanIdentity identity)
     return false;
   }
   active_connector_.reset();
+  rolling_identity_.reset();
   recovery_attempts_ = 0;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
@@ -671,7 +684,8 @@ bool TaskManager::routeInvalid(const ReplanEvent & event, Clock::time_point now)
   if (!isPlanConfirmed(event.identity) || (event.reason != ReplanReason::PATH_DEVIATION &&
                                             event.reason != ReplanReason::EXECUTION_STALLED &&
                                             event.reason != ReplanReason::PATH_BLOCKED &&
-                                            event.reason != ReplanReason::MPC_PREDICTED_COLLISION))
+                                            event.reason != ReplanReason::MPC_PREDICTED_COLLISION &&
+                                            event.reason != ReplanReason::DYNAMIC_AVOIDANCE))
   {
     return false;
   }
@@ -691,6 +705,105 @@ bool TaskManager::routeInvalid(const ReplanEvent & event, Clock::time_point now)
 }
 
 
+std::optional<PlanningRequest> TaskManager::beginRollingReplan(
+  const ReplanEvent & event, Clock::time_point now)
+{
+  if (!goal_ || !isPlanConfirmed(event.identity) || rolling_identity_.has_value() ||
+      now < next_route_plan_at_)
+  {
+    return std::nullopt;
+  }
+  if (event.reason != ReplanReason::PATH_BLOCKED &&
+      event.reason != ReplanReason::DYNAMIC_AVOIDANCE)
+  {
+    return std::nullopt;
+  }
+  rolling_identity_ = PlanIdentity{identity_.goal_id, nextGeneration()};
+  next_route_plan_at_ = now + replan_cooldown_;
+  last_replan_reason_ = event.reason;
+  ++replan_count_;
+  return PlanningRequest{*rolling_identity_, *goal_, active_connector_};
+}
+
+
+bool TaskManager::isRollingResult(PlanIdentity identity) const
+{
+  return goal_.has_value() && state_ == TaskState::PATH_READY &&
+         rolling_identity_.has_value() && identity == *rolling_identity_;
+}
+
+
+bool TaskManager::acceptRolling(PlanningResult result, Clock::time_point now)
+{
+  if (!isRollingResult(result.identity)) {
+    return false;
+  }
+  rolling_identity_.reset();
+  if (!result.error.empty() || result.plan.full_path.poses.empty() || result.plan.segments.empty()) {
+    return false;
+  }
+  const auto & segments = result.plan.segments;
+  for (size_t i = 0; i < segments.size(); ++i) {
+    const auto & segment = segments[i];
+    if (segment.path.poses.empty() || segment.path.header.frame_id.empty() ||
+        segment.path.header.frame_id != result.plan.full_path.header.frame_id)
+    {
+      return false;
+    }
+    if (std::any_of(segment.path.poses.begin(), segment.path.poses.end(), [](const auto & pose) {
+          const auto & p = pose.pose.position;
+          return !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
+        }))
+    {
+      return false;
+    }
+    if (i > 0 && segments[i - 1].path.poses.back().pose != segment.path.poses.front().pose) {
+      return false;
+    }
+  }
+  if (active_connector_ &&
+      (segments.front().type != topology_global_planner::SegmentType::CONNECTOR ||
+        segments.front().connector_id != active_connector_->connector_id ||
+        segments.front().from_region != active_connector_->from_region ||
+        segments.front().to_region != active_connector_->to_region))
+  {
+    return false;
+  }
+  std::vector<geometry_msgs::msg::PoseStamped> assembled;
+  for (const auto & segment : segments) {
+    assembled.insert(assembled.end(), segment.path.poses.begin(), segment.path.poses.end());
+  }
+  if (assembled != result.plan.full_path.poses) {
+    return false;
+  }
+
+  identity_ = result.identity;
+  plan_ = std::move(result.plan);
+  resetProgress();
+  double arc = 0.0;
+  auto previous = plan_.full_path.poses.front().pose.position;
+  for (const auto & waypoint : plan_.full_path.poses) {
+    const auto & p = waypoint.pose.position;
+    arc += std::hypot(p.x - previous.x, p.y - previous.y);
+    path_arcs_.push_back(arc);
+    previous = p;
+  }
+  size_t count = 0;
+  for (const auto & segment : plan_.segments) {
+    count += segment.path.poses.size();
+    segment_ends_.push_back(path_arcs_[count - 1]);
+  }
+  error_.clear();
+  last_planning_failure_ = PlanningFailure::NONE;
+  planning_failures_ = 0;
+  transient_planning_failures_ = 0;
+  recovery_resume_at_ = recovery_progress_at_ = now;
+  recovery_resume_progress_ = recovery_last_progress_ = 0.0;
+  state_ = TaskState::PATH_READY;
+  return true;
+}
+
+
 const char * TaskManager::reasonName(ReplanReason reason)
 {
   switch (reason) {
@@ -704,6 +817,8 @@ const char * TaskManager::reasonName(ReplanReason reason)
     return "PATH_BLOCKED";
   case ReplanReason::MPC_PREDICTED_COLLISION:
     return "MPC_PREDICTED_COLLISION";
+  case ReplanReason::DYNAMIC_AVOIDANCE:
+    return "DYNAMIC_AVOIDANCE";
   }
   return "UNKNOWN";
 }

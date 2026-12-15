@@ -309,10 +309,16 @@ public:
     }
   }
 
+  void setVelocityFieldOptions(const map_server::VelocityFieldOptions & options)
+  {
+    controller_.setVelocityFieldOptions(options);
+  }
+
   bool acceptPath(
     const nav_msgs::msg::Path & path,
     PlanIdentity identity,
-    const std::vector<std::pair<double, double>> & connector_ranges)
+    const std::vector<std::pair<double, double>> & connector_ranges,
+    bool seamless = false)
   {
     if (emergency_stop_) {
       publishZero();
@@ -327,7 +333,11 @@ public:
       return false;
     }
 
-    stop("切换到新执行路径");
+    const bool can_seamless =
+      seamless && state_ == ExecutionState::RUNNING && recovery_phase_ == RecoveryPhase::NONE;
+    if (!can_seamless) {
+      stop("切换到新执行路径");
+    }
 
     identity_ = identity;
 
@@ -345,12 +355,14 @@ public:
 
       }
 
-      controller_.setPlan(path, 0.0, 0.0, connector_ranges);
+      controller_.setPlan(path, 0.0, 0.0, connector_ranges, can_seamless);
 
       path_ = path;
+      completion_wait_since_.reset();
 
       RCLCPP_INFO(logger_,
-        "开始执行完整路径：目标编号=%lu，路径版本=%lu，路径点数=%zu",
+        "%s：目标编号=%lu，路径版本=%lu，路径点数=%zu",
+        can_seamless ? "无缝切换绕行路径" : "开始执行完整路径",
         static_cast<unsigned long>(identity_.goal_id),
         static_cast<unsigned long>(identity_.plan_generation),
         path.poses.size());
@@ -627,12 +639,12 @@ public:
       };
     if (recovery_phase_ == RecoveryPhase::STOPPING || recovery_phase_ == RecoveryPhase::FINISHING) {
       publishZero();
-      if (std::chrono::duration<double>(began - recovery_phase_started_).count() > c.stop_timeout) {
-        throw std::runtime_error("Recovery 停车确认超时");
-      }
       // 停车阶段只发布零速，不能拿低速脱困的制动距离拒绝上一段导航的余速。
       // 必须取得连续停稳证据后才检查起始轮廓、选方向并允许新的平移动作。
       if (!still()) {
+        if (std::chrono::duration<double>(began - recovery_phase_started_).count() > c.stop_timeout) {
+          throw std::runtime_error("Recovery 停车确认超时");
+        }
         RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
           "Recovery 等待停稳：平移速度=%.3f米/秒，角速度=%.3f弧度/秒",
           measured, std::abs(observed.omega));
@@ -652,7 +664,9 @@ public:
       // 停稳时冻结初始集合；失败或越界时禁止启动运动。
       recovery_contacts_.initialize(*captured, safety, observed);
       if (recovery_contacts_.count > 0) {
-        RCLCPP_WARN(logger_, "Recovery 从初始重叠启动，冻结接触栅格数量=%d", recovery_contacts_.count);
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+          "Recovery 从初始重叠启动，初始接触=%d，含抖动容差冻结栅格=%zu",
+          recovery_contacts_.count, recovery_contacts_.cells.size());
       }
 
       // 在控制坐标系中冻结真实车体轮廓；路径反向独立于车头方向。
@@ -675,7 +689,18 @@ public:
       search_config.max_distance = std::min(c.max_distance - recovery_attempt_distance_, c.total_distance - recovery_distance_);
       if (search_config.max_distance < 0.1) {throw std::runtime_error("Recovery 剩余距离预算不足");}
 
-      recovery_plan_ = RecoveryPlanner(search_config).plan(*captured, footprint, observed, reverse, recovery_endpoints_);
+      try {
+        recovery_plan_ = RecoveryPlanner(search_config).plan(
+          *captured, footprint, observed, reverse, recovery_endpoints_,
+          recovery_contacts_.count > 0 ? &recovery_contacts_.cells : nullptr);
+      } catch (const std::runtime_error & error) {
+        // 动态障碍（如往返圆柱）暂时堵住全部脱困方向时，保持零速等待间隙出现，
+        // 由总超时 recovery.timeout (30s) 兜底，而不是立即消耗脱困次数失败。
+        recovery_contacts_ = {};
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+          "Recovery 暂未找到安全脱困间隙，保持停车等待障碍让开：%s", error.what());
+        return;
+      }
       // 将 Recovery 搜索结果转换为 MPC 可以执行的路径
       auto mpc_path = recoveryPath(recovery_plan_.selected, pose.header);
       visualizeRecovery(pose.header);
@@ -736,8 +761,22 @@ public:
     if (states.size() != 2) {throw std::runtime_error("Recovery 需要一段直线平移轨迹");}
     auto target = states.back();
     target.yaw = yaw;
-    // 固定已选方向，在每份新地图上复检整段剩余轨迹；换图不重新停车选方向。
-    check_motion(observed, target, "Recovery 剩余轨迹实时复检");
+    // 固定已选方向，在每份新地图上复检整段剩余轨迹；若动态障碍突然挡住当前逃逸直线，
+    // 退回 STOPPING 停稳并等待下一个空隙重新选向（保留总超时和距离预算）。
+    try {
+      check_motion(observed, target, "Recovery 剩余轨迹实时复检");
+    } catch (const std::runtime_error & error) {
+      publishZero();
+      recovery_command_speed_ = 0.0;
+      recovery_contacts_ = {};
+      recovery_still_since_.reset();
+      recovery_phase_ = RecoveryPhase::STOPPING;
+      recovery_phase_started_ = began;
+      controller_.reset();
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+        "Recovery 剩余轨迹受动态障碍阻挡，退回停车等待空隙重选方向：%s", error.what());
+      return;
+    }
     recovery_plan_.version = captured->version();
     recovery_plan_.dynamic_version = captured->status().dynamic_version;
     const Eigen::Vector2d error(target.x - observed.x, target.y - observed.y);
@@ -1161,9 +1200,15 @@ PathExecutor::~PathExecutor() = default;
 bool PathExecutor::acceptPath(
   const nav_msgs::msg::Path & path,
   PlanIdentity identity,
-  const std::vector<std::pair<double, double>> & connector_ranges)
+  const std::vector<std::pair<double, double>> & connector_ranges,
+  bool seamless)
 {
-  return impl_->acceptPath(path, identity, connector_ranges);
+  return impl_->acceptPath(path, identity, connector_ranges, seamless);
+}
+
+void PathExecutor::setVelocityFieldOptions(const map_server::VelocityFieldOptions & options)
+{
+  impl_->setVelocityFieldOptions(options);
 }
 
 

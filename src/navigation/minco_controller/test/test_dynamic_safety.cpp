@@ -110,5 +110,63 @@ TEST(DynamicSafetyTest, ContinuousDynamicMotionCatchesHeadOnCrossingAndAllowsSid
   EXPECT_NO_THROW(safety.checkDynamicMotion(sa, sb, 0.0, 0.5, "安全侧移测试"));
 }
 
+TEST(DynamicSafetyTest, RecoveryContactsToleratesJitterOnSameObstacleAndBlocksNewCollision)
+{
+  // 构造位于 x in [3.00, 3.50], y in [2.00, 4.00] 的静态柱体
+  map_server::GridGeometry g{120, 120, 0.05, 0.0, 0.0};
+  auto statics = std::make_shared<map_server::StaticMap>();
+  statics->geometry = g;
+  statics->occupancy = {g, std::vector<uint8_t>(g.size(), 0)};
+  statics->region_id = {g, std::vector<map_server::RegionId>(g.size(), map_server::INVALID_REGION)};
+  for (int y = 40; y <= 80; ++y) {
+    for (int x = 60; x <= 70; ++x) {
+      statics->occupancy.data[static_cast<size_t>(y) * static_cast<size_t>(g.width) +
+        static_cast<size_t>(x)] = 1;
+    }
+  }
+  // 额外放置一块远处独立障碍（x in [2.00, 2.20]），验证抖动容差不会放行新障碍
+  for (int y = 55; y <= 65; ++y) {
+    for (int x = 40; x <= 44; ++x) {
+      statics->occupancy.data[static_cast<size_t>(y) * static_cast<size_t>(g.width) +
+        static_cast<size_t>(x)] = 1;
+    }
+  }
+
+  auto derived = std::make_shared<map_server::DerivedMaps>();
+  derived->version = 1;
+  derived->dynamic_version = 1;
+  derived->geometry = g;
+  derived->fused_obstacles = statics->occupancy;
+  derived->distance_field = map_server::preciseEdt(derived->fused_obstacles);
+  map_server::CostmapOptions cost_opts;
+  cost_opts.robot_radius = 0.15;
+  cost_opts.inflation_radius = 0.55;
+  cost_opts.cost_scaling_factor = 5.0;
+  map_server::generateCosts(*derived, cost_opts);
+  const map_server::MapView map(statics, derived);
+
+  const auto footprint = makeCircleFootprint(0.15, 32);
+  const TrajectorySafety safety(map, footprint, 0.02, 0.15);
+
+  // 起点紧贴柱体左侧，存在初始重叠
+  State start{2.915, 3.00, 0.0, 0.0, 0.0, 0.0};
+  RecoveryContacts contacts;
+  ASSERT_NO_THROW(contacts.initialize(map, safety, start));
+  ASSERT_GT(contacts.count, 0);
+
+  // 1.5 cm 定位抖动导致接触栅格数微幅增减时，不得误触发脱困中止
+  State jitter_in{2.930, 3.008, 0.0, 0.0, 0.0, 0.0};
+  EXPECT_NO_THROW(contacts.update(map, safety, jitter_in));
+
+  // 向左脱离柱体至完全无接触
+  State escaped{2.70, 3.00, 0.0, -0.2, 0.0, 0.0};
+  EXPECT_NO_THROW(contacts.update(map, safety, escaped));
+  EXPECT_EQ(contacts.count, 0);
+  EXPECT_TRUE(contacts.cells.empty());
+
+  // 一旦完全脱离，再次碰触原柱体或新障碍必须严格拒绝
+  EXPECT_THROW(contacts.update(map, safety, start), std::runtime_error);
+}
+
 }  // namespace
 }  // namespace minco_controller

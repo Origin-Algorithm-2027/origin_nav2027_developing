@@ -39,7 +39,8 @@ enum class ReplanReason
   PATH_DEVIATION,
   EXECUTION_STALLED,
   PATH_BLOCKED,
-  MPC_PREDICTED_COLLISION
+  MPC_PREDICTED_COLLISION,
+  DYNAMIC_AVOIDANCE
 };
 
 enum class PlanningFailure
@@ -141,7 +142,7 @@ public:
     double goal_tolerance = 0.02, double retry_delay = 1.0, double replan_cooldown = 2.0,
     int max_planning_failures = 3, double mpc_collision_replan_delay = 0.25);
   bool setGoal(const geometry_msgs::msg::PoseStamped & goal);
-  bool replan();
+  bool replan(bool reset_attempts = false);
   void cancel();
 
   std::optional<PlanningRequest> nextRequest(
@@ -163,6 +164,11 @@ public:
   bool observeProgress(
     PlanIdentity identity, const geometry_msgs::msg::PoseStamped & pose, double entry_clearance);
   bool routeInvalid(const ReplanEvent & event, Clock::time_point now);
+  std::optional<PlanningRequest> beginRollingReplan(const ReplanEvent & event, Clock::time_point now);
+  bool isRollingResult(PlanIdentity identity) const;
+  bool isRollingReplanPending() const {return rolling_identity_.has_value();}
+  bool acceptRolling(PlanningResult result, Clock::time_point now);
+  void cancelRollingReplan() {rolling_identity_.reset();}
   bool isPlanConfirmed(PlanIdentity identity) const;
 
   PlanIdentity identity() const
@@ -222,6 +228,7 @@ public:
   static const char * planningFailureName(PlanningFailure failure);
 
 private:
+  uint64_t nextGeneration() {return ++next_generation_;}
   void resetProgress();
   double goal_tolerance_;
   Clock::duration retry_delay_;
@@ -231,6 +238,8 @@ private:
   Clock::time_point next_route_plan_at_{};
   bool route_replan_pending_{false}; // 记录路线重规划的调度原因
   PlanIdentity identity_;
+  uint64_t next_generation_{0};
+  std::optional<PlanIdentity> rolling_identity_;
   uint64_t replan_count_{0};
   unsigned int recovery_attempts_{0};
   unsigned int planning_failures_{0};

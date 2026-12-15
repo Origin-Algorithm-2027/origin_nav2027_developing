@@ -8,6 +8,7 @@
 
 #include "nav_executor/task_manager.hpp"
 #include "map_server/map_client.hpp"
+#include "map_server/velocity_field.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
 namespace nav_executor
@@ -66,7 +67,10 @@ public:
   bool acceptPath(
     const nav_msgs::msg::Path & path,
     PlanIdentity identity,
-    const std::vector<std::pair<double, double>> & connector_ranges = {});
+    const std::vector<std::pair<double, double>> & connector_ranges = {},
+    bool seamless = false);
+
+  void setVelocityFieldOptions(const map_server::VelocityFieldOptions & options);
 
   bool startRecovery(const nav_msgs::msg::Path & route, PlanIdentity identity, bool new_episode = false);
   void stop(const std::string & reason);

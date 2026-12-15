@@ -23,6 +23,7 @@
 #include "nav_executor/path_collision.hpp"
 #include "map_server/map_view.hpp"
 #include "map_server/map_client.hpp"
+#include "map_server/velocity_field.hpp"
 #include "rclcpp/parameter_map.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "std_msgs/msg/u_int64.hpp"
@@ -87,6 +88,40 @@ rclcpp::NodeOptions mapClientOptions(
   return rclcpp::NodeOptions().parameter_overrides(parameters);
 }
 
+map_server::VelocityFieldOptions loadVelocityFieldOptions(const std::string & filename)
+{
+  map_server::VelocityFieldOptions opt;
+  if (filename.empty()) {
+    return opt;
+  }
+  try {
+    const auto root = YAML::LoadFile(filename);
+    const auto vf = root["map_server"]["ros__parameters"]["velocity_field"];
+    if (vf && vf.IsMap()) {
+      auto read = [&vf](const char * key, double & target) {
+        if (vf[key]) {target = vf[key].as<double>();}
+      };
+      if (vf["enabled"]) {opt.enabled = vf["enabled"].as<bool>();}
+      read("min_speed_mps", opt.min_speed_mps);
+      read("forward_horizon_s", opt.forward_horizon_s);
+      read("max_forward_length_m", opt.max_forward_length_m);
+      read("core_margin_m", opt.core_margin_m);
+      read("back_margin_m", opt.back_margin_m);
+      read("lateral_margin_m", opt.lateral_margin_m);
+      read("lateral_speed_gain_s", opt.lateral_speed_gain_s);
+      read("cost_weight", opt.cost_weight);
+      read("delta_base_m", opt.delta_base_m);
+      read("delta_speed_gain_s", opt.delta_speed_gain_s);
+      read("max_delta_m", opt.max_delta_m);
+      read("viz_threshold", opt.viz_threshold);
+      opt.validate();
+    }
+  } catch (const std::exception &) {
+    return map_server::VelocityFieldOptions{};
+  }
+  return opt;
+}
+
 // 提前校验拓扑配置，避免加载失败后规划器静默禁用拓扑
 void validateTopology(const std::string & filename)
 {
@@ -143,8 +178,10 @@ class NavExecutor : public rclcpp::Node
 {
 public:
   NavExecutor(std::shared_ptr<map_server::MapClient> costmap,
-    const std::shared_ptr<map_server::MapClient> & local_costmap)
+    const std::shared_ptr<map_server::MapClient> & local_costmap,
+    map_server::VelocityFieldOptions velocity_field_options = {})
       : Node("nav_executor"), costmap_(std::move(costmap)),
+        velocity_field_options_(velocity_field_options),
         tasks_(declare_parameter("goal_tolerance", 0.02),
           declare_parameter("retry_delay", 1.0),
           declare_parameter("route_monitor.replan_cooldown", 2.0),
@@ -201,6 +238,15 @@ public:
       declare_parameter("route_monitor.path_blocked.confirmations", 3);
     monitor_config.blocked_maximum_sample_gap =
       declare_parameter("route_monitor.path_blocked.maximum_sample_gap", 1.0);
+    monitor_config.dynamic_avoidance_enabled =
+      declare_parameter("route_monitor.path_blocked.dynamic_avoidance_enabled", true);
+    monitor_config.dynamic_lookahead_distance =
+      declare_parameter("route_monitor.path_blocked.dynamic_lookahead_distance", 3.5);
+    monitor_config.dynamic_trigger_phi =
+      declare_parameter("route_monitor.path_blocked.dynamic_trigger_phi", 0.30);
+    monitor_config.velocity_field = velocity_field_options_;
+    rolling_replan_min_distance_ =
+      declare_parameter("route_monitor.path_blocked.rolling_replan_min_distance", 0.45);
     monitor_ = std::make_unique<RouteMonitor>(monitor_config);
     path_clearance_ = costmap_->settings().robot_radius;
     for (const auto & vertex : costmap_->getRobotFootprint()) {
@@ -474,7 +520,8 @@ public:
     replan_srv_ = create_service<std_srvs::srv::Trigger>("nav_executor/replan",
     [this](const std_srvs::srv::Trigger::Request::SharedPtr,
       std_srvs::srv::Trigger::Response::SharedPtr response) {
-      response->success = tasks_.replan();
+      // 外部显式重规划（含决策树 TERMINAL_FAILED 后重试）开启新一轮规划与脱困预算。
+      response->success = tasks_.replan(true);
       response->message = response->success ? "Replan requested" : "No active goal";
       if (response->success) {
         if (executor_) {
@@ -533,6 +580,32 @@ public:
       checkPathBlocked(now, pose_available ? &pose : nullptr);
       
       if (auto result = worker_->takeResult()) {
+        const bool rolling_result = tasks_.isRollingResult(result->identity);
+        if (rolling_result) {
+          auto original_path = std::move(result->original_path);
+          if (result->error.empty() && !result->plan.full_path.poses.empty()) {
+            auto validation = validatePlannedPath(*result);
+            if (validation.failure != PlanningFailure::NONE) {
+              result->failure = validation.failure;
+              result->error = std::move(validation.detail);
+              result->plan.full_path.poses.clear();
+            }
+          }
+          const auto failure_kind = result->failure;
+          if (tasks_.acceptRolling(std::move(*result), now)) {
+            original_path_pub_->publish(original_path);
+            smoothed_path_pub_->publish(tasks_.plan().full_path);
+            if (executor_ && tasks_.state() == TaskState::PATH_READY) {
+              dispatchPath(true);
+            }
+            publishTask();
+          } else if (failure_kind == PlanningFailure::START_BLOCKED &&
+                     get_parameter("recovery.enabled").as_bool())
+          {
+            RCLCPP_WARN(get_logger(), "行进间动态重规划发现起点受阻，转入 Recovery");
+            requestRecovery(tasks_.identity());
+          }
+        } else {
         const bool current_result = result->identity == tasks_.identity();
         auto original_path = std::move(result->original_path);
         if (current_result && result->error.empty() && !result->plan.full_path.poses.empty()) {
@@ -603,6 +676,7 @@ public:
             dispatchPath();
           }
           publishTask();
+        }
         }
       }
       if (tasks_.state() == TaskState::WAITING_FOR_MAP && !costmap_->isCurrent()) {
@@ -722,6 +796,7 @@ public:
           publishTask();
         }
       });
+    executor_->setVelocityFieldOptions(velocity_field_options_);
   }
 
   ~NavExecutor() override
@@ -841,7 +916,7 @@ private:
   }
 
 
-  void dispatchPath()
+  void dispatchPath(bool seamless = false)
   {
     if (!executor_ || tasks_.state() != TaskState::PATH_READY) {
       return;
@@ -872,7 +947,8 @@ private:
     executor_->acceptPath(
       tasks_.plan().full_path,
       tasks_.identity(),
-      connector_ranges);
+      connector_ranges,
+      seamless);
   }
 
 
@@ -904,28 +980,35 @@ private:
 
   void handleReplanEvent(const ReplanEvent & event, TaskManager::Clock::time_point now)
   {
-    if ((event.reason == ReplanReason::EXECUTION_STALLED ||
-      (event.reason == ReplanReason::PATH_BLOCKED &&
-       event.path_distance <= get_parameter("recovery.max_distance").as_double())) &&
+    // 仅真正停滞时直接进 Recovery；前方 PATH_BLOCKED / DYNAMIC_AVOIDANCE 优先规划绕行，
+    // 若起点确实被堵死则由重规划结果的 START_BLOCKED / 轮廓接触自动兜底进 Recovery。
+    if (event.reason == ReplanReason::EXECUTION_STALLED &&
       requestRecovery(event.identity)) {return;}
+
+    // 前方尚有安全距离的动态避让或较远阻塞：采用行进间后台热重规划，不急刹停，
+    // 规划期间仍由 MPC 50 Hz 硬碰撞包络兜底，新路径算好后无缝切轨绕开。
+    const bool allow_rolling =
+      event.reason == ReplanReason::DYNAMIC_AVOIDANCE ||
+      (event.reason == ReplanReason::PATH_BLOCKED &&
+       event.path_distance > rolling_replan_min_distance_);
+    if (allow_rolling) {
+      if (auto request = tasks_.beginRollingReplan(event, now)) {
+        RCLCPP_INFO(get_logger(),
+          "触发行进间动态绕行重规划：原因=%s，前方距离=%.2f米，目标编号=%lu，新路径版本=%lu",
+          TaskManager::reasonName(event.reason),
+          event.path_distance,
+          static_cast<unsigned long>(request->identity.goal_id),
+          static_cast<unsigned long>(request->identity.plan_generation));
+        worker_->submit(std::move(*request));
+      }
+      return;
+    }
+
     if (!tasks_.routeInvalid(event, now)) {
       return;
     }
     executor_->stop(TaskManager::reasonName(event.reason));
     worker_->invalidate(tasks_.generation());
-    // RCLCPP_WARN(get_logger(),
-    //   "触发路线重规划：原因=%s，目标编号=%lu，旧路径版本=%lu，新路径版本=%lu；"
-    //   "累计重规划=%lu次，路径偏离=%.3f米，行进进度=%.3f米，持续时间=%.2f秒，连续阻塞检查次数=%u；"
-    //   "已停车，等待新路径确认后继续",
-    //   TaskManager::reasonName(event.reason),
-    //   static_cast<unsigned long>(event.identity.goal_id),
-    //   static_cast<unsigned long>(event.identity.plan_generation),
-    //   static_cast<unsigned long>(tasks_.generation()),
-    //   static_cast<unsigned long>(tasks_.replanCount()),
-    //   event.path_distance,
-    //   event.progress,
-    //   event.duration,
-    //   event.blocked_checks);
     publishTask();
   }
 
@@ -1102,6 +1185,8 @@ private:
 
 
   std::shared_ptr<map_server::MapClient> costmap_;
+  map_server::VelocityFieldOptions velocity_field_options_;
+  double rolling_replan_min_distance_{0.45};
   TaskManager tasks_;
   std::unique_ptr<ConnectorExecutor> connector_;
   rclcpp::Publisher<rm_interfaces::msg::GimbalRegionCmd>::SharedPtr align_pub_;
@@ -1164,7 +1249,8 @@ int main(int argc, char ** argv)
     
     auto global = std::make_shared<map_server::MapClient>("navigation_map_client", nav_executor::mapClientOptions(params_file, "map_client", use_sim_time));
     auto local = global;  // 所有消费者共享一个不可变地图接收器，不分别订阅不同时间的地图
-    auto node = std::make_shared<nav_executor::NavExecutor>(global, local);
+    const auto velocity_field_options = nav_executor::loadVelocityFieldOptions(params_file);
+    auto node = std::make_shared<nav_executor::NavExecutor>(global, local, velocity_field_options);
     
     node->initializeExecutor(local);
     // 控制计算期间独立接收里程计与快照，默认回调组串行处理任务和控制接口

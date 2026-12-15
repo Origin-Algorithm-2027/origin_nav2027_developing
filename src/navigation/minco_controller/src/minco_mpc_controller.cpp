@@ -170,17 +170,30 @@ void MincoMpcController::notifyZeroCommandPublished()
 }
 
 
+void MincoMpcController::setVelocityFieldOptions(const map_server::VelocityFieldOptions & options)
+{
+  velocity_field_ = map_server::VelocityFieldGenerator(options);
+}
+
+
 void MincoMpcController::setPlan(
   const nav_msgs::msg::Path & path,
   const double recovery_speed,
   const double recovery_acceleration,
-  const std::vector<std::pair<double, double>> & connector_ranges)
+  const std::vector<std::pair<double, double>> & connector_ranges,
+  const bool seamless)
 {
   if (!solver_) {
     throw std::logic_error("请先初始化局部控制器，再设置路径");
   }
 
-  reset();
+  // 是否正在设置 Recovery 路径
+  const bool recovery = recovery_speed != 0.0 || recovery_acceleration != 0.0;
+  const bool keep_motion = seamless && !recovery && !recovery_mode_ && !trajectory_.empty();
+
+  if (!keep_motion) {
+    reset();
+  }
 
   if (path.header.frame_id.empty() || path.poses.empty()) {
     throw std::invalid_argument("局部控制器收到空路径或缺少坐标系名称");
@@ -203,9 +216,6 @@ void MincoMpcController::setPlan(
 
 
   PathTrajectory candidate;
-
-  // 是否正在设置 Recovery 路径
-  const bool recovery = recovery_speed != 0.0 || recovery_acceleration != 0.0;
 
   if (recovery &&
       (!std::isfinite(recovery_speed) ||
@@ -232,32 +242,37 @@ void MincoMpcController::setPlan(
       connector_ranges,
       connector_speed_);
 
-  // 复制正常 MPC 的约束
-  MPCConfig active_config = config_;
+  if (!keep_motion) {
+    // 复制正常 MPC 的约束
+    MPCConfig active_config = config_;
 
-  if (recovery)
-  {
-      // 保守限制 X、Y 两轴，确保平移合速度不超过 recovery_speed
-      double v = recovery_speed / std::sqrt(2.0);
-      double a = recovery_acceleration / std::sqrt(2.0);
+    if (recovery)
+    {
+        // 保守限制 X、Y 两轴，确保平移合速度不超过 recovery_speed
+        double v = recovery_speed / std::sqrt(2.0);
+        double a = recovery_acceleration / std::sqrt(2.0);
 
-      active_config.vx_max = std::min(active_config.vx_max, v);
-      active_config.vx_min = std::max(active_config.vx_min, -v);
+        active_config.vx_max = std::min(active_config.vx_max, v);
+        active_config.vx_min = std::max(active_config.vx_min, -v);
 
-      active_config.vy_max = std::min(active_config.vy_max, v);
-      active_config.vy_min = std::max(active_config.vy_min, -v);
+        active_config.vy_max = std::min(active_config.vy_max, v);
+        active_config.vy_min = std::max(active_config.vy_min, -v);
 
-      active_config.use_acc_constraints = true;
+        active_config.use_acc_constraints = true;
 
-      active_config.ax_max = std::min(active_config.ax_max, a);
-      active_config.ax_min = std::max(active_config.ax_min, -a);
+        active_config.ax_max = std::min(active_config.ax_max, a);
+        active_config.ax_min = std::max(active_config.ax_min, -a);
 
-      active_config.ay_max = std::min(active_config.ay_max, a);
-      active_config.ay_min = std::max(active_config.ay_min, -a);
+        active_config.ay_max = std::min(active_config.ay_max, a);
+        active_config.ay_min = std::max(active_config.ay_min, -a);
+    }
+
+    // 更新求解器限制
+    solver_->setConfig(active_config);
+  } else {
+    // 无缝热切新路径：保留求解器上一帧控制量以维持加速度平滑，仅重置路径进度。
+    progress_time_ = 0.0;
   }
-
-  // 更新求解器限制
-  solver_->setConfig(active_config);
 
   recovery_mode_ = recovery;
   recovery_acceleration_ = recovery ? recovery_acceleration : 0.0;
@@ -542,7 +557,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
         cost,
         config_.dynamic_obstacle_weight,
         config_.dynamic_velocity_field_weight,
-        config_.dynamic_safety_margin);
+        config_.dynamic_safety_margin,
+        &velocity_field_);
     };
 
   const auto sample_envelope = [&](const State & measured, const Control & command, auto & planes)

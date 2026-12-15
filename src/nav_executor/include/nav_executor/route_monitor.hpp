@@ -7,6 +7,7 @@
 #include "nav_executor/task_manager.hpp"
 #include "map_server/map_view.hpp"
 #include "map_server/footprint.hpp"
+#include "map_server/velocity_field.hpp"
 #include "minco_controller/trajectory_safety.hpp"
 
 namespace nav_executor
@@ -25,6 +26,10 @@ struct RouteMonitorConfig
   double blocked_safety_margin{0.05};
   int blocked_confirmations{3};
   double blocked_maximum_sample_gap{1.0};
+  bool dynamic_avoidance_enabled{true};
+  double dynamic_lookahead_distance{3.5};
+  double dynamic_trigger_phi{0.30};
+  map_server::VelocityFieldOptions velocity_field{};
 };
 
 // 使用已确认路径坐标系下的有效反馈检测路线状态，任务管理器负责有效性与调度
@@ -76,6 +81,7 @@ private:
   std::vector<double> path_arcs_;
   std::optional<size_t> observe_segment_hint_;
   std::optional<size_t> blocked_segment_hint_;
+  map_server::VelocityFieldGenerator velocity_field_;
   minco_controller::TrajectorySafetyCache safety_cache_;
 };
 } // 命名空间 nav_executor

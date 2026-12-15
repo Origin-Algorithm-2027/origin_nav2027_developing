@@ -10,7 +10,8 @@
 
 namespace nav_executor
 {
-RouteMonitor::RouteMonitor(RouteMonitorConfig config) : config_(config)
+RouteMonitor::RouteMonitor(RouteMonitorConfig config)
+: config_(config), velocity_field_(config.velocity_field)
 {
   for (const double value : {config.deviation_distance,
          config.deviation_duration,
@@ -19,7 +20,8 @@ RouteMonitor::RouteMonitor(RouteMonitorConfig config) : config_(config)
          config.minimum_progress,
          config.maximum_sample_gap,
          config.blocked_lookahead_distance,
-         config.blocked_maximum_sample_gap})
+         config.blocked_maximum_sample_gap,
+         config.dynamic_lookahead_distance})
   {
     if (!std::isfinite(value) || value <= 0.0) {
       throw std::invalid_argument(
@@ -27,7 +29,8 @@ RouteMonitor::RouteMonitor(RouteMonitorConfig config) : config_(config)
     }
   }
   if (!std::isfinite(config.blocked_safety_margin) || config.blocked_safety_margin < 0.0 ||
-      config.blocked_confirmations < 1)
+      config.blocked_confirmations < 1 || !std::isfinite(config.dynamic_trigger_phi) ||
+      config.dynamic_trigger_phi <= 0.0 || config.dynamic_trigger_phi >= 1.0)
   {
     throw std::invalid_argument("Invalid path blocked margin or confirmation count");
   }
@@ -247,6 +250,76 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
   if (blocked_ahead < 0.0) {
     blocked_count_ = 0;
     blocked_since_.reset();
+    // 静态/瞬时硬碰撞未阻断时，前瞻检查前方路径是否将穿过移动障碍预测区或速度扩散核心区，
+    // 提前触发行进间无停顿绕行规划，避免等障碍贴脸才急刹。
+    if (config_.dynamic_avoidance_enabled && path.poses.size() > 1) {
+      const auto dyn = grid.dynamicObstacles();
+      if (dyn && !dyn->tracks.empty()) {
+        bool has_moving = false;
+        for (const auto & tr : dyn->tracks) {
+          if (tr.state == map_server::TrackState::MOVING) {
+            has_moving = true;
+            break;
+          }
+        }
+        if (has_moving) {
+          const double body_r = safety.vertexExtent() + config_.blocked_safety_margin;
+          const double dyn_start = progress + 0.20;
+          const double dyn_end = std::min(total_arc, progress + config_.dynamic_lookahead_distance);
+          if (dyn_end > dyn_start + 1e-3) {
+            const auto start_it = std::lower_bound(path_arcs_.begin() + 1, path_arcs_.end(), dyn_start);
+            double next_sample_arc = dyn_start;
+            constexpr double kSampleStep = 0.15;
+            for (size_t i = static_cast<size_t>(start_it - path_arcs_.begin());
+                 i < path.poses.size(); ++i)
+            {
+              const double seg_start = path_arcs_[i - 1];
+              if (seg_start > dyn_end) {
+                break;
+              }
+              const double seg_end = path_arcs_[i];
+              const double length = seg_end - seg_start;
+              if (length <= 1e-9 || seg_end < next_sample_arc) {
+                continue;
+              }
+              const auto & previous = path.poses[i - 1].pose.position;
+              const auto & point = path.poses[i].pose.position;
+              while (next_sample_arc <= std::min(seg_end, dyn_end) + 1e-9) {
+                const double ratio = std::clamp((next_sample_arc - seg_start) / length, 0.0, 1.0);
+                const Eigen::Vector2d sample_pt(
+                  previous.x + ratio * (point.x - previous.x),
+                  previous.y + ratio * (point.y - previous.y));
+                const double s_ahead = next_sample_arc - progress;
+                const auto vf = velocity_field_.evaluatePoint(sample_pt, dyn->tracks);
+                bool conflict = (vf.phi >= config_.dynamic_trigger_phi);
+                if (!conflict && s_ahead <= 2.5) {
+                  const double t_est = std::min(1.0, s_ahead / 2.2);
+                  for (const auto & tr : dyn->tracks) {
+                    if (tr.state != map_server::TrackState::MOVING) {
+                      continue;
+                    }
+                    const double req = body_r + tr.predictRadius(t_est) + 0.05;
+                    if ((sample_pt - tr.predictPosition(t_est)).squaredNorm() <= req * req) {
+                      conflict = true;
+                      break;
+                    }
+                  }
+                }
+                if (conflict) {
+                  return ReplanEvent{identity,
+                    ReplanReason::DYNAMIC_AVOIDANCE,
+                    s_ahead,
+                    progress,
+                    0.0,
+                    1u};
+                }
+                next_sample_arc += kSampleStep;
+              }
+            }
+          }
+        }
+      }
+    }
     return std::nullopt;
   }
   if (!blocked_since_) {
