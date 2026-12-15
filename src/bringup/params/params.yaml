@@ -7,11 +7,11 @@ map_server:
     robot_radius: 0.15
     footprint: ''
     track_unknown_space: true
-    inflation_radius: 1.1
+    inflation_radius: 0.55
     cost_scaling_factor: 5.0                # 越大则代价衰减越快
     safety_margin: 0.0                      # 额外路径余量由原有规划/平滑配置施加，避免重复
     grid_margin_factor: 0.7071067811865476  # 栅格离散余量系数；乘地图分辨率得到米，当前值为半格对角线
-    update_frequency: 10.0                  # Hz，地图后台更新频率；障碍未变化时复用已有 EDT
+    update_frequency: 20.0                  # Hz，地图后台更新频率；障碍未变化时复用已有 EDT
 
     dynamic_obstacles_enabled: true
     cloud_topic: /livox/scan          # /cloud_registered
@@ -49,7 +49,7 @@ map_server:
       min_extent_m: 0.12        # m，过滤零散噪点的最小平面跨度
       max_extent_m: 1.4         # m，过滤大块静态残余的最大平面跨度
       min_height_m: 0.08        # m，过滤地面残余的最小高度跨度
-      min_radius_m: 0.25        # m，动态目标等效半径下限
+      min_radius_m: 0.22        # m，动态目标等效半径下限
       max_radius_m: 0.90        # m，动态目标等效半径上限
       max_z_gap_m: 0.60         # m，同簇允许的最大高度差
     tracker:
@@ -57,7 +57,7 @@ map_server:
       association_gate_m: 0.65  # m，匈牙利关联基础位置门限
       association_speed_gain_s: 0.35  # s，按估计速度自适应放宽关联门限
       min_hits: 2               # 连续命中帧数达到该值后确认目标
-      max_coast_s: 0.35         # s，丢失观测后的最大外推保持时长（超时立即清除，避免拖影）
+      max_coast_s: 0.25         # s，丢失观测后的最大外推保持时长（超时立即清除，避免拖影）
       moving_speed_on_mps: 0.25 # m/s，判定为 MOVING 的速度进入阈值
       moving_speed_off_mps: 0.15  # m/s，退出 MOVING 的迟滞速度阈值
       moving_displacement_m: 0.25 # m，累计位移超过该值也视为运动目标
@@ -68,21 +68,21 @@ map_server:
       predict_accel_damping: 1.8  # 1/s，外推轨迹加速度阻尼率，防长时域二次项发散
       max_speed_mps: 6.0        # m/s，估计速度饱和上限
       max_accel_mps2: 4.5       # m/s^2，估计加速度饱和上限
-      uncertainty_rate_mps: 0.08  # m/s，预测半径随前瞻时间的线性膨胀率
-      max_uncertainty_m: 0.45   # m，预测半径额外膨胀上限
+      uncertainty_rate_mps: 0.04  # m/s，预测半径随前瞻时间的线性膨胀率
+      max_uncertainty_m: 0.20   # m，预测半径额外膨胀上限
     velocity_field:
       enabled: true             # 启用非对称水滴/胶囊动态速度扩散场（velocity_delta）
       min_speed_mps: 0.20       # m/s，低于该速率的目标不生成前向扩散尾翼
-      forward_horizon_s: 1.4    # s，前向扩散时间视野（沿目标速度拉伸）
-      max_forward_length_m: 2.6 # m，前向拉伸长度上限
-      core_margin_m: 0.25       # m，目标核心扩散基础外扩
-      back_margin_m: 0.30       # m，车尾紧贴扩散余量（短尾，鼓励从目标后方绕行）
-      lateral_margin_m: 0.45    # m，横向扩散基础半宽
-      lateral_speed_gain_s: 0.20  # s，横向半宽随目标速度的展宽系数
-      cost_weight: 8.0          # 叠加到 costmap 的最大软代价权重（有限值，不改变碰撞掩码）
-      delta_base_m: 0.35        # m，velocity_delta 基础等效距离增量
-      delta_speed_gain_s: 0.25  # s，velocity_delta 随速度增益
-      max_delta_m: 1.0          # m，velocity_delta 上限
+      forward_horizon_s: 0.95   # s，前向扩散时间视野（沿目标速度拉伸，紧凑避免堵死通道）
+      max_forward_length_m: 1.6 # m，前向拉伸长度上限
+      core_margin_m: 0.12       # m，目标核心扩散基础外扩
+      back_margin_m: 0.12       # m，车尾紧贴扩散余量（短尾，鼓励从目标后方绕行）
+      lateral_margin_m: 0.22    # m，横向扩散基础半宽
+      lateral_speed_gain_s: 0.10  # s，横向半宽随目标速度的展宽系数
+      cost_weight: 10.0         # 叠加到 costmap 的最大软代价权重（有限值，不改变碰撞掩码）
+      delta_base_m: 0.20        # m，velocity_delta 基础等效距离增量
+      delta_speed_gain_s: 0.15  # s，velocity_delta 随速度增益
+      max_delta_m: 0.60         # m，velocity_delta 上限
       viz_threshold: 0.02       # 稀疏可视化点云裁剪阈值（低于此值保持透明）
 
 
@@ -95,7 +95,7 @@ map_client:
     robot_radius: 0.15
     footprint: ''
     track_unknown_space: true
-    inflation_radius: 1.1
+    inflation_radius: 0.55
     cost_scaling_factor: 5.0
     require_cloud: false              # 普通导航跟随生产端模式；开启动态障碍时由执行器自动要求点云。
     require_radar: false              # 是否要求雷达来源健康；开启后缺失或过期会阻止地图用于导航
@@ -129,14 +129,18 @@ nav_executor:
       minimum_command_speed: 0.1  # m/s，超过此指令速度才开始判断是否卡住
       minimum_progress: 0.1       # m，卡住判断中要求取得的最小路径进度
       maximum_sample_gap: 0.25    # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
-      replan_cooldown: 1.0        # s，两次路线重规划之间的最短间隔
-      mpc_collision_replan_delay: 0.25  # s，MPC 预测碰撞触发重规划前的短暂停顿冷却
+      replan_cooldown: 0.25       # s，两次路线重规划之间的最短间隔
+      mpc_collision_replan_delay: 0.05  # s，MPC 预测碰撞触发重规划前的短暂停顿冷却
       path_blocked:
         enabled: true
-        lookahead_distance: 5.0  # m，从当前路径投影位置向前检查阻塞的弧长
-        safety_margin: 0.05      # m，路线阻塞检查在已有车体尺寸之外增加的余量
-        confirmations: 3         # 连续多个新地图快照均判为阻塞，才触发重规划
+        lookahead_distance: 4.0  # m，从当前路径投影位置向前检查阻塞的弧长
+        safety_margin: 0.02      # m，路线阻塞检查在已有车体尺寸之外增加的余量
+        confirmations: 1         # 连续多个新地图快照均判为阻塞，才触发重规划
         maximum_sample_gap: 1.0  # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
+        dynamic_avoidance_enabled: true     # 启用动态目标前瞻交会与速度场核心区提前绕行触发
+        dynamic_lookahead_distance: 3.5     # m，动态提前绕行的前向扫描弧长
+        dynamic_trigger_phi: 0.30           # 路径进入速度扩散场 phi >= 此值时触发不停顿绕行重规划
+        rolling_replan_min_distance: 0.45   # m，阻塞距离大于此值时采用行进间无停顿热重规划
     path_smoother:
       enabled: false            # 全路径联合 Minimum Jerk 平滑，失败安全回退
       timeout: 0.3             # s，受全局规划总超时共同限制
@@ -163,7 +167,7 @@ nav_executor:
       cooldown: 3.0        # s，恢复行进确认时间；期间再卡住继续计次脱困
     MPC:
       dt: 0.02                               # s，MPC 预测步长；需与控制频率一起考虑
-      horizon: 25                            # 预测步数；当前预测时域为 25 × 0.02 = 0.5 s
+      horizon: 30                            # 预测步数；当前预测时域为 30 × 0.02 = 0.6 s
       Q: [9.0, 9.0, 2.0]                     # 状态误差权重 [x, y, yaw]；当前平移项由 q_along/q_cross 替代，仅 yaw 项生效
       R: [3.0, 3.0, 0.5]                     # 速度前馈偏差权重 [vx, vy, wz]，越大越倾向参考速度
       control_delta_weight: [2.0, 2.0, 0.5]  # 相邻控制量变化权重 [vx, vy, wz]，抑制速度突变
@@ -172,9 +176,9 @@ nav_executor:
       obstacle_weight: 30.0                  # EDT 障碍软代价权重；不能替代 Footprint 硬碰撞检查
       obstacle_trust_region: 0.15            # m，每次局部线性化时预测 x/y 各自允许偏移的范围
       obstacle_iterations: 3                 # 障碍代价与安全平面重新线性化的最大迭代次数
-      dynamic_obstacle_weight: 1.0           # 动态目标 CA 时空预测软代价倍率
-      dynamic_velocity_field_weight: 0.6     # 非对称 velocity_delta 提前侧移势场权重
-      dynamic_safety_margin: 0.08            # m，针对移动目标预测轨迹的额外软安全余量
+      dynamic_obstacle_weight: 0.8           # 动态目标 CA 时空预测软代价倍率
+      dynamic_velocity_field_weight: 0.8     # 非对称 velocity_delta 提前侧移势场权重
+      dynamic_safety_margin: 0.04            # m，针对移动目标预测轨迹的额外软安全余量
       vx_min: -4.3
       vx_max: 4.3
       vy_min: -4.3
@@ -207,8 +211,8 @@ topology_planner:
   ros__parameters:
     use_sim_time: true
     TopoPlanner:
-      use_topology: false
-      topology_yaml: "1212_topo.yaml"
+      use_topology: true
+      topology_yaml: "topo27.yaml"
       allow_nearest_region_fallback: false  # 起终点不属于任何区域时，是否允许选择最近区域
       region_boundary_tolerance: 0.03       # m，识别点是否位于 Region 边界时的容差
       region_constraint_tolerance: 0.15     # m，路径区域归属复检的边界容差；不放宽障碍碰撞限制
