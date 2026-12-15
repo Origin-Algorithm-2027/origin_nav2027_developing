@@ -208,14 +208,15 @@ def generate_launch_description():
         launch_arguments={'use_fake_referee': use_fake_referee , 'self_color' : self_color}.items()
     )
 
-    gicp = IncludeLaunchDescription(
+    localization_backend = IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
-                
-                get_package_share_directory('small_gicp_localization')+'/launch/small_gicp_localization.launch.py'
+                get_package_share_directory('backend')+'/launch/backend.launch.py'
             ),
             launch_arguments={
                 'pcd_file': os.path.join(bringup_dir, 'map', 'rmuc_2027.pcd'),
                 'use_sim_time': 'true',
+                'auto_initial_pose': 'true',
+                'map_min_z': '0.02',
             }.items(),
         )
 
@@ -266,7 +267,7 @@ def generate_launch_description():
             self_color_yaml_cmd ,
             #modify,
             # livox_ros_driver2,  # 仿真测试禁用实车雷达驱动，由 Gazebo 提供
-            gicp,
+            localization_backend,
             # rm_serial,          # 仿真测试禁用实车串口，由 Gazebo rmoss_gz_base 接收 /cmd_vel_chassis
             # pointlio,
             ada_lio,
