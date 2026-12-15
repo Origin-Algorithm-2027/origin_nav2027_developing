@@ -75,6 +75,20 @@ odometry:
     correlation_inflation: 1.0 # experimental; account for shared neighbors/map/time during calibration
   point_time_model: IMU_DESKEW_END # IMU deskew + end-pose 6-DoF registration (with optional iterative re-deskew from immutable raw points)
   match_max_innovation_score: 100.0 # 同时刻先验创新工程门限，非标定卡方阈值
+  # Geometry & residual safeguards: block degenerate/high-residual frames from poisoning voxel_map
+  # and allow controlled recapture when a transient impact causes a prior jump but LiDAR geometry is full-rank.
+  degraded_reject_min_eigenvalue: 0.5
+  weak_subspace_min_eigenvalue: 2.0
+  weak_subspace_variance_ceiling: 10.0
+  map_update_min_geometry_eigenvalue: 2.0
+  map_update_max_dominant_axis_ratio: 0.85
+  map_update_max_cost_per_residual: 0.00018
+  map_update_recovery_clean_frames: 2
+  enable_high_quality_recapture: true
+  recapture_max_innovation_score: 500.0
+  recapture_min_geometry_eigenvalue: 5.0
+  recapture_max_dominant_axis_ratio: 0.75
+  recapture_max_cost_per_residual: 0.00016
 
   surf_res: 0.5
   log_print: false

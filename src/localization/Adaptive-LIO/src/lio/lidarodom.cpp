@@ -128,6 +128,18 @@ namespace zjloc
                 OPTION_CLAUSE(odometry_node, options_, match_max_rotation, double);
                 OPTION_CLAUSE(odometry_node, options_, max_consecutive_rejections, int);
                 OPTION_CLAUSE(odometry_node, options_, max_uncorrected_seconds, double);
+                OPTION_CLAUSE(odometry_node, options_, degraded_reject_min_eigenvalue, double);
+                OPTION_CLAUSE(odometry_node, options_, weak_subspace_min_eigenvalue, double);
+                OPTION_CLAUSE(odometry_node, options_, weak_subspace_variance_ceiling, double);
+                OPTION_CLAUSE(odometry_node, options_, map_update_min_geometry_eigenvalue, double);
+                OPTION_CLAUSE(odometry_node, options_, map_update_max_dominant_axis_ratio, double);
+                OPTION_CLAUSE(odometry_node, options_, map_update_max_cost_per_residual, double);
+                OPTION_CLAUSE(odometry_node, options_, map_update_recovery_clean_frames, int);
+                OPTION_CLAUSE(odometry_node, options_, enable_high_quality_recapture, bool);
+                OPTION_CLAUSE(odometry_node, options_, recapture_max_innovation_score, double);
+                OPTION_CLAUSE(odometry_node, options_, recapture_min_geometry_eigenvalue, double);
+                OPTION_CLAUSE(odometry_node, options_, recapture_max_dominant_axis_ratio, double);
+                OPTION_CLAUSE(odometry_node, options_, recapture_max_cost_per_residual, double);
                 OPTION_CLAUSE(odometry_node, options_, diagnostic_stride, int);
                 OPTION_CLAUSE(odometry_node, options_, ceres_max_inner_iterations, int);
                 OPTION_CLAUSE(odometry_node, options_, ceres_num_threads, int);
@@ -166,6 +178,17 @@ namespace zjloc
                     !options_.geometry.Valid() || !std::isfinite(options_.match_max_translation) || options_.match_max_translation<=0 ||
                     !std::isfinite(options_.match_max_rotation) || options_.match_max_rotation<=0 || options_.match_max_rotation>=M_PI ||
                     options_.max_consecutive_rejections<0 || !std::isfinite(options_.max_uncorrected_seconds) || options_.max_uncorrected_seconds<0 ||
+                    !std::isfinite(options_.degraded_reject_min_eigenvalue) || options_.degraded_reject_min_eigenvalue<0 ||
+                    !std::isfinite(options_.weak_subspace_min_eigenvalue) || options_.weak_subspace_min_eigenvalue<0 ||
+                    !std::isfinite(options_.weak_subspace_variance_ceiling) || options_.weak_subspace_variance_ceiling<=0 ||
+                    !std::isfinite(options_.map_update_min_geometry_eigenvalue) || options_.map_update_min_geometry_eigenvalue<0 ||
+                    !std::isfinite(options_.map_update_max_dominant_axis_ratio) || options_.map_update_max_dominant_axis_ratio<=0 || options_.map_update_max_dominant_axis_ratio>1.0 ||
+                    !std::isfinite(options_.map_update_max_cost_per_residual) || options_.map_update_max_cost_per_residual<=0 ||
+                    options_.map_update_recovery_clean_frames<0 ||
+                    !std::isfinite(options_.recapture_max_innovation_score) || options_.recapture_max_innovation_score<=0 ||
+                    !std::isfinite(options_.recapture_min_geometry_eigenvalue) || options_.recapture_min_geometry_eigenvalue<0 ||
+                    !std::isfinite(options_.recapture_max_dominant_axis_ratio) || options_.recapture_max_dominant_axis_ratio<=0 || options_.recapture_max_dominant_axis_ratio>1.0 ||
+                    !std::isfinite(options_.recapture_max_cost_per_residual) || options_.recapture_max_cost_per_residual<=0 ||
                     options_.diagnostic_stride<1 || options_.min_num_residuals<1 || options_.max_num_residuals<options_.min_num_residuals || options_.max_num_residuals>100000 ||
                     options_.max_num_iteration<1 || options_.ceres_max_inner_iterations<1 || options_.ceres_num_threads<1 ||
                     options_.min_number_neighbors<3 || options_.num_closest_neighbors<1 ||
@@ -551,17 +574,70 @@ namespace zjloc
           }
 
           reg.candidate = SafeSE3(p_frame->p_state->rotation, p_frame->p_state->translation);
+          const double min_eig = geometry_quality_.valid ? geometry_quality_.eigenvalues.minCoeff() : 0.0;
+          const double dominant_axis_ratio = sampling_coverage_.retained > 0
+                                                 ? sampling_coverage_.dominant_normal_counts.maxCoeff() /
+                                                       static_cast<double>(sampling_coverage_.retained)
+                                                 : 1.0;
+          const double cost_per_residual = match_quality_.residuals > 0
+                                               ? match_quality_.final_cost / static_cast<double>(match_quality_.residuals)
+                                               : std::numeric_limits<double>::infinity();
+
+          // Reject severely collapsed single-axis / high-residual frames before ESKF fusion or map insertion.
+          if (geometry_quality_.valid &&
+              options_.degraded_reject_min_eigenvalue > 0.0 &&
+              min_eig < options_.degraded_reject_min_eigenvalue &&
+              (dominant_axis_ratio > options_.map_update_max_dominant_axis_ratio ||
+               cost_per_residual > options_.map_update_max_cost_per_residual))
+          {
+               reg.accepted = false;
+               reg.allow_map_update = false;
+               reg.reason = "degenerate_geometry";
+               return reg;
+          }
+
           if (options_.lidar_covariance_mode == "adaptive")
           {
                const Mat6d candidate_covariance = BuildAdaptiveCovariance(geometry_quality_, options_.geometry);
                reg.observation_covariance = TransportCandidateCovariance(
                    prior.nav.GetSE3(), reg.candidate, candidate_covariance);
           }
+          else if (options_.weak_subspace_min_eigenvalue > 0.0 && geometry_quality_.valid)
+          {
+               const Mat6d inflated = InflateWeakSubspaceCovariance(
+                   reg.observation_covariance, geometry_quality_,
+                   options_.weak_subspace_min_eigenvalue,
+                   options_.weak_subspace_variance_ceiling,
+                   &reg.weak_cov_inflated);
+               if (reg.weak_cov_inflated)
+               {
+                    reg.observation_covariance = TransportCandidateCovariance(
+                        prior.nav.GetSE3(), reg.candidate, inflated);
+               }
+          }
 
           reg.accepted = AcceptMatch(match_quality_, options_.min_num_residuals, prior, reg.candidate,
                                      reg.observation_covariance, match_max_innovation_score_,
                                      reg.innovation_score, &reg.reason,
                                      options_.match_max_translation, options_.match_max_rotation);
+
+          // Controlled recapture: if an impulsive bump/contact caused an ESKF prior jump that tripped
+          // innovation_score, accept a well-constrained 6-DoF low-residual LiDAR match to prevent
+          // losing correspondence on the next frame, while blocking map insertion until clean frames confirm.
+          if (!reg.accepted && options_.enable_high_quality_recapture &&
+              reg.reason != nullptr && std::string(reg.reason) == "innovation_score" &&
+              std::isfinite(reg.innovation_score) &&
+              reg.innovation_score <= options_.recapture_max_innovation_score &&
+              geometry_quality_.valid && geometry_quality_.rank == 6 &&
+              min_eig >= options_.recapture_min_geometry_eigenvalue &&
+              dominant_axis_ratio <= options_.recapture_max_dominant_axis_ratio &&
+              cost_per_residual <= options_.recapture_max_cost_per_residual)
+          {
+               reg.accepted = true;
+               reg.recaptured = true;
+               reg.reason = "accepted_recapture";
+          }
+
           if (reg.accepted)
           {
                zjloc::common::Timer::Evaluate([&]()
@@ -573,22 +649,33 @@ namespace zjloc
                     } },
                                               "eskf_obs");
           }
+
+          reg.allow_map_update =
+              reg.accepted && !reg.recaptured && !reg.weak_cov_inflated &&
+              geometry_quality_.valid &&
+              min_eig >= options_.map_update_min_geometry_eigenvalue &&
+              dominant_axis_ratio <= options_.map_update_max_dominant_axis_ratio &&
+              cost_per_residual <= options_.map_update_max_cost_per_residual;
           return reg;
      }
 
      void lidarodom_m::LogFrameDiagnostics(const MeasureGroup &meas,
                                            const RegistrationResult &reg,
                                            const ESKFD::Snapshot &posterior,
-                                           double match_ms) const
+                                           double match_ms,
+                                           bool map_update_allowed) const
      {
           const double candidate_posterior_dp = (reg.candidate.translation() - posterior.nav.p_).norm();
           const double candidate_posterior_dr = (posterior.nav.R_.inverse() * reg.candidate.so3()).log().norm();
-          if (index_frame % options_.diagnostic_stride == 0 || !reg.accepted || reg.seed)
+          const double reported_cost_before =
+              match_quality_.residuals > 0 ? match_quality_.first_iter_initial_cost : match_quality_.initial_cost;
+          if (index_frame % options_.diagnostic_stride == 0 || !reg.accepted || reg.seed ||
+              reg.recaptured || reg.weak_cov_inflated || !map_update_allowed)
           {
                LOG(INFO) << "lio_quality stamp=" << std::setprecision(16) << meas.lidar_end_time_
                          << " accepted=" << reg.accepted << " seed=" << reg.seed
                          << " support=" << match_quality_.residuals
-                         << " cost_before=" << match_quality_.initial_cost
+                         << " cost_before=" << reported_cost_before
                          << " cost_after=" << match_quality_.final_cost
                          << " reason=" << reg.reason
                          << " geometry_rank=" << geometry_quality_.rank
@@ -605,6 +692,8 @@ namespace zjloc
                          << " match_ms=" << match_ms
                          << " candidate_posterior_dp=" << candidate_posterior_dp
                          << " candidate_posterior_dr=" << candidate_posterior_dr
+                         << " map_update=" << map_update_allowed
+                         << " weak_cov=" << reg.weak_cov_inflated
                          << " sequence=" << state_sequence_
                          << " last_accepted=" << last_accepted_lidar_stamp_
                          << " imu_degraded_total_s=" << (last_imu_ ? last_imu_->quality_.degraded_total_seconds : 0.0);
@@ -786,16 +875,37 @@ namespace zjloc
                RegisterCommittedPoints(posterior.nav.GetSE3(), p_frame->point_surf);
           }
 
+          bool allow_map_update = reg.allow_map_update;
+          if (!reg.accepted)
+          {
+               allow_map_update = false;
+               map_update_holdoff_frames_ =
+                   std::max(map_update_holdoff_frames_, options_.map_update_recovery_clean_frames);
+          }
+          else if (!reg.seed)
+          {
+               if (!reg.allow_map_update)
+               {
+                    map_update_holdoff_frames_ =
+                        std::max(map_update_holdoff_frames_, options_.map_update_recovery_clean_frames);
+               }
+               else if (map_update_holdoff_frames_ > 0)
+               {
+                    --map_update_holdoff_frames_;
+                    allow_map_update = false;
+               }
+          }
+
           const double match_ms = std::chrono::duration<double, std::milli>(
                                       std::chrono::steady_clock::now() - match_start)
                                       .count();
-          LogFrameDiagnostics(meas, reg, posterior, match_ms);
+          LogFrameDiagnostics(meas, reg, posterior, match_ms, allow_map_update);
 
           // 5. Maintain map/cloud products on accepted frames, or check lock-loss fault on rejection.
           if (reg.accepted)
           {
                zjloc::common::Timer::Evaluate([&]()
-                                              { poseEstimation(p_frame.get(), p_frame_aux_publish_only.get()); },
+                                              { poseEstimation(p_frame.get(), p_frame_aux_publish_only.get(), allow_map_update); },
                                               "poseEstimate");
           }
           else
@@ -822,7 +932,8 @@ namespace zjloc
           index_frame++;
      }
 
-     void lidarodom_m::poseEstimation(cloudFrame *p_frame, cloudFrame *p_frame_aux_publish_only)
+     void lidarodom_m::poseEstimation(cloudFrame *p_frame, cloudFrame *p_frame_aux_publish_only,
+                                      bool allow_map_update)
      {
           // Called only after candidate acceptance and ESKF correction.
           // The auxiliary frame in non-fusion mode is output-only. buildFrame()
@@ -839,8 +950,8 @@ namespace zjloc
 
           const Eigen::Vector3d current_translation = current_state->translation;
           const Eigen::Quaterniond current_rotation(current_state->rotation);
-          bool should_update_map = true;
-          if (index_frame > options_.init_num_frames && has_last_map_maintenance_pose_)
+          bool should_update_map = allow_map_update;
+          if (should_update_map && index_frame > options_.init_num_frames && has_last_map_maintenance_pose_)
           {
                const double translation_delta = (current_translation - last_map_maintenance_translation_).norm();
                const double rotation_delta = (SO3(last_map_maintenance_rotation_).inverse()*SO3(current_rotation)).log().norm();
@@ -938,6 +1049,9 @@ namespace zjloc
                const Eigen::Quaterniond old_q=end_quat;
                ceres::Solver::Summary summary;
                common::Timer::Evaluate([&] { ceres::Solve(solver_options, &problem, &summary); }, "ceres_solve");
+               if (iter == 0) {
+                    match_quality_.first_iter_initial_cost = summary.initial_cost;
+               }
                match_quality_.initial_cost=summary.initial_cost;
                match_quality_.final_cost=summary.final_cost;
                if (!summary.IsSolutionUsable() || !end_t.allFinite() ||

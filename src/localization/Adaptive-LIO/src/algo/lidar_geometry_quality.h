@@ -64,4 +64,32 @@ inline Mat6d BuildAdaptiveCovariance(const LidarGeometryQuality& g,const Geometr
     Mat6d D=Mat6d::Identity();D.topLeftCorner<3,3>()*=options.reference_length;
     return D*g.directions*variances.asDiagonal()*g.directions.transpose()*D;
 }
+inline Mat6d InflateWeakSubspaceCovariance(const Mat6d& base_cov,const LidarGeometryQuality& g,
+                                           double min_eigenvalue,double weak_variance_ceiling,
+                                           bool* inflated=nullptr) {
+    if(inflated)*inflated=false;
+    if(!g.valid || !std::isfinite(min_eigenvalue) || min_eigenvalue<=0. ||
+       !std::isfinite(weak_variance_ceiling) || weak_variance_ceiling<=0.) return base_cov;
+    if(g.eigenvalues.minCoeff()>=min_eigenvalue) return base_cov;
+    Mat6d D=Mat6d::Identity();D.topLeftCorner<3,3>()*=g.reference_length;
+    Mat6d D_inv=Mat6d::Identity();D_inv.topLeftCorner<3,3>()/=g.reference_length;
+    const Mat6d base_norm=D_inv*base_cov*D_inv;
+    Mat6d result=base_cov;
+    bool changed=false;
+    for(int i=0;i<6;++i) {
+        if(g.eigenvalues[i]>=min_eigenvalue) continue;
+        const Vec6d v=g.directions.col(i);
+        const double base_var=std::max(1e-12,(v.transpose()*base_norm*v)(0,0));
+        const double ratio=min_eigenvalue/std::max(g.eigenvalues[i],1e-6);
+        const double target_var=std::min(weak_variance_ceiling,base_var*ratio*ratio);
+        if(target_var>base_var) {
+            const Vec6d u=D*v;
+            result.noalias()+=(target_var-base_var)*(u*u.transpose());
+            changed=true;
+        }
+    }
+    result=0.5*(result+result.transpose());
+    if(inflated)*inflated=changed;
+    return result;
+}
 } // namespace zjloc

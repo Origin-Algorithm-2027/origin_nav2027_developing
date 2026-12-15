@@ -101,5 +101,19 @@ int main(){try {
     ESKFD strong,weak;strong.RestoreSnapshot(prior);weak.RestoreSnapshot(prior);Mat6d weakR=fixed;weakR(0,0)=100;
     strong.ObserveSE3(candidate,fixed);weak.ObserveSE3(candidate,weakR);
     require(std::abs(weak.GetNominalState().p_.x()-prior.nav.p_.x())<std::abs(strong.GetNominalState().p_.x()-prior.nav.p_.x()),"weak direction not suppressed");
-    std::cout<<"PASS false-full-rank guard, squared residual weight, Huber IRLS, weak-direction attenuation\n";
+    // Weak-subspace inflation leaves healthy full-rank scenes untouched and inflates collapsed axes cleanly.
+    bool inflated=false;
+    const Mat6d untouched=InflateWeakSubspaceCovariance(fixed,balanced,2.0,10.0,&inflated);
+    require(!inflated && (untouched-fixed).norm()<1e-12,"healthy scene covariance unexpectedly inflated");
+    std::vector<LidarCorrespondence> single_plane;
+    for(int a=-3;a<=3;++a)for(int b=-3;b<=3;++b)
+        single_plane.push_back({Vec3d(2.,a*.4,b*.5),Vec3d(2.,a*.4,b*.5),Vec3d::UnitX(),1.});
+    const auto deg_g=EvaluateLidarGeometry(single_plane,Mat3d::Identity(),Vec3d::Zero(),1.);
+    const Mat6d inflated_cov=InflateWeakSubspaceCovariance(fixed,deg_g,2.0,10.0,&inflated);
+    Mat6d checked_inflated;
+    require(inflated && ValidateObservationCovariance(inflated_cov,checked_inflated),"inflated covariance not SPD");
+    const double weak_var=(deg_g.directions.col(0).transpose()*inflated_cov*deg_g.directions.col(0))(0,0);
+    const double strong_var=(deg_g.directions.col(5).transpose()*inflated_cov*deg_g.directions.col(5))(0,0);
+    require(weak_var>5.0 && std::abs(strong_var-fixed(0,0))<1e-9,"weak/strong subspace inflation bounds");
+    std::cout<<"PASS false-full-rank guard, squared residual weight, Huber IRLS, weak-direction attenuation & inflation\n";
 } catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;} }
