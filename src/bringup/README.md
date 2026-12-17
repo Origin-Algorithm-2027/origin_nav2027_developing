@@ -18,7 +18,7 @@ ros2 launch bringup startup.launch.py
 | 节点 / launch | 作用 |
 | --- | --- |
 | `livox_ros_driver2/msg_MID360_launch.py` | 启 MID360 雷达驱动 |
-| `backend/backend.launch.py` | 全局定位，默认 GTSAM，仿真自动用出生点初值（实车等待 /initialpose），UWB 关闭 |
+| `backend/backend.launch.py` | 全局定位，默认 GTSAM，实车等待 `/initialpose`（仿真可设 `auto_initial_pose:=true` 自动用出生点初值），UWB 关闭 |
 | `adaptive_lio/run.launch.py` | 激光惯性里程计，发布 `/odom` 与 TF |
 | `modify_map_to_odom/modify.launch.py` | 建立 `map` 与 `odom` 的关系 |
 | `bringup/tf.launch.py` | 广播 `aft_mapped→livox_frame`、`map→buff`、`map→outpost` |

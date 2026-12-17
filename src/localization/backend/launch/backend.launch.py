@@ -17,15 +17,13 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "pcd_file",
                 description="Absolute path of the target PCD map",
-                default_value=PathJoinSubstitution(
-                    [FindPackageShare("bringup"), "map", "rmuc_2027.pcd"]
-                ),
+                default_value="/home/sb/nav2027_origin/2026_12_03.pcd",
             ),
             DeclareLaunchArgument(
                 "cloud_topic",
                 default_value="/livox/scan",
             ),
-            DeclareLaunchArgument("use_sim_time", default_value="true"),
+            DeclareLaunchArgument("use_sim_time", default_value="false"),
             DeclareLaunchArgument("auto_initial_pose", default_value="false"),
             DeclareLaunchArgument(
                 "map_min_z",

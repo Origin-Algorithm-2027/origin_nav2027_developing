@@ -113,8 +113,8 @@
     enable_tf_modify: true
     auto_initial_pose: false  # 仿真通过 launch 覆写为 true，自动用下方出生点 X/Y/Rotation 初始化
     modify_shared_memory_key: direction
-    # rmuc_2027 Gazebo spawn pose (实车为 X=-10.398292617797852, Y=-0.8144226789474487)
-    X: 3.4
-    Y: 9.5
+    # 实车出生点坐标 (rmuc_2027 Gazebo 为 X=3.4, Y=9.5)
+    X: -10.398292617797852
+    Y: -0.8144226789474487
     Rotation: 0.0
 
