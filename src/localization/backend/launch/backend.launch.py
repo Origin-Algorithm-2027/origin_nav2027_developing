@@ -26,6 +26,12 @@ def generate_launch_description():
             DeclareLaunchArgument("use_sim_time", default_value="false"),
             DeclareLaunchArgument("auto_initial_pose", default_value="false"),
             DeclareLaunchArgument(
+                "config_file",
+                default_value=PathJoinSubstitution(
+                    [FindPackageShare("backend"), "config", "backend.yaml"]
+                ),
+            ),
+            DeclareLaunchArgument(
                 "map_min_z",
                 # Filter out the solid STL underside slab at z=-0.06m in rmuc_2027.pcd
                 default_value="0.02",

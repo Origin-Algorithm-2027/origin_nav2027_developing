@@ -14,11 +14,13 @@ import os
 def generate_launch_description():
     bringup_dir = get_package_share_directory('bringup')
     region_behavior_dir = get_package_share_directory('region_behavior')
-    nav_params_file = os.path.join(bringup_dir, 'params', 'params.yaml')
     globol_config = os.path.join(bringup_dir, 'params', 'global_config.yaml')
 
     with open(globol_config,'r') as f:
         global_params = yaml.safe_load(f)
+    is_sim = bool(global_params.get('sim', False))
+    sim_str = 'true' if is_sim else 'false'
+    nav_params_file = os.path.join(bringup_dir, 'params', 'params_sim.yaml' if is_sim else 'params.yaml')
     use_fake_referee_yaml = global_params.get('use_fake_referee',True)
     self_color_yaml = str(global_params.get('self_color','red')).lower()
 
@@ -26,7 +28,7 @@ def generate_launch_description():
     rviz_name = global_params.get('rviz', 'default_view.rviz')
     rviz_path = os.path.join(bringup_dir, 'rviz', rviz_name)
 
-    map_name = global_params.get('map', '601_left.yaml')
+    map_name = global_params.get('map_sim', global_params.get('map', '601_left.yaml')) if is_sim else global_params.get('map', '601_left.yaml')
     map_path = os.path.join(bringup_dir, 'map', map_name)
 
     # region_map 仍按红蓝二选一
@@ -82,6 +84,7 @@ def generate_launch_description():
             get_package_share_directory('bringup')+"/launch/tf.launch.py"
         ),
         launch_arguments = {
+            'sim': sim_str,
             'buff_x': str(buff_red_x) if self_color_yaml == 'red' else str(buff_blue_x),
             'buff_y': str(buff_red_y) if self_color_yaml == 'red' else str(buff_blue_y),
             'outpost_x': str(outpost_red_x) if self_color_yaml == 'red' else str(outpost_blue_x),
@@ -113,7 +116,14 @@ def generate_launch_description():
     ada_lio = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('adaptive_lio')+"/launch/run.launch.py"
-        )
+        ),
+        launch_arguments={
+            'adaptive_lio_cfg_dir': os.path.join(
+                get_package_share_directory('adaptive_lio'),
+                'config',
+                'mapping_m_sim.yaml' if is_sim else 'mapping_m.yaml',
+            ),
+        }.items()
     )
 
 
@@ -182,7 +192,7 @@ def generate_launch_description():
             get_package_share_directory('map_server'), 'launch', 'map_server.launch.py')),
         launch_arguments={
             'map': map_path,
-            'use_sim_time': 'false',
+            'use_sim_time': sim_str,
             'params_file': nav_params_file,
         }.items(),
     )
@@ -206,12 +216,19 @@ def generate_launch_description():
         launch_arguments={'use_fake_referee': use_fake_referee , 'self_color' : self_color}.items()
     )
 
+    backend_dir = get_package_share_directory('backend')
     localization_backend = IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(
-                
-                get_package_share_directory('backend')+'/launch/backend.launch.py'
-            )
-        )
+        PythonLaunchDescriptionSource(
+            os.path.join(backend_dir, 'launch', 'backend.launch.py')
+        ),
+        launch_arguments={
+            'config_file': os.path.join(backend_dir, 'config', 'backend_sim.yaml' if is_sim else 'backend.yaml'),
+            'pcd_file': os.path.join(bringup_dir, 'map', 'rmuc_2027.pcd') if is_sim else '/home/sb/nav2027_origin/2026_12_03.pcd',
+            'use_sim_time': sim_str,
+            'auto_initial_pose': sim_str,
+            'map_min_z': '0.02',
+        }.items()
+    )
 
 
     state = Node(
@@ -259,9 +276,9 @@ def generate_launch_description():
             use_fake_referee_cmd,
             self_color_yaml_cmd ,
             #modify,
-            livox_ros_driver2,
+            *([livox_ros_driver2] if not is_sim else []),
             localization_backend,
-            rm_serial,
+            *([rm_serial] if not is_sim else []),
             # pointlio,
             ada_lio,
             container,

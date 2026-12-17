@@ -2,10 +2,13 @@ from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription
 from launch.substitutions import LaunchConfiguration
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import UnlessCondition
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
 def generate_launch_description():
+    sim = LaunchConfiguration('sim', default='false')
+    sim_cmd = DeclareLaunchArgument('sim', default_value='false', description='Simulation mode')
     buff_x = LaunchConfiguration('buff_x')
     buff_y = LaunchConfiguration('buff_y')
     outpost_x = LaunchConfiguration('outpost_x')
@@ -47,6 +50,7 @@ def generate_launch_description():
     )
 
     aft_mapped_to_base_link_node = Node(
+        condition=UnlessCondition(sim),
         package='tf2_ros',
         executable='static_transform_publisher',
         name='aft_mapped_to_base_link',
@@ -91,12 +95,13 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        sim_cmd,
         buff_x_cmd,
         buff_y_cmd,
         outpost_x_cmd,
         outpost_y_cmd,
         # base_link_to_livox_node,
-        # aft_mapped_to_base_link_node,  # 仿真由 Gazebo robot_state_publisher 广播倾斜的 livox_frame
+        aft_mapped_to_base_link_node,  # 实车启用；仿真(sim=true)由 Gazebo robot_state_publisher 广播
         # map_to_odom_node,
         map_to_buff_node,
         map_to_outpost_node,

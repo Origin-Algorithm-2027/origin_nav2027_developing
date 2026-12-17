@@ -1,9 +1,12 @@
 # Global configuration parameters for the robot system
+sim: false  # true: Gazebo 仿真模式; false: 实车模式
+
 self_color: red
 use_fake_referee: false
 
 rviz: default_view.rviz
-map: rmuc_2027.yaml # 仿真地图（实车为 1212.yaml）
+map: 1212.yaml         # 实车地图
+map_sim: rmuc_2027.yaml  # 仿真地图 (sim=true 时使用)
 
 # region_map 保留红蓝（区域语义图按半场划分，红蓝不对称）
 region_map:
