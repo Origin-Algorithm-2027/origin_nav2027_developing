@@ -18,9 +18,17 @@ public:
     double yaw_rate,
     bool track_yaw,
     const std::vector<std::pair<double, double>> & connector_ranges = {},
-    double connector_speed = 0.8);
+    double connector_speed = 0.8,
+    double max_lateral_acceleration = 2.5,
+    const Eigen::Vector2d & initial_velocity = Eigen::Vector2d::Zero(),
+    double end_speed_hint = 0.0);
 
   ReferencePoint sample(double time) const;
+  void sampleKinematics(
+    double time,
+    Eigen::Vector2d & pos,
+    Eigen::Vector2d & vel,
+    Eigen::Vector2d & acc) const;
 
   double nearestTime(
     const State & state,

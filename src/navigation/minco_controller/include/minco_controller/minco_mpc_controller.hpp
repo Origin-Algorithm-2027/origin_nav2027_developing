@@ -7,6 +7,7 @@
 
 #include "minco_controller/mpc_solver.hpp"
 #include "minco_controller/path_trajectory.hpp"
+#include "minco_controller/timed_trajectory.hpp"
 #include "minco_controller/trajectory_safety.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
@@ -49,8 +50,34 @@ public:
     const double recovery_speed = 0,
     const double recovery_acceleration = 0,
     const std::vector<std::pair<double, double>> & connector_ranges = {},
-    const bool seamless = false
+    const bool seamless = false,
+    const Eigen::Vector2d & initial_velocity = Eigen::Vector2d::Zero()
   );
+  // 与 PathTrajectory 严格互斥：直接消费 L3 连续时空轨迹，禁止二次梯形重参数化。
+  void setTimedTrajectory(
+    std::shared_ptr<const TimedTrajectory> trajectory,
+    bool seamless = false
+  );
+  bool hasTimedTrajectory() const {return timed_trajectory_ != nullptr && timed_trajectory_->valid();}
+  std::shared_ptr<const TimedTrajectory> activeTimedTrajectory() const {return timed_trajectory_;}
+  // 采样当前执行轨迹在未来 ROS 时刻 ros_time_ns 处的名义运动状态 (map 系 p, v, a)，用于未来锚点热切。
+  bool sampleCurrentReference(
+    int64_t ros_time_ns,
+    Eigen::Vector2d & pos,
+    Eigen::Vector2d & vel,
+    Eigen::Vector2d & acc
+  ) const;
+  // 校验当前执行轨迹从 from_ros_ns 到 to_ros_ns（及末尾制动包络）在指定地图快照上是否安全。
+  bool checkCurrentTrajectorySafeUntil(
+    const map_server::MapView & snapshot,
+    const map_server::Footprint & footprint,
+    int64_t from_ros_ns,
+    int64_t to_ros_ns,
+    double robot_yaw
+  ) const;
+  double maxLateralAcceleration() const {return max_lateral_acceleration_;}
+  double normalBrakingDeceleration() const {return normal_braking_deceleration_;}
+  double controlDelay() const {return control_delay_;}
   void setVelocityFieldOptions(const map_server::VelocityFieldOptions & options);
   // 必须在停稳、设置 Recovery 路径后传入冻结的初始接触状态
   void setRecoveryContacts(const RecoveryContacts & contacts);
@@ -78,8 +105,13 @@ private:
   MPCConfig config_;
   std::unique_ptr<MpcSolver> solver_;
   PathTrajectory trajectory_;
+  std::shared_ptr<const TimedTrajectory> timed_trajectory_;
+  int64_t last_sample_ros_ns_{0};
   std::string plan_frame_;
   double reference_speed_{0.6}, reference_acceleration_{1.0}, reference_yaw_rate_{1.0};
+  double max_lateral_acceleration_{2.5};
+  bool normal_braking_check_enabled_{true};
+  double normal_braking_deceleration_{4.5};
   double control_delay_{0.10}, output_delay_{0.025};
   double deadzone_{0.02}, velocity_noise_threshold_{0.03}, fixed_wz_{0.0};
   double progress_time_{0.0}, collision_margin_{0.02};

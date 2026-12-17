@@ -829,6 +829,59 @@ public:
     }
   }
 
+  // 正常行驶分支显式制动包络检查：验证自车在 latency 反应延迟后按保守减速度制动至停稳的全过程，
+  // 同时覆盖静态轮廓连续扫掠与移动障碍阻尼 CA 预测时空碰撞。
+  void checkNormalBrakingMotion(
+    const State & start,
+    double latency,
+    double braking,
+    double alpha,
+    double start_time,
+    const std::string & stage) const
+  {
+    if (!finite(start) || !Eigen::Vector3d(start.vx, start.vy, start.omega).allFinite() ||
+      !std::isfinite(latency) || latency < 0.0 || !std::isfinite(braking) || braking <= 0.0 ||
+      !std::isfinite(alpha) || alpha <= 0.0 || !std::isfinite(start_time) || start_time < 0.0)
+    {
+      throw std::invalid_argument(stage + "：正常制动包络参数无效");
+    }
+    const double speed = std::hypot(start.vx, start.vy);
+    const double omega_abs = std::abs(start.omega);
+    if (speed < 0.10 && omega_abs < 0.10) {
+      return;
+    }
+    const double stop_time = std::max(speed / braking, omega_abs / alpha);
+    const double duration = latency + stop_time;
+    const double travel = speed * latency + 0.5 * speed * speed / braking +
+      vertex_extent_ * (omega_abs * latency + 0.5 * omega_abs * omega_abs / alpha);
+    // 兼顾计算效率与安全性：每步弧长约 0.12 m（最多 32 步），由连续扫掠 checkMotion 覆盖步间几何。
+    const int steps = std::clamp(
+      static_cast<int>(std::ceil(travel / 0.12)), 2, 32);
+    const auto distance = [latency](double t, double velocity, double decel) {
+        const double coast = std::min(t, latency);
+        const double brake = std::min(std::max(0.0, t - latency), std::abs(velocity) / decel);
+        return velocity * coast + std::copysign(
+          std::abs(velocity) * brake - 0.5 * decel * brake * brake, velocity);
+      };
+    State previous = start;
+    double prev_t = start_time;
+    for (int i = 1; i <= steps; ++i) {
+      const double local_t = duration * static_cast<double>(i) / static_cast<double>(steps);
+      State pose = start;
+      const double trans = distance(local_t, speed, braking);
+      if (speed > 1e-9) {
+        pose.x += (start.vx / speed) * trans;
+        pose.y += (start.vy / speed) * trans;
+      }
+      pose.yaw += distance(local_t, start.omega, alpha);
+      checkMotion(previous, pose, stage);
+      const double cur_t = start_time + local_t;
+      checkDynamicMotion(previous, pose, prev_t, cur_t, stage);
+      previous = pose;
+      prev_t = cur_t;
+    }
+  }
+
   void checkPose(const State & state, const std::string & stage) const
   {
     checkMotion(state, state, stage);

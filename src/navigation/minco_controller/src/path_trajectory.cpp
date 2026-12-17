@@ -11,8 +11,7 @@ namespace
 {
 double wrap(double angle) {return std::atan2(std::sin(angle), std::cos(angle));}
 
-// MPC 曲率降速
-constexpr double kMaxLateralAcceleration = 1.0;  // 最大允许向心加速度，决定弯道速度上限
+// MPC 曲率降速默认常量（最大向心加速度已参数化传入）
 constexpr double kCurvatureWindow = 0.35;        // 估计曲率时，前后各取多远的路径点
 constexpr double kCurvatureEpsilon = 1e-4;       // 小于该曲率就不启用曲率限速
 constexpr double kLocalNearestSearchArc = 2.0;   // nearestTime 局部前向弧长窗口，避免自交/发夹弯跳点
@@ -27,13 +26,18 @@ void PathTrajectory::setPath(
   double yaw_rate,
   bool track_yaw,
   const std::vector<std::pair<double, double>> & connector_ranges,
-  double connector_speed)
+  double connector_speed,
+  double max_lateral_acceleration,
+  const Eigen::Vector2d & initial_velocity,
+  double end_speed_hint)
 {
   clear();
 
   if (points.empty() || !std::isfinite(speed) || speed <= 0.0 ||
     !std::isfinite(acceleration) || acceleration <= 0.0 ||
-    !std::isfinite(yaw_rate) || yaw_rate <= 0.0)
+    !std::isfinite(yaw_rate) || yaw_rate <= 0.0 ||
+    !std::isfinite(max_lateral_acceleration) || max_lateral_acceleration <= 0.0 ||
+    !initial_velocity.allFinite() || !std::isfinite(end_speed_hint) || end_speed_hint < 0.0)
   {
     throw std::invalid_argument("局部参考路径或参考运动上限无效");
   }
@@ -91,12 +95,25 @@ void PathTrajectory::setPath(
     return prev.position + ratio * (next.position - prev.position);
   };
 
+  // 计算起点二维初速度沿首段切向的可行投影，热切轨时不再强行归零。
+  double v0 = 0.0;
+  for (size_t i = 1; i < knots_.size(); ++i) {
+    const Eigen::Vector2d d = knots_[i].position - knots_[0].position;
+    const double norm = d.norm();
+    if (norm > 1e-6) {
+      v0 = std::clamp(initial_velocity.dot(d / norm), 0.0, speed);
+      break;
+    }
+  }
+  const double v_end = std::clamp(end_speed_hint, 0.0, speed);
+
   size_t left_idx = 0;
   size_t right_idx = 0;
   for (size_t i = 0; i < knots_.size(); ++i) {
     auto & knot = knots_[i];
-    knot.speed = std::min(speed, std::sqrt(2.0 * acceleration *
-        std::max(0.0, std::min(knot.distance, length - knot.distance))));
+    const double start_ramp = std::sqrt(v0 * v0 + 2.0 * acceleration * std::max(0.0, knot.distance));
+    const double end_ramp = std::sqrt(v_end * v_end + 2.0 * acceleration * std::max(0.0, length - knot.distance));
+    knot.speed = std::min({speed, start_ramp, end_ramp});
 
     const double s = knot.distance;
     const Eigen::Vector2d p0 = interpolateWithHint(std::max(0.0, s - kCurvatureWindow), left_idx);
@@ -111,7 +128,7 @@ void PathTrajectory::setPath(
       const double cross = a.x() * c.y() - a.y() * c.x();
       const double curvature = 2.0 * std::abs(cross) / denominator;
       if (std::isfinite(curvature) && curvature > kCurvatureEpsilon) {
-        const double curve_speed = std::sqrt(kMaxLateralAcceleration / curvature);
+        const double curve_speed = std::sqrt(max_lateral_acceleration / curvature);
         knot.speed = std::min(knot.speed, curve_speed);
       }
     }
@@ -288,6 +305,32 @@ ReferencePoint PathTrajectory::sample(double time) const
     result.yaw_rate = (b.yaw - a.yaw) / dt;
   }
   return result;
+}
+
+void PathTrajectory::sampleKinematics(
+  double time,
+  Eigen::Vector2d & pos,
+  Eigen::Vector2d & vel,
+  Eigen::Vector2d & acc) const
+{
+  const auto pt = sample(time);
+  pos = pt.pos;
+  vel = pt.vel;
+  acc.setZero();
+  if (empty() || knots_.size() <= 1 || time >= duration()) {
+    return;
+  }
+  const double clamped = std::max(0.0, time);
+  const auto next = std::upper_bound(knots_.begin(), knots_.end(), clamped,
+    [](double value, const Knot & knot) {return value < knot.time;});
+  const auto & a = *(next - 1);
+  const auto & b = *next;
+  const double dt = b.time - a.time;
+  const double ds = b.distance - a.distance;
+  if (dt > 1e-9 && ds > 1e-9) {
+    const double a_tangential = (b.speed - a.speed) / dt;
+    acc = (b.position - a.position) * (a_tangential / ds);
+  }
 }
 
 
