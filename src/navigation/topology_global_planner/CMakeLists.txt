@@ -92,5 +92,14 @@ ament_export_dependencies(
   std_msgs
 )
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_regional_fmm test/test_regional_fmm.cpp)
+  if(TARGET test_regional_fmm)
+    target_link_libraries(test_regional_fmm ${TOPO_LIB_NAME})
+    ament_target_dependencies(test_regional_fmm
+      rclcpp map_server nav_msgs geometry_msgs tf2 tf2_ros tf2_geometry_msgs)
+  endif()
+endif()
 
 ament_package()

@@ -35,10 +35,32 @@ TopologyPlan TopologyGlobalPlanner::makePortalOptimizedTopologyPath(
                             const std::string & region,
                             grid::GoalPolicy goal_policy) {
     Segment segment;
+    segment.type = SegmentType::NORMAL;
+    segment.region_id = region;
+    grid::SearchROI region_roi;
+    const grid::SearchROI * roi_ptr = nullptr;
+    if (costmap_ && costmap_->ready()) {
+      const auto & g = costmap_->geometry();
+      if (const auto * cached = getRegionMask(region, g)) {
+        unsigned int sx = 0, sy = 0, tx = 0, ty = 0;
+        if (costmap_->worldToCell(current.pose.position.x, current.pose.position.y, sx, sy) &&
+            costmap_->worldToCell(target.pose.position.x, target.pose.position.y, tx, ty) &&
+            cached->mask[static_cast<size_t>(sy) * g.width + sx] != 0 &&
+            cached->mask[static_cast<size_t>(ty) * g.width + tx] != 0)
+        {
+          region_roi.min_x = cached->min_x;
+          region_roi.min_y = cached->min_y;
+          region_roi.max_x = cached->max_x;
+          region_roi.max_y = cached->max_y;
+          region_roi.region_mask = &cached->mask;
+          roi_ptr = &region_roi;
+        }
+      }
+    }
     segment.path = makeInnerPlannerPath(current, target, goal_policy,
       [this, &region](const auto & candidate) {
         return pathInsideRegionWithTolerance(candidate, region, region_constraint_tolerance_);
-      });
+      }, roi_ptr);
     if (segment.path.poses.empty() ||
         !pathInsideRegionWithTolerance(segment.path, region, region_constraint_tolerance_))
     {

@@ -38,6 +38,8 @@ struct Segment
 {
   SegmentType type{SegmentType::NORMAL};
   nav_msgs::msg::Path path;
+  // NORMAL 段所属拓扑区域 ID（L2 区域独立重规划使用）
+  std::string region_id;
   std::string connector_id;
   std::string action;
   geometry_msgs::msg::PoseStamped wait_pose;
@@ -46,6 +48,13 @@ struct Segment
   std::string from_region;
   std::string to_region;
   double corridor_half_width{0.8};
+};
+
+struct RegionalReplanOptions
+{
+  bool use_local_window{true};
+  double local_window_lookahead_m{8.0};
+  double local_window_margin_m{3.0};
 };
 
 struct TopologyPlan

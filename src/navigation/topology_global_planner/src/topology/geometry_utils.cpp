@@ -285,18 +285,19 @@ bool TopologyGlobalPlanner::validateSmoothedPlan(
         return false;
       }
     } else {
-      // 按相邻通道确定区域
-      // 避免重叠区域的归属发生变化
-      std::string region;
-      if (i > 0 && reference.segments[i - 1].type == SegmentType::CONNECTOR) {
-        region = reference.segments[i - 1].to_region;
-      } else if (i + 1 < reference.segments.size() &&
-                 reference.segments[i + 1].type == SegmentType::CONNECTOR)
-      {
-        region = reference.segments[i + 1].from_region;
-      } else {
-        const auto & p = original.path.poses[original.path.poses.size() / 2].pose.position;
-        region = findRegion(p.x, p.y);
+      // 优先使用显式记录的 region_id，否则按相邻通道推导区域。
+      std::string region = original.region_id;
+      if (region.empty()) {
+        if (i > 0 && reference.segments[i - 1].type == SegmentType::CONNECTOR) {
+          region = reference.segments[i - 1].to_region;
+        } else if (i + 1 < reference.segments.size() &&
+                   reference.segments[i + 1].type == SegmentType::CONNECTOR)
+        {
+          region = reference.segments[i + 1].from_region;
+        } else {
+          const auto & p = original.path.poses[original.path.poses.size() / 2].pose.position;
+          region = findRegion(p.x, p.y);
+        }
       }
       if (!pathInsideRegionWithTolerance(segment.path, region, region_constraint_tolerance_)) {
         return false;
@@ -304,6 +305,81 @@ bool TopologyGlobalPlanner::validateSmoothedPlan(
     }
   }
   return true;
+}
+
+void TopologyGlobalPlanner::ensureRegionMaskCache(const map_server::GridGeometry & g) const
+{
+  if (mask_cache_geometry_ && *mask_cache_geometry_ == g && !region_masks_.empty()) {
+    return;
+  }
+  region_masks_.clear();
+  mask_cache_geometry_ = g;
+  const int width = static_cast<int>(g.width);
+  const int height = static_cast<int>(g.height);
+  const size_t count = g.size();
+  const double tol = std::max(0.0, region_constraint_tolerance_);
+
+  for (const auto & region : regions_) {
+    if (region.polygon.size() < 3) {
+      continue;
+    }
+    double min_wx = std::numeric_limits<double>::infinity();
+    double min_wy = std::numeric_limits<double>::infinity();
+    double max_wx = -std::numeric_limits<double>::infinity();
+    double max_wy = -std::numeric_limits<double>::infinity();
+    for (const auto & pt : region.polygon) {
+      min_wx = std::min(min_wx, pt.x);
+      min_wy = std::min(min_wy, pt.y);
+      max_wx = std::max(max_wx, pt.x);
+      max_wy = std::max(max_wy, pt.y);
+    }
+    const double pad = tol + g.resolution * 2.0;
+    const int bx0 = std::clamp(
+      static_cast<int>(std::floor((min_wx - pad - g.origin_x) / g.resolution)), 0, width - 1);
+    const int by0 = std::clamp(
+      static_cast<int>(std::floor((min_wy - pad - g.origin_y) / g.resolution)), 0, height - 1);
+    const int bx1 = std::clamp(
+      static_cast<int>(std::ceil((max_wx + pad - g.origin_x) / g.resolution)), 0, width - 1);
+    const int by1 = std::clamp(
+      static_cast<int>(std::ceil((max_wy + pad - g.origin_y) / g.resolution)), 0, height - 1);
+
+    CachedRegionMask cached;
+    cached.mask.assign(count, 0);
+    cached.min_x = width;
+    cached.min_y = height;
+    cached.max_x = -1;
+    cached.max_y = -1;
+    for (int y = by0; y <= by1; ++y) {
+      const double wy = g.origin_y + (static_cast<double>(y) + 0.5) * g.resolution;
+      const size_t row = static_cast<size_t>(y) * g.width;
+      for (int x = bx0; x <= bx1; ++x) {
+        const double wx = g.origin_x + (static_cast<double>(x) + 0.5) * g.resolution;
+        if (pointInPolygon(wx, wy, region.polygon) ||
+            pointOnPolygonBoundary(wx, wy, region.polygon, tol))
+        {
+          cached.mask[row + static_cast<size_t>(x)] = 1;
+          cached.min_x = std::min(cached.min_x, x);
+          cached.min_y = std::min(cached.min_y, y);
+          cached.max_x = std::max(cached.max_x, x);
+          cached.max_y = std::max(cached.max_y, y);
+        }
+      }
+    }
+    if (cached.max_x >= cached.min_x && cached.max_y >= cached.min_y) {
+      region_masks_.emplace(region.id, std::move(cached));
+    }
+  }
+}
+
+const TopologyGlobalPlanner::CachedRegionMask * TopologyGlobalPlanner::getRegionMask(
+  const std::string & region_id, const map_server::GridGeometry & geometry) const
+{
+  if (region_id.empty() || !use_topology_) {
+    return nullptr;
+  }
+  ensureRegionMaskCache(geometry);
+  const auto it = region_masks_.find(region_id);
+  return (it != region_masks_.end()) ? &it->second : nullptr;
 }
 
 }

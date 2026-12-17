@@ -27,12 +27,14 @@ void TopologyGlobalPlanner::setYaw(geometry_msgs::msg::PoseStamped & pose, doubl
 nav_msgs::msg::Path TopologyGlobalPlanner::makeInnerPlannerPath(
   const geometry_msgs::msg::PoseStamped & start,
   const geometry_msgs::msg::PoseStamped & goal,
-  grid::GoalPolicy goal_policy, grid::GridPlanner::PathValidator topology_valid)
+  grid::GoalPolicy goal_policy, grid::GridPlanner::PathValidator topology_valid,
+  const grid::SearchROI * roi)
 {
   if (!grid_planner_) {
     throw std::runtime_error("GridPlanner is not initialized");
   }
-  auto path = grid_planner_->plan(start, goal, goal_policy, cancel_checker_, std::move(topology_valid));
+  auto path = grid_planner_->plan(
+    start, goal, goal_policy, cancel_checker_, std::move(topology_valid), roi);
 
   if (!path.poses.empty()) {
     if (path.header.frame_id.empty()) {
