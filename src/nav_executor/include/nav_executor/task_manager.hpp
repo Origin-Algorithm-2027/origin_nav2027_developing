@@ -3,12 +3,16 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <stdexcept>
 #include <vector>
 
+#include <Eigen/Core>
+
 #include "geometry_msgs/msg/pose_stamped.hpp"
+#include "minco_controller/timed_trajectory.hpp"
 #include "topology_global_planner/topology_plan.hpp"
 
 namespace nav_executor
@@ -111,19 +115,54 @@ struct ReplanEvent
   unsigned int blocked_checks{0};
 };
 
+enum class PlanningScope
+{
+  GLOBAL_L1,
+  REGIONAL_L2
+};
+
+// 热切轨未来锚点：统一使用 ROS 时钟纳秒戳与 map 系二维运动状态
+struct ReplanAnchor
+{
+  PlanIdentity source_identity;
+  int64_t anchor_ros_ns{0};
+  Eigen::Vector2d pos{0.0, 0.0};
+  Eigen::Vector2d vel{0.0, 0.0};
+  Eigen::Vector2d acc{0.0, 0.0};
+  double max_pos_error_m{0.15};
+  double max_vel_error_mps{0.40};
+  std::chrono::steady_clock::time_point compute_deadline{};
+};
+
 struct PlanningRequest
 {
   PlanIdentity identity;
+  PlanIdentity parent_identity;
+  PlanningScope scope{PlanningScope::GLOBAL_L1};
   geometry_msgs::msg::PoseStamped goal;
   std::optional<topology_global_planner::Segment> active_connector;
+  std::optional<ReplanAnchor> anchor;
+  std::optional<topology_global_planner::TopologyPlan> base_plan;
+  size_t base_segment_index{0};
+  int locked_avoidance_side{0};
+  topology_global_planner::RegionalReplanOptions regional_options{};
 };
 
 struct PlanningResult
 {
   PlanIdentity identity;
+  PlanIdentity parent_identity;
   uint64_t map_producer{0};
   uint64_t map_version{0};
+  uint64_t dynamic_version{0};
+  double snapshot_stamp_s{0.0};
+  double compute_ms{0.0};
+  bool used_regional_l2{false};
+  bool used_local_window{false};
+  int avoidance_side{0};
+  std::optional<ReplanAnchor> anchor;
   topology_global_planner::TopologyPlan plan;
+  std::shared_ptr<const minco_controller::TimedTrajectory> timed_trajectory;
   PlanningFailure failure{PlanningFailure::NONE};
   std::string error;
   nav_msgs::msg::Path original_path;
@@ -140,7 +179,8 @@ public:
   using Clock = std::chrono::steady_clock;
   explicit TaskManager(
     double goal_tolerance = 0.02, double retry_delay = 1.0, double replan_cooldown = 2.0,
-    int max_planning_failures = 3, double mpc_collision_replan_delay = 0.25);
+    int max_planning_failures = 3, double mpc_collision_replan_delay = 0.25,
+    double local_replan_cooldown = -1.0);
   bool setGoal(const geometry_msgs::msg::PoseStamped & goal);
   bool replan(bool reset_attempts = false);
   void cancel();
@@ -164,11 +204,29 @@ public:
   bool observeProgress(
     PlanIdentity identity, const geometry_msgs::msg::PoseStamped & pose, double entry_clearance);
   bool routeInvalid(const ReplanEvent & event, Clock::time_point now);
-  std::optional<PlanningRequest> beginRollingReplan(const ReplanEvent & event, Clock::time_point now);
+  std::optional<PlanningRequest> beginRollingReplan(
+    const ReplanEvent & event,
+    Clock::time_point now,
+    std::optional<ReplanAnchor> anchor = std::nullopt,
+    const topology_global_planner::RegionalReplanOptions & regional_options = {});
   bool isRollingResult(PlanIdentity identity) const;
-  bool isRollingReplanPending() const {return rolling_identity_.has_value();}
+  bool isRollingReplanPending() const {return rolling_identity_.has_value() || staged_rolling_.has_value();}
+  bool hasStagedRolling() const {return staged_rolling_.has_value();}
+  bool stageRolling(PlanningResult result);
+  bool commitStagedRolling(PlanIdentity identity, Clock::time_point now);
+  bool rejectStagedRolling(PlanIdentity identity);
   bool acceptRolling(PlanningResult result, Clock::time_point now);
-  void cancelRollingReplan() {rolling_identity_.reset();}
+  void cancelRollingReplan()
+  {
+    rolling_identity_.reset();
+    staged_rolling_.reset();
+    coalesced_rolling_event_.reset();
+  }
+  void recordCoalescedRollingEvent(const ReplanEvent & event);
+  std::optional<ReplanEvent> takeCoalescedRollingEvent();
+  int lockedAvoidanceSide(Clock::time_point now) const;
+  void updateAvoidanceSide(int side, const std::string & region_id, Clock::time_point now);
+  void resetAvoidanceSide();
   bool isPlanConfirmed(PlanIdentity identity) const;
 
   PlanIdentity identity() const
@@ -234,12 +292,19 @@ private:
   Clock::duration retry_delay_;
   Clock::time_point retry_at_{};
   Clock::duration replan_cooldown_;
+  Clock::duration local_replan_cooldown_;
   Clock::duration mpc_collision_replan_delay_;
   Clock::time_point next_route_plan_at_{};
+  Clock::time_point next_local_replan_at_{};
   bool route_replan_pending_{false}; // 记录路线重规划的调度原因
   PlanIdentity identity_;
   uint64_t next_generation_{0};
   std::optional<PlanIdentity> rolling_identity_;
+  std::optional<PlanningResult> staged_rolling_;
+  std::optional<ReplanEvent> coalesced_rolling_event_;
+  int locked_avoidance_side_{0};
+  std::string avoidance_side_region_;
+  Clock::time_point avoidance_side_locked_at_{};
   uint64_t replan_count_{0};
   unsigned int recovery_attempts_{0};
   unsigned int planning_failures_{0};

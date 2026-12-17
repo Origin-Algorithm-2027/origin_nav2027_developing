@@ -73,4 +73,14 @@ install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 ament_export_include_directories(include)
 ament_export_dependencies(rclcpp geometry_msgs nav_msgs map_server topology_global_planner
   minco_controller visualization_msgs)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_rolling_and_monitor test/test_rolling_and_monitor.cpp)
+  if(TARGET test_rolling_and_monitor)
+    target_link_libraries(test_rolling_and_monitor ${PROJECT_NAME}_core)
+    ament_target_dependencies(test_rolling_and_monitor ${dependencies})
+  endif()
+endif()
+
 ament_package()

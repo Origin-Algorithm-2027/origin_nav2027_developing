@@ -8,13 +8,17 @@
 namespace nav_executor
 {
 TaskManager::TaskManager(double goal_tolerance, double retry_delay,
-  double replan_cooldown, int max_planning_failures, double mpc_collision_replan_delay)
+  double replan_cooldown, int max_planning_failures, double mpc_collision_replan_delay,
+  double local_replan_cooldown)
     : goal_tolerance_(goal_tolerance), max_planning_failures_(max_planning_failures),
       max_transient_failures_(std::max(10u, static_cast<unsigned int>(std::max(1, max_planning_failures)) * 3u))
 {
+  const double effective_local_cooldown =
+    (local_replan_cooldown >= 0.0) ? local_replan_cooldown : replan_cooldown;
   if (max_planning_failures < 1 || !std::isfinite(goal_tolerance) || goal_tolerance < 0.0 ||
       !std::isfinite(retry_delay) ||
       retry_delay <= 0.0 || !std::isfinite(replan_cooldown) || replan_cooldown < 0.0 ||
+      !std::isfinite(effective_local_cooldown) || effective_local_cooldown < 0.0 ||
       !std::isfinite(mpc_collision_replan_delay) || mpc_collision_replan_delay < 0.0)
   {
     throw std::invalid_argument(
@@ -24,6 +28,8 @@ TaskManager::TaskManager(double goal_tolerance, double retry_delay,
     std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(retry_delay));
   replan_cooldown_ =
     std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(replan_cooldown));
+  local_replan_cooldown_ =
+    std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(effective_local_cooldown));
   mpc_collision_replan_delay_ = std::chrono::duration_cast<Clock::duration>(
     std::chrono::duration<double>(mpc_collision_replan_delay));
 }
@@ -67,7 +73,8 @@ bool TaskManager::replan(bool reset_attempts)
     recovery_route_ = nav_msgs::msg::Path{};
   }
   identity_.plan_generation = nextGeneration();
-  rolling_identity_.reset();
+  cancelRollingReplan();
+  resetAvoidanceSide();
   state_ = TaskState::WAITING_FOR_MAP;
   retry_at_ = Clock::time_point{};
   plan_ = {};
@@ -81,7 +88,8 @@ bool TaskManager::replan(bool reset_attempts)
 void TaskManager::cancel()
 {
   identity_.plan_generation = nextGeneration();
-  rolling_identity_.reset();
+  cancelRollingReplan();
+  resetAvoidanceSide();
   goal_.reset();
   recovery_attempts_ = 0;
   planning_failures_ = 0;
@@ -175,10 +183,16 @@ std::optional<PlanningRequest> TaskManager::nextRequest(
   }
 
   identity_.plan_generation = nextGeneration();
-  rolling_identity_.reset();
+  cancelRollingReplan();
   state_ = TaskState::PLANNING;
 
-  return PlanningRequest{identity_, *goal_, active_connector_};
+  PlanningRequest req;
+  req.identity = identity_;
+  req.parent_identity = identity_;
+  req.scope = PlanningScope::GLOBAL_L1;
+  req.goal = *goal_;
+  req.active_connector = active_connector_;
+  return req;
 }
 
 
@@ -376,7 +390,7 @@ bool TaskManager::executionFailed(
     return false;
   }
   identity_.plan_generation = nextGeneration();
-  rolling_identity_.reset();
+  cancelRollingReplan();
   plan_ = {};
   resetProgress();
   error_ = error;
@@ -402,7 +416,8 @@ bool TaskManager::beginRecovery(PlanIdentity identity, Clock::time_point now, in
     return false;
   }
   ++recovery_attempts_;
-  rolling_identity_.reset();
+  cancelRollingReplan();
+  resetAvoidanceSide();
   recovery_progress_at_ = now;
   state_ = TaskState::RECOVERING;
   return true;
@@ -419,7 +434,8 @@ bool TaskManager::terminalFailure(PlanIdentity identity, const std::string & err
 {
   if (!goal_ || identity != identity_) {return false;}
   identity_.plan_generation = nextGeneration();
-  rolling_identity_.reset();
+  cancelRollingReplan();
+  resetAvoidanceSide();
   state_ = TaskState::TERMINAL_FAILED;
   error_ = error;
   plan_ = {};
@@ -470,7 +486,8 @@ bool TaskManager::executionSucceeded(PlanIdentity identity)
     return false;
   }
   active_connector_.reset();
-  rolling_identity_.reset();
+  cancelRollingReplan();
+  resetAvoidanceSide();
   recovery_attempts_ = 0;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
@@ -706,11 +723,12 @@ bool TaskManager::routeInvalid(const ReplanEvent & event, Clock::time_point now)
 
 
 std::optional<PlanningRequest> TaskManager::beginRollingReplan(
-  const ReplanEvent & event, Clock::time_point now)
+  const ReplanEvent & event,
+  Clock::time_point now,
+  std::optional<ReplanAnchor> anchor,
+  const topology_global_planner::RegionalReplanOptions & regional_options)
 {
-  if (!goal_ || !isPlanConfirmed(event.identity) || rolling_identity_.has_value() ||
-      now < next_route_plan_at_)
-  {
+  if (!goal_ || !isPlanConfirmed(event.identity)) {
     return std::nullopt;
   }
   if (event.reason != ReplanReason::PATH_BLOCKED &&
@@ -718,11 +736,38 @@ std::optional<PlanningRequest> TaskManager::beginRollingReplan(
   {
     return std::nullopt;
   }
+  // 单飞调度：已有在途或待生效候选时，合并保存最新一次待请求，严禁请求队列积压。
+  if (rolling_identity_.has_value() || staged_rolling_.has_value()) {
+    recordCoalescedRollingEvent(event);
+    return std::nullopt;
+  }
+  if (now < next_local_replan_at_) {
+    return std::nullopt;
+  }
   rolling_identity_ = PlanIdentity{identity_.goal_id, nextGeneration()};
-  next_route_plan_at_ = now + replan_cooldown_;
+  next_local_replan_at_ = now + local_replan_cooldown_;
   last_replan_reason_ = event.reason;
   ++replan_count_;
-  return PlanningRequest{*rolling_identity_, *goal_, active_connector_};
+
+  PlanningRequest req;
+  req.identity = *rolling_identity_;
+  req.parent_identity = identity_;
+  req.goal = *goal_;
+  req.active_connector = active_connector_;
+  req.anchor = std::move(anchor);
+  req.regional_options = regional_options;
+  req.locked_avoidance_side = lockedAvoidanceSide(now);
+
+  // 未锁定 CONNECTOR 且当前分段为 NORMAL 时，优先走 L2 区域/局部窗口重规划并缓存下游分段。
+  const auto * seg = currentSegment();
+  if (!active_connector_ && seg && seg->type == topology_global_planner::SegmentType::NORMAL) {
+    req.scope = PlanningScope::REGIONAL_L2;
+    req.base_plan = plan_;
+    req.base_segment_index = segment_index_;
+  } else {
+    req.scope = PlanningScope::GLOBAL_L1;
+  }
+  return req;
 }
 
 
@@ -733,12 +778,112 @@ bool TaskManager::isRollingResult(PlanIdentity identity) const
 }
 
 
+bool TaskManager::stageRolling(PlanningResult result)
+{
+  if (!isRollingResult(result.identity) || result.parent_identity != identity_) {
+    return false;
+  }
+  if (!result.error.empty() || result.plan.full_path.poses.empty() || result.plan.segments.empty()) {
+    rolling_identity_.reset();
+    return false;
+  }
+  rolling_identity_.reset();
+  staged_rolling_ = std::move(result);
+  return true;
+}
+
+
+bool TaskManager::commitStagedRolling(PlanIdentity identity, Clock::time_point now)
+{
+  if (!staged_rolling_ || staged_rolling_->identity != identity ||
+      staged_rolling_->parent_identity != identity_ || state_ != TaskState::PATH_READY)
+  {
+    staged_rolling_.reset();
+    return false;
+  }
+  auto result = std::move(*staged_rolling_);
+  staged_rolling_.reset();
+  // 临时恢复 rolling_identity_ 以复用 acceptRolling 的全部拓扑/分段不变量校验。
+  rolling_identity_ = result.identity;
+  const bool ok = acceptRolling(std::move(result), now);
+  return ok;
+}
+
+
+bool TaskManager::rejectStagedRolling(PlanIdentity identity)
+{
+  if (!staged_rolling_ || staged_rolling_->identity != identity) {
+    return false;
+  }
+  staged_rolling_.reset();
+  return true;
+}
+
+
+void TaskManager::recordCoalescedRollingEvent(const ReplanEvent & event)
+{
+  if (isPlanConfirmed(event.identity)) {
+    coalesced_rolling_event_ = event;
+  }
+}
+
+
+std::optional<ReplanEvent> TaskManager::takeCoalescedRollingEvent()
+{
+  auto ev = coalesced_rolling_event_;
+  coalesced_rolling_event_.reset();
+  return ev;
+}
+
+
+int TaskManager::lockedAvoidanceSide(Clock::time_point now) const
+{
+  if (locked_avoidance_side_ == 0) {
+    return 0;
+  }
+  if (std::chrono::duration<double>(now - avoidance_side_locked_at_).count() > 2.5) {
+    return 0;
+  }
+  const auto * seg = currentSegment();
+  if (seg && seg->type == topology_global_planner::SegmentType::NORMAL &&
+      !avoidance_side_region_.empty() && !seg->region_id.empty() &&
+      seg->region_id != avoidance_side_region_)
+  {
+    return 0;
+  }
+  return locked_avoidance_side_;
+}
+
+
+void TaskManager::updateAvoidanceSide(
+  int side, const std::string & region_id, Clock::time_point now)
+{
+  if (side == 0) {
+    return;
+  }
+  locked_avoidance_side_ = side;
+  avoidance_side_region_ = region_id;
+  avoidance_side_locked_at_ = now;
+}
+
+
+void TaskManager::resetAvoidanceSide()
+{
+  locked_avoidance_side_ = 0;
+  avoidance_side_region_.clear();
+  avoidance_side_locked_at_ = Clock::time_point{};
+}
+
+
 bool TaskManager::acceptRolling(PlanningResult result, Clock::time_point now)
 {
   if (!isRollingResult(result.identity)) {
     return false;
   }
   rolling_identity_.reset();
+  if (result.parent_identity.goal_id != 0 && result.parent_identity != identity_) {
+    return false;
+  }
   if (!result.error.empty() || result.plan.full_path.poses.empty() || result.plan.segments.empty()) {
     return false;
   }

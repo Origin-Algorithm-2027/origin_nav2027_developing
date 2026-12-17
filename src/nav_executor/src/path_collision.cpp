@@ -128,4 +128,74 @@ bool pathIsClear(
   }
   return !findPathObstacle(path, grid, radius);
 }
+
+bool pathIsClearStatic(
+  const nav_msgs::msg::Path & path, const map_server::MapView & grid, double radius, double begin)
+{
+  if (path.poses.empty() || grid.geometry().width == 0 || !std::isfinite(radius) || radius <= 0.0) {
+    return false;
+  }
+  const auto statics = grid.staticMap();
+  if (!statics) {
+    return pathIsClear(path, grid, radius);
+  }
+  const auto & g = grid.geometry();
+  const double resolution = g.resolution;
+  const double check_r = radius + resolution * std::sqrt(0.5);
+  const double check_r2 = check_r * check_r;
+  const auto & occ = statics->occupancy.data;
+
+  double arc = 0.0;
+  auto previous = path.poses.front().pose.position;
+  for (const auto & waypoint : path.poses) {
+    const auto & p = waypoint.pose.position;
+    unsigned int cx = 0, cy = 0;
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !grid.worldToCell(p.x, p.y, cx, cy)) {
+      return false;
+    }
+    const double length = std::hypot(p.x - previous.x, p.y - previous.y);
+    if (arc + length >= begin) {
+      const double begin_s = std::max(begin, arc);
+      const double ux = length > 1e-9 ? (p.x - previous.x) / length : 1.0;
+      const double uy = length > 1e-9 ? (p.y - previous.y) / length : 0.0;
+      const double ax = previous.x + (begin_s - arc) * ux;
+      const double ay = previous.y + (begin_s - arc) * uy;
+      const double bx = p.x;
+      const double by = p.y;
+      const double seg_len = std::max(0.0, arc + length - begin_s);
+
+      const int x0 = std::clamp(
+        static_cast<int>(std::floor((std::min(ax, bx) - check_r - g.origin_x) / resolution)),
+        0, static_cast<int>(g.width) - 1);
+      const int y0 = std::clamp(
+        static_cast<int>(std::floor((std::min(ay, by) - check_r - g.origin_y) / resolution)),
+        0, static_cast<int>(g.height) - 1);
+      const int x1 = std::clamp(
+        static_cast<int>(std::floor((std::max(ax, bx) + check_r - g.origin_x) / resolution)),
+        0, static_cast<int>(g.width) - 1);
+      const int y1 = std::clamp(
+        static_cast<int>(std::floor((std::max(ay, by) + check_r - g.origin_y) / resolution)),
+        0, static_cast<int>(g.height) - 1);
+      for (int y = y0; y <= y1; ++y) {
+        const size_t row = static_cast<size_t>(y) * g.width;
+        for (int x = x0; x <= x1; ++x) {
+          if (occ[row + static_cast<size_t>(x)] == 0) {
+            continue;
+          }
+          const double wx = g.origin_x + (static_cast<double>(x) + 0.5) * resolution;
+          const double wy = g.origin_y + (static_cast<double>(y) + 0.5) * resolution;
+          const double along = std::clamp((wx - ax) * ux + (wy - ay) * uy, 0.0, seg_len);
+          const double dx = wx - ax - along * ux;
+          const double dy = wy - ay - along * uy;
+          if (dx * dx + dy * dy <= check_r2) {
+            return false;
+          }
+        }
+      }
+    }
+    arc += length;
+    previous = p;
+  }
+  return true;
+}
 } // namespace nav_executor

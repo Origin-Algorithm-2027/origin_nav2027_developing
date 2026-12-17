@@ -24,7 +24,7 @@ map_server:
     accumulate_duration: 0.12         # s，点云累积时间窗口
     roi:
       min_radius: 0.55 # m，相对机器人位置的检测内半径，避开底盘与舵轮近身点
-      max_radius: 7.0  # m，相对机器人位置的检测外半径（覆盖双动态圆柱往返区）
+      max_radius: 8.5  # m，相对机器人位置的检测外半径（3.0 m/s 高速动态前瞻候选值）
       min_z: 0.15     # m，相对机器人位置的检测高度下限，过滤地面残余
       max_z: 0.8      # m，相对机器人位置的检测高度上限
     voxel_size: 0.03                # m，当前点云的体素降采样尺寸
@@ -73,8 +73,8 @@ map_server:
     velocity_field:
       enabled: true             # 启用非对称水滴/胶囊动态速度扩散场（velocity_delta）
       min_speed_mps: 0.20       # m/s，低于该速率的目标不生成前向扩散尾翼
-      forward_horizon_s: 0.95   # s，前向扩散时间视野（沿目标速度拉伸，紧凑避免堵死通道）
-      max_forward_length_m: 1.6 # m，前向拉伸长度上限
+      forward_horizon_s: 1.25   # s，前向扩散时间视野（3.0 m/s 高速仿真候选值）
+      max_forward_length_m: 2.5 # m，前向拉伸长度上限
       core_margin_m: 0.12       # m，目标核心扩散基础外扩
       back_margin_m: 0.12       # m，车尾紧贴扩散余量（短尾，鼓励从目标后方绕行）
       lateral_margin_m: 0.22    # m，横向扩散基础半宽
@@ -107,7 +107,7 @@ nav_executor:
   ros__parameters:
     use_sim_time: true
     log_enabled: false                # 是否输出终端 Task state 日志
-    tick_frequency: 20.0              # TaskManager 检查规划结果、任务状态和路径阻塞的频率
+    tick_frequency: 50.0              # Hz，与 50 Hz 控制循环对齐，消除 20 Hz 触发/提交量化延迟
     goal_tolerance: 0.05              # m，重复目标去重的距离阈值；不是控制器到点判据
     retry_delay: 1.0                  # s，规划失败后的重试等待时间
     planning_timeout: 5.0             # s，单次规划总时限，包含拓扑搜索和平滑
@@ -129,7 +129,9 @@ nav_executor:
       minimum_command_speed: 0.1  # m/s，超过此指令速度才开始判断是否卡住
       minimum_progress: 0.1       # m，卡住判断中要求取得的最小路径进度
       maximum_sample_gap: 0.25    # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
-      replan_cooldown: 0.25       # s，两次路线重规划之间的最短间隔
+      replan_cooldown: 0.25       # s，兼容旧字段
+      local_replan_cooldown: 0.12 # s，L2 区域/局部窗口滚动重规划冷却（5-10 Hz 目标）
+      global_replan_cooldown: 0.5 # s，L1 全局拓扑/停车重规划冷却
       mpc_collision_replan_delay: 0.05  # s，MPC 预测碰撞触发重规划前的短暂停顿冷却
       path_blocked:
         enabled: true
@@ -138,18 +140,33 @@ nav_executor:
         confirmations: 1         # 连续多个新地图快照均判为阻塞，才触发重规划
         maximum_sample_gap: 1.0  # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
         dynamic_avoidance_enabled: true     # 启用动态目标前瞻交会与速度场核心区提前绕行触发
-        dynamic_lookahead_distance: 3.5     # m，动态提前绕行的前向扫描弧长
+        dynamic_lookahead_distance: 5.5     # m，动态提前绕行的前向扫描弧长（3.0 m/s 候选值）
         dynamic_trigger_phi: 0.30           # 路径进入速度扩散场 phi >= 此值时触发不停顿绕行重规划
-        rolling_replan_min_distance: 0.45   # m，阻塞距离大于此值时采用行进间无停顿热重规划
+        ca_prediction_horizon_s: 1.5        # s，CA-KF 动态时空交会置信预测视野
+        rolling_replan_min_distance: 0.45   # m，基础热重规划最小距离下限（叠加随速制动余量）
+    rolling_replan:
+      anchor_budget_s: 0.07                 # s，未来锚点规划时间预算（50-80 ms 候选）
+      max_anchor_pos_error_m: 0.15          # m，锚点提交前允许的实测位置偏差上限
+      max_anchor_vel_error_mps: 0.40        # m/s，锚点提交前允许的实测速度偏差上限
+      max_snapshot_age_s: 0.35              # s，有界时效复检允许的地图快照最大年龄
+      use_local_window: true                # 启用 L2 Region Mask ∩ 局部动态窗口 FMM（含逐级扩窗）
+      local_window_lookahead_m: 8.0         # m，局部动态窗口前向接回弧长
+      local_window_margin_m: 3.0            # m，局部动态窗口侧向裕量
     path_smoother:
-      enabled: false            # 全路径联合 Minimum Jerk 平滑，失败安全回退
-      timeout: 0.3             # s，受全局规划总超时共同限制
-      control_spacing: 0.4     # m，短共线控制点合并间距
-      corridor_range: 0.4      # m，方形安全走廊最大范围
-      max_speed: 2.5           # m/s，仅用于时间分配
-      max_acceleration: 2.2    # m/s^2，仅用于时间分配
-      collision_iterations: 6  # 平滑后碰撞复检与约束修正的最大迭代次数
-      topology_iterations: 3   # 平滑后拓扑约束复检与修正的最大迭代次数
+      enabled: true             # L3 连续时空 Minimum Jerk 平滑（输出 TimedTrajectory，失败安全回退）
+      timeout: 0.12             # s，受局部锚点/全局规划总超时共同限制
+      control_spacing: 0.4      # m，短共线控制点合并间距
+      corridor_range: 0.4       # m，方形安全走廊最大范围
+      max_speed: 3.0            # m/s，前移速度扫描与时间缩放上限
+      max_acceleration: 4.5     # m/s^2，前后向加速度扫描上限
+      max_lateral_acceleration: 3.0  # m/s^2，弯道曲率限速（2.0/3.0/4.0 阶梯标定候选）
+      connector_speed: 1.4      # m/s，CONNECTOR 路段速度上限（后向扫描自动提前减速）
+      collision_iterations: 6   # 平滑后碰撞复检与约束修正的最大迭代次数
+      topology_iterations: 3    # 平滑后拓扑约束复检与修正的最大迭代次数
+      time_scaling_iterations: 2     # 轻量迭代时间缩放最大次数
+      velocity_field_alpha: 1.35     # 动态速度场积分代价保护倍率阈值
+      velocity_field_epsilon: 0.15   # 动态速度场积分代价保护基础裕量
+      dynamic_check_horizon_s: 1.5   # s，平滑后 TimedTrajectory 与 CA-KF 时空碰撞复检视野
     connector_executor:
       enabled: true
       region_half_width: 1.2  # 矩形半宽
@@ -197,6 +214,9 @@ nav_executor:
       connector_speed: 1.4
       reference_speed: 3.0                  # m/s，参考轨迹速度上限；不是直接发布的速度指令
       reference_acceleration: 5.0            # m/s²，参考轨迹时间参数化的加速度上限
+      max_lateral_acceleration: 3.0          # m/s²，YAML 化弯道向心加速度上限（替代原 1.0 硬编码）
+      normal_braking_check_enabled: true     # 正常行驶分支显式制动包络检查
+      normal_braking_deceleration: 4.5       # m/s²，正常行驶制动包络保守减速度
       reference_yaw_rate: 1.0                # rad/s，参考轨迹转向速度上限；小陀螺模式角速度由 fixed_wz 指定
       control_delay_compensation: 0.01        # 从当前预测时刻算出速度，实际上会过多少时间才会将速度发出去
       output_delay: 0.025                    # s，用于速度前馈方向的旋转相位补偿；不额外叠加到参考采样时间

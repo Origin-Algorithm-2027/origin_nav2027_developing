@@ -8,6 +8,7 @@
 #include "map_server/map_view.hpp"
 #include "map_server/footprint.hpp"
 #include "map_server/velocity_field.hpp"
+#include "minco_controller/timed_trajectory.hpp"
 #include "minco_controller/trajectory_safety.hpp"
 
 namespace nav_executor
@@ -27,8 +28,9 @@ struct RouteMonitorConfig
   int blocked_confirmations{3};
   double blocked_maximum_sample_gap{1.0};
   bool dynamic_avoidance_enabled{true};
-  double dynamic_lookahead_distance{3.5};
+  double dynamic_lookahead_distance{5.5};
   double dynamic_trigger_phi{0.30};
+  double ca_prediction_horizon_s{1.5};
   map_server::VelocityFieldOptions velocity_field{};
 };
 
@@ -49,7 +51,10 @@ public:
     const map_server::MapView & grid,
     int64_t map_stamp,
     const map_server::Footprint & footprint,
-    TaskManager::Clock::time_point now);
+    TaskManager::Clock::time_point now,
+    const std::shared_ptr<const minco_controller::TimedTrajectory> & timed_trajectory = nullptr,
+    int64_t ros_now_ns = 0,
+    double nominal_speed_mps = 2.5);
   void resetBlocked();
 
 private:

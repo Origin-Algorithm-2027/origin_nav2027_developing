@@ -9,6 +9,7 @@
 #include "nav_executor/task_manager.hpp"
 #include "map_server/map_client.hpp"
 #include "map_server/velocity_field.hpp"
+#include "minco_controller/timed_trajectory.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
 namespace nav_executor
@@ -41,6 +42,19 @@ enum class ExecutionFailure
   MPC_PREDICTION_COLLISION
 };
 
+struct StagedRollingCandidate
+{
+  PlanIdentity identity;
+  PlanIdentity parent_identity;
+  nav_msgs::msg::Path path;
+  std::vector<std::pair<double, double>> connector_ranges;
+  std::shared_ptr<const minco_controller::TimedTrajectory> timed_trajectory;
+  ReplanAnchor anchor;
+  double near_validation_horizon_m{4.0};
+  double path_clearance_m{0.25};
+  std::function<void(PlanIdentity, bool, const std::string &)> on_resolved;
+};
+
 class PathExecutor
 {
 public:
@@ -68,7 +82,28 @@ public:
     const nav_msgs::msg::Path & path,
     PlanIdentity identity,
     const std::vector<std::pair<double, double>> & connector_ranges = {},
+    bool seamless = false,
+    const Eigen::Vector2d & initial_velocity = Eigen::Vector2d::Zero());
+
+  bool acceptTimedTrajectory(
+    const nav_msgs::msg::Path & path,
+    std::shared_ptr<const minco_controller::TimedTrajectory> trajectory,
+    PlanIdentity identity,
     bool seamless = false);
+
+  std::optional<ReplanAnchor> computeReplanAnchor(
+    PlanIdentity expected_identity,
+    double plan_budget_s,
+    double max_pos_error_m,
+    double max_vel_error_mps) const;
+
+  bool stageRollingCandidate(StagedRollingCandidate candidate);
+  void clearStagedCandidate(const std::string & reason = "");
+
+  std::shared_ptr<const minco_controller::TimedTrajectory> activeTimedTrajectory() const;
+  double measuredSpeed() const;
+  double normalBrakingDeceleration() const;
+  double controlDelay() const;
 
   void setVelocityFieldOptions(const map_server::VelocityFieldOptions & options);
 

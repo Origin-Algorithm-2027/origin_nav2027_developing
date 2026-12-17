@@ -21,7 +21,8 @@ RouteMonitor::RouteMonitor(RouteMonitorConfig config)
          config.maximum_sample_gap,
          config.blocked_lookahead_distance,
          config.blocked_maximum_sample_gap,
-         config.dynamic_lookahead_distance})
+         config.dynamic_lookahead_distance,
+         config.ca_prediction_horizon_s})
   {
     if (!std::isfinite(value) || value <= 0.0) {
       throw std::invalid_argument(
@@ -182,7 +183,10 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
   const map_server::MapView & grid,
   int64_t map_stamp,
   const map_server::Footprint & footprint,
-  TaskManager::Clock::time_point now)
+  TaskManager::Clock::time_point now,
+  const std::shared_ptr<const minco_controller::TimedTrajectory> & timed_trajectory,
+  int64_t ros_now_ns,
+  double nominal_speed_mps)
 {
   const auto & position = pose.pose.position;
   if (!config_.enabled || !config_.path_blocked_enabled || path.poses.empty() ||
@@ -264,8 +268,50 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
         }
         if (has_moving) {
           const double body_r = safety.vertexExtent() + config_.blocked_safety_margin;
+
+          // 1. 优先直接基于 TimedTrajectory 按统一 ROS 时间轴采样计算自车与 CA-KF 的真实时空交会。
+          if (timed_trajectory && timed_trajectory->valid() && ros_now_ns > 0) {
+            const double total_dur = timed_trajectory->duration();
+            const double t0 = std::clamp(
+              static_cast<double>(ros_now_ns - timed_trajectory->startRosNs()) * 1e-9,
+              0.0, total_dur);
+            const double horizon = std::min(config_.ca_prediction_horizon_s, total_dur - t0);
+            if (horizon > 0.05) {
+              constexpr double kDt = 0.05;
+              const int steps = std::max(1, static_cast<int>(std::ceil(horizon / kDt)));
+              double arc_ahead = 0.0;
+              Eigen::Vector2d prev_p = timed_trajectory->sampleLocal(t0).pos;
+              for (int k = 1; k <= steps; ++k) {
+                const double dt_ahead = horizon * static_cast<double>(k) / static_cast<double>(steps);
+                const Eigen::Vector2d p_robot = timed_trajectory->sampleLocal(t0 + dt_ahead).pos;
+                arc_ahead += (p_robot - prev_p).norm();
+                prev_p = p_robot;
+                if (arc_ahead > config_.dynamic_lookahead_distance) {
+                  break;
+                }
+                for (const auto & tr : dyn->tracks) {
+                  if (tr.state != map_server::TrackState::MOVING) {
+                    continue;
+                  }
+                  const double req = body_r + tr.predictRadius(dt_ahead) + 0.05;
+                  if ((p_robot - tr.predictPosition(dt_ahead)).squaredNorm() <= req * req) {
+                    return ReplanEvent{identity,
+                      ReplanReason::DYNAMIC_AVOIDANCE,
+                      arc_ahead,
+                      progress,
+                      0.0,
+                      1u};
+                  }
+                }
+              }
+            }
+          }
+
+          // 2. 沿前瞻弧长扫描速度扩散场（以及无 TimedTrajectory 时的按速估计时空交会）。
           const double dyn_start = progress + 0.20;
           const double dyn_end = std::min(total_arc, progress + config_.dynamic_lookahead_distance);
+          const double est_speed = std::max(0.5, std::isfinite(nominal_speed_mps) ? nominal_speed_mps : 2.5);
+          const bool check_fallback_ca = !(timed_trajectory && timed_trajectory->valid() && ros_now_ns > 0);
           if (dyn_end > dyn_start + 1e-3) {
             const auto start_it = std::lower_bound(path_arcs_.begin() + 1, path_arcs_.end(), dyn_start);
             double next_sample_arc = dyn_start;
@@ -292,16 +338,18 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
                 const double s_ahead = next_sample_arc - progress;
                 const auto vf = velocity_field_.evaluatePoint(sample_pt, dyn->tracks);
                 bool conflict = (vf.phi >= config_.dynamic_trigger_phi);
-                if (!conflict && s_ahead <= 2.5) {
-                  const double t_est = std::min(1.0, s_ahead / 2.2);
-                  for (const auto & tr : dyn->tracks) {
-                    if (tr.state != map_server::TrackState::MOVING) {
-                      continue;
-                    }
-                    const double req = body_r + tr.predictRadius(t_est) + 0.05;
-                    if ((sample_pt - tr.predictPosition(t_est)).squaredNorm() <= req * req) {
-                      conflict = true;
-                      break;
+                if (!conflict && check_fallback_ca) {
+                  const double t_est = s_ahead / est_speed;
+                  if (t_est <= config_.ca_prediction_horizon_s) {
+                    for (const auto & tr : dyn->tracks) {
+                      if (tr.state != map_server::TrackState::MOVING) {
+                        continue;
+                      }
+                      const double req = body_r + tr.predictRadius(t_est) + 0.05;
+                      if ((sample_pt - tr.predictPosition(t_est)).squaredNorm() <= req * req) {
+                        conflict = true;
+                        break;
+                      }
                     }
                   }
                 }
