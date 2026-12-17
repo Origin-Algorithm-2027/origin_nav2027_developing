@@ -4,6 +4,8 @@
 #include <memory>
 #include <optional>
 #include <queue>
+#include <set>
+#include <utility>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -100,18 +102,21 @@ private:
   Point2D computeCentroid(const std::vector<Point2D> & polygon) const;
 
   // 路线搜索与分段路径生成
+  // 每个有向通道的出口是一个状态。相同的两个状态表示通道内部。
+  static constexpr int START = -1;
+  static constexpr int GOAL = -2;
+  using Leg = std::pair<int, int>;
+  static int directedId(int index, bool forward) {return 2 * index + (forward ? 0 : 1);}
+
   TopologyPlan makePortalOptimizedTopologyPath(const geometry_msgs::msg::PoseStamped & start,
     const geometry_msgs::msg::PoseStamped & goal,
-    const TopologySearchResult & topo_result);
+    const TopologySearchResult & topo_result, Leg & current_leg);
 
   TopologySearchResult searchTopology(const std::string & start_region,
     const std::string & goal_region,
     const geometry_msgs::msg::PoseStamped & start,
-    const geometry_msgs::msg::PoseStamped & goal) const;
-
-  std::vector<int> optimizeConnectorsForRegionPath(const std::vector<std::string> & region_path,
-    const geometry_msgs::msg::PoseStamped & start,
-    const geometry_msgs::msg::PoseStamped & goal) const;
+    const geometry_msgs::msg::PoseStamped & goal,
+    const std::set<Leg> & blocked) const;
 
   nav_msgs::msg::Path makeInnerPlannerPath(const geometry_msgs::msg::PoseStamped & start,
     const geometry_msgs::msg::PoseStamped & goal,

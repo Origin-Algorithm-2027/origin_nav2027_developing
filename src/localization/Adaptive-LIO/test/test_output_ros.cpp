@@ -89,6 +89,21 @@ struct Harness {
         require(cv.wait_for(lock, 5s, [&] { return !odom.empty() && stamp(odom.back()) >= target - 1e-7; }),
                 "timeout waiting for actual ROS odom sample " + std::to_string(target));
     }
+    void wait_phase(const std::string& phase, unsigned good = 0) {
+        std::unique_lock<std::mutex> lock(mutex);
+        const bool observed = cv.wait_for(lock, 2s, [&] {
+            return !statuses.empty() &&
+                statuses.back().find("\"phase\":\"" + phase + "\"") != std::string::npos &&
+                statuses.back().find("\"recovery_confirmations\":" + std::to_string(good)) != std::string::npos;
+        });
+        require(observed, "timeout waiting for phase " + phase + " count=" + std::to_string(good)
+            + " last=" + (statuses.empty() ? "none" : statuses.back()));
+    }
+    void correct(double from, uint64_t sequence) {
+        for (int i=1; i<=20; ++i) sample(from+i*.005);
+        wait_stamp(from+.08);
+        output->OnState(posterior(from+.1, sequence));
+    }
     void wait_status(const std::string& state, bool input_stale = false) {
         std::unique_lock<std::mutex> lock(mutex);
         require(cv.wait_for(lock, 3s, [&] {
@@ -135,14 +150,24 @@ void delay_case(double delay, const std::string& name) {
     }
     h.output->OnState(posterior(6, ++sequence));
     h.sample(6.005); h.sample(6.010); h.sample(6.015); h.sample(6.020);
-    h.wait_stamp(6.020 - 1e-7); h.wait_status("FRESH");
+    h.wait_stamp(6.020 - 1e-7);
+    h.wait_phase("RECOVERING", 1);
+    h.correct(6.020, ++sequence);
+    if (delay >= 1.5) {
+        h.wait_phase("RECOVERING", 2);
+        h.correct(6.120, ++sequence);
+    }
+    h.wait_status("FRESH");
     h.check_continuity(name);
 }
 void burst_and_silence() {
     Harness h("burst"); h.initialize();
     for (int i = 1; i <= 800; ++i) h.sample(1 + i*.005);
     h.wait_stamp(5); h.check_continuity("burst_4_sensor_seconds");
-    h.output->OnState(posterior(5, 2)); h.wait_status("FRESH");
+    h.output->OnState(posterior(5, 2));
+    h.wait_phase("RECOVERING", 1);
+    h.correct(5, 3); h.wait_phase("RECOVERING", 2);
+    h.correct(5.1, 4); h.wait_status("FRESH");
     const size_t before = h.count();
     h.wait_status("DEGRADED", true);
     require(h.count() == before, "input silence fabricated odometry");
@@ -163,6 +188,30 @@ void fault_case(bool nonfinite) {
     require(h.count() == count, "latched fault resumed output");
     std::cout << "PASS " << (nonfinite ? "nonfinite" : "80ms_gap") << " fault_status=1 post_fault_odom=0\n";
 }
+void rejection_recovery() {
+    Harness h("rejections");
+    h.initialize();
+    h.wait_phase("NORMAL");
+    auto reject = [&](int block, double fix) {
+        for (int i=1; i<=20; ++i) h.sample(1+(block-1)*.1+i*.005);
+        auto prediction = posterior(1+(block-1)*.1+20*.005, block+1);
+        prediction.last_accepted_lidar_stamp = fix;
+        h.output->OnState(prediction);
+    };
+    reject(1,1); h.wait_phase("OBS_DEGRADED");
+    h.correct(1.1,3); h.wait_phase("RECOVERING",1);
+    reject(3,1.1+.1); h.wait_phase("OBS_DEGRADED");
+    reject(4,1.1+.1); h.wait_stamp(1.38);
+    reject(5,1.1+.1); h.wait_phase("SUSPECT");
+    h.correct(1.5,7); h.wait_phase("RECOVERING",1);
+    h.correct(1.6,8); h.wait_phase("RECOVERING",2);
+    h.correct(1.7,9); h.wait_status("FRESH");
+    // Continue with fresh corrections to exercise steady state after recovery.
+    for (int block=18; block<34; ++block) h.correct(block*.1, block-8);
+    h.wait_stamp(3.38);
+    h.wait_status("FRESH");
+    h.check_continuity("rejection_recovery");
+}
 void optional_timeouts() {
     {
         Harness h("stale_tf", .04);
@@ -174,8 +223,10 @@ void optional_timeouts() {
             require(Harness::stamp(h.odom.back()) <= 1.04 + 1e-7, "odometry continued after TF cutoff");
         }
         h.output->OnState(posterior(1.2, 2));
-        for (int i = 41; i <= 48; ++i) h.sample(1 + i*.005);
+        for (int i = 41; i <= 46; ++i) h.sample(1 + i*.005);
         h.wait_stamp(1.22);
+        h.wait_phase("RECOVERING", 1);
+        h.output->OnState(posterior(1.23, 3));
         h.wait_status("FRESH");
     }
     {
@@ -191,7 +242,7 @@ int main(int argc, char** argv) {
     int result = 0;
     try {
         delay_case(.75, "delay075"); delay_case(1.5, "delay150"); delay_case(2.5, "delay250");
-        burst_and_silence(); fault_case(false); fault_case(true); optional_timeouts();
+        rejection_recovery(); burst_and_silence(); fault_case(false); fault_case(true); optional_timeouts();
         std::cout << "ALL ROS OUTPUT ADAPTER TESTS PASSED\n";
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; result = 1; }
     rclcpp::shutdown(); return result;

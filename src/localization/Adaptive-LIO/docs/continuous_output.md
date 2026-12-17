@@ -10,6 +10,28 @@ This reconstruction starts from `ljb` 97a3b0e. It is a standalone frontend odome
 
 Correction age is sensor prediction time minus last accepted LiDAR correction time. By default, age above 0.5 s marks DEGRADED while valid IMU prediction keeps publishing. ESKF covariance propagates with model noise. No IMU consumed by the worker for more than 0.5 s marks stale input. Odometry publication requires real IMU samples. A confirmed input timestamp gap above 50 ms, nonfinite data, invalid propagation or application queue overflow latches FAULT after startup.
 
+### LiDAR recovery in /odom/status
+
+The JSON field `phase` refines `state`. This is local odometry health, not a
+global localization claim. Only the output worker tracks this state. It never
+changes registration thresholds, resets the estimator, or gates odometry/TF.
+
+- INITIALIZING (UNINITIALIZED) waits for first publication. NORMAL means FRESH.
+- OBS_DEGRADED (DEGRADED): a prediction-only posterior, degraded IMU, stale
+  correction/input, or the existing TF cutoff. Prediction remains available
+  under the existing timeout policy.
+- SUSPECT (DEGRADED): three rejected applied updates or at least three times
+  the correction or input timeout (1.5 s with the default settings).
+- RECOVERING (DEGRADED): require two consecutive fresh applied corrections,
+  three after SUSPECT. `recovery_confirmations` counts progress only during
+  recovery. A skipped sequence restarts the count; a new rejection or stale
+  input cancels recovery. Repeated polls and IMU predictions never count.
+- FAULT remains latched. No pose graph or global re-anchoring is assumed.
+
+The 2/3-frame thresholds are engineering defaults, not calibrated accuracy
+bounds. See the distinction between local tracking and global recovery in
+[Z-Localization section 3.2](https://github.com/T-DT-Algorithm/z-localization/blob/main/docs/design.md).
+
 Reliable KEEP_LAST IMU input defaults to depth 2000 and uses a dedicated executor. Configure the subscription to match the publisher's QoS. The application queue holds up to 20000 samples and faults on overflow.
 
 Worker consumes <=4 IMUs before checking a new posterior. Each sample is appended AND propagated immediately, then checked for sensor-time publication eligibility. A delayed posterior is applied at its actual measurement time and replayed across retained IMU intervals. A posterior earlier than the2s retained window is rejected and counted, without stopping healthy prediction or clamping its timestamp. Pending posteriors must preserve sequence, anchor-time and accepted-correction-time ordering.

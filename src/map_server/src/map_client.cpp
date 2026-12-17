@@ -337,9 +337,14 @@ std::shared_ptr<const MapView> MapClient::view() const
   std::lock_guard<std::mutex> lock(mutex_);
   return state_;
 }
+std::shared_ptr<const MapView> MapClient::currentView() const
+{
+  const auto latest = view();
+  return latest->current(now().seconds(), steadySeconds(), policy_) ? latest : nullptr;
+}
 bool MapClient::isCurrent() const
 {
-  return isCurrent(*view());
+  return static_cast<bool>(currentView());
 }
 bool MapClient::isUpdating() const
 {

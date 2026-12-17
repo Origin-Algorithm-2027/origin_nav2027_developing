@@ -94,6 +94,8 @@ struct PlanningRequest
 struct PlanningResult
 {
   PlanIdentity identity;
+  uint64_t map_producer{0};
+  uint64_t map_version{0};
   topology_global_planner::TopologyPlan plan;
   std::string error;
   nav_msgs::msg::Path original_path;

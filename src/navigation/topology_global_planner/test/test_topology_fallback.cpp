@@ -1,0 +1,186 @@
+#include <gtest/gtest.h>
+#include <yaml-cpp/yaml.h>
+
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+
+#include "map_server/costmap_generator.hpp"
+#include "map_server/edt_2d.hpp"
+#include "topology_global_planner/topology_global_planner.hpp"
+
+namespace topology_global_planner
+{
+namespace
+{
+using Pose = geometry_msgs::msg::PoseStamped;
+
+Pose pose(double x, double y)
+{
+  Pose p;
+  p.header.frame_id = "map";
+  p.pose.position.x = x;
+  p.pose.position.y = y;
+  p.pose.orientation.w = 1.0;
+  return p;
+}
+
+std::string route(const TopologyPlan & plan)
+{
+  std::string ids;
+  for (const auto & s : plan.segments) {
+    if (s.type == SegmentType::CONNECTOR) {ids += s.connector_id;}
+  }
+  return ids;
+}
+
+class Fallback : public ::testing::Test
+{
+protected:
+  static void SetUpTestSuite() {rclcpp::init(0, nullptr);}
+  static void TearDownTestSuite() {rclcpp::shutdown();}
+
+  map_server::GridGeometry g{120, 120, 0.05, -3, -3};
+  map_server::CostmapOptions options;
+  map_server::MapView view;
+  TopologyGlobalPlanner planner;
+  Pose start = pose(-1, 1), goal = pose(1, 1);
+  Point2D c1{-1, 0.4}, c4{-0.4, 1};
+
+  void update(std::initializer_list<Point2D> obstacles)
+  {
+    auto statics = std::make_shared<map_server::StaticMap>();
+    statics->geometry = g;
+    statics->occupancy = {g, std::vector<uint8_t>(g.size(), 0)};
+    auto m = std::make_shared<map_server::DerivedMaps>();
+    m->geometry = g;
+    m->fused_obstacles = statics->occupancy;
+    for (const auto & p : obstacles) {
+      m->fused_obstacles.data.at(g.index({p.x, p.y}).value()) = 1;
+    }
+    m->distance_field = map_server::preciseEdt(m->fused_obstacles);
+    map_server::generateCosts(*m, options);
+    view = map_server::MapView(statics, m);
+  }
+
+  void init(YAML::Node config)
+  {
+    auto file = std::filesystem::current_path() /
+      ("topology_test_" + std::to_string(getpid()) + ".yaml");
+    std::ofstream(file) << config;
+    auto node = std::make_shared<rclcpp::Node>("topology_fallback_test");
+    node->declare_parameter("TopoPlanner.topology_yaml", file.string());
+    node->declare_parameter("TopoPlanner.grid.use_astar", true);
+    planner.initialize(node, std::make_shared<tf2_ros::Buffer>(node->get_clock()),
+      &view, "map", "base_link", "TopoPlanner", 0.15);
+    std::filesystem::remove(file);
+  }
+
+  YAML::Node layout(int direct_cost)
+  {
+    // 四个相邻象限，直达通道的配置方向特意与请求方向相反。
+    auto config = YAML::Load(R"(
+regions:
+  - {id: R1, name: R1, polygon: [{x: -3, y: 0}, {x: 0, y: 0}, {x: 0, y: 3}, {x: -3, y: 3}]}
+  - {id: R2, name: R2, polygon: [{x: -3, y: -3}, {x: 0, y: -3}, {x: 0, y: 0}, {x: -3, y: 0}]}
+  - {id: R3, name: R3, polygon: [{x: 0, y: -3}, {x: 3, y: -3}, {x: 3, y: 0}, {x: 0, y: 0}]}
+  - {id: R4, name: R4, polygon: [{x: 0, y: 0}, {x: 3, y: 0}, {x: 3, y: 3}, {x: 0, y: 3}]}
+connectors:
+  - {id: C1, from: R1, to: R2, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: -1, y: 0.4}, end: {x: -1, y: -0.4}}}
+  - {id: C2, from: R2, to: R3, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: -0.4, y: -1}, end: {x: 0.4, y: -1}}}
+  - {id: C3, from: R3, to: R4, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: 1, y: -0.4}, end: {x: 1, y: 0.4}}}
+  - {id: C4, from: R4, to: R1, mode: two_way, action: down,
+     portal: {start: {x: 0.4, y: 1}, end: {x: -0.4, y: 1}}}
+)");
+    config["connectors"][3]["cost"] = direct_cost;
+    return config;
+  }
+
+  TopologyPlan plan() {return planner.plan(start, goal, std::nullopt);}
+};
+
+TEST_F(Fallback, LowCostDetour)
+{
+  init(layout(4));
+  update({});
+  EXPECT_EQ(route(plan()), "C1C2C3");
+  update({c1});
+  EXPECT_EQ(route(plan()), "C4");
+  update({{0.4, -1}});  // 第二通道出口受阻，不能保留已生成的 C1 前缀
+  EXPECT_EQ(route(plan()), "C4");
+  update({});
+  EXPECT_EQ(route(plan()), "C1C2C3");
+}
+
+TEST_F(Fallback, LowCostDirect)
+{
+  init(layout(1));
+  update({});
+  EXPECT_EQ(route(plan()), "C4");
+  update({c4});
+  EXPECT_EQ(route(plan()), "C1C2C3");
+  EXPECT_EQ(route(planner.plan(goal, start, std::nullopt)), "C3C2C1");
+  update({});
+  EXPECT_EQ(route(plan()), "C4");
+}
+
+TEST_F(Fallback, NoRouteAndRecovery)
+{
+  init(layout(4));
+  update({c1, c4});
+  try {
+    plan();
+    FAIL() << "Both entrances blocked";
+  } catch (const std::runtime_error & e) {
+    EXPECT_NE(std::string(e.what()).find("路线已耗尽"), std::string::npos);
+  }
+  update({{-1, 1}});
+  EXPECT_THROW(plan(), grid::StartBlocked);
+  update({});
+  EXPECT_THROW(planner.plan(start, goal, std::nullopt, [] {return true;}), std::runtime_error);
+  EXPECT_EQ(route(plan()), "C1C2C3");
+}
+
+TEST_F(Fallback, BlockedInteriorAndCommittedConnector)
+{
+  init(layout(1));
+  update({});
+  auto direct = plan();
+  ASSERT_EQ(route(direct), "C4");
+  const auto active = direct.segments.at(1);
+  // 两端净空正常，通道中部横向封闭，必须放弃整条候选。
+  update({{0, 0.1}, {0, 0.3}, {0, 0.5}, {0, 0.7}, {0, 0.9},
+    {0, 1.1}, {0, 1.3}, {0, 1.5}, {0, 1.7}, {0, 1.9}});
+  EXPECT_EQ(route(plan()), "C1C2C3");
+  EXPECT_THROW(planner.plan(active.wait_pose, goal, active), grid::SegmentInfeasible);
+}
+
+TEST_F(Fallback, NoReverseOnOneWay)
+{
+  auto config = layout(1);
+  config["connectors"][3]["mode"] = "one_way";
+  init(config);
+  update({});
+  EXPECT_EQ(route(plan()), "C1C2C3");
+  update({c1});
+  EXPECT_THROW(plan(), std::runtime_error);
+}
+
+TEST_F(Fallback, ParallelConnectors)
+{
+  auto config = layout(1);
+  auto alternative = YAML::Clone(config["connectors"][3]);
+  alternative["id"] = "P";
+  alternative["cost"] = 2;
+  alternative["portal"]["end"]["y"] = 1.6;
+  alternative["portal"]["start"]["y"] = 1.6;
+  config["connectors"].push_back(alternative);
+  init(config);
+  update({c4});
+  EXPECT_EQ(route(plan()), "P");
+}
+}  // namespace
+}  // namespace topology_global_planner

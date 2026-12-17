@@ -206,10 +206,10 @@ def generate_launch_description():
         launch_arguments={'use_fake_referee': use_fake_referee , 'self_color' : self_color}.items()
     )
 
-    gicp = IncludeLaunchDescription(
+    localization_backend = IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 
-                get_package_share_directory('small_gicp_localization')+'/launch/small_gicp_localization.launch.py'
+                get_package_share_directory('backend')+'/launch/backend.launch.py'
             )
         )
 
@@ -260,7 +260,7 @@ def generate_launch_description():
             self_color_yaml_cmd ,
             #modify,
             livox_ros_driver2,
-            gicp,
+            localization_backend,
             rm_serial,
             # pointlio,
             ada_lio,

@@ -1,5 +1,6 @@
 #pragma once
 #include "algo/imu_odom_predictor.h"
+#include "algo/odom_health.h"
 #include "algo/odom_projection.h"
 #include <condition_variable>
 #include <atomic>
@@ -109,11 +110,19 @@ private:
         const bool valid=published_ && predictor && predictor->Publishable();
         const double age=predictor?predictor->CorrectionAge():std::numeric_limits<double>::infinity();
         const bool tf_suppressed=valid && tf_stale_limit_s_>0.0 && age>tf_stale_limit_s_;
-        const std::string state=fault?"FAULT":!valid?"UNINITIALIZED":
-            (input_stale || tf_suppressed || predictor->Degraded()?"DEGRADED":"FRESH");
-        if(!force && state==last_health_ && now-last_status_<std::chrono::milliseconds(kStatusMinPeriodMs))return;
+        const auto previous = health_.phase();
+        const bool prolonged = valid && (age >= 3 * prediction_limit_s_ ||
+            now - last_input_ >= std::chrono::milliseconds(3 * kInputStaleMs));
+        health_.update(fault, valid, input_stale || tf_suppressed || (valid && predictor->Degraded()),
+                       prolonged, valid ? predictor->AppliedSequence() : 0,
+                       valid ? predictor->AppliedStamp() : 0., valid ? predictor->LastAccepted() : 0.);
+        const auto state = health_.state();
+        if(!force && status_sent_ && previous == health_.phase() &&
+           now-last_status_<std::chrono::milliseconds(kStatusMinPeriodMs))return;
         std::ostringstream json;json<<std::setprecision(17)
             <<"{\"state\":\""<<state<<"\",\"stamp\":"<<last_stamp_
+            <<",\"phase\":\""<<health_.name()<<"\""
+            <<",\"recovery_confirmations\":"<<health_.confirmations()
             <<",\"correction_age_s\":";
         if(std::isfinite(age))json<<age;else json<<"null";
         json<<",\"input_stale\":"<<(input_stale?"true":"false")
@@ -125,7 +134,7 @@ private:
         try {status_pub_->publish(msg);} catch(const std::exception& e){
             LOG(WARNING)<<"status publication failed: "<<e.what();
         }
-        last_status_=now;last_health_=state;
+        last_status_=now;status_sent_=true;
     }
     void Run(){
         zjloc::ImuOdomPredictor predictor(history_seconds_, prediction_limit_s_);
@@ -241,7 +250,8 @@ private:
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
     std::ofstream trace_;std::mutex trace_mutex_;
     std::chrono::steady_clock::time_point last_input_{},last_status_{};
-    std::string last_health_;
+    zjloc::OdomHealth health_;
+    bool status_sent_ = false;
     double last_stamp_=0.,last_sensor_interval_=0.;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
