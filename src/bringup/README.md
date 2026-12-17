@@ -18,7 +18,7 @@ ros2 launch bringup startup.launch.py
 | 节点 / launch | 作用 |
 | --- | --- |
 | `livox_ros_driver2/msg_MID360_launch.py` | 启 MID360 雷达驱动 |
-| `backend/backend.launch.py` | 全局定位，默认 GTSAM，等待 /initialpose，UWB 关闭 |
+| `backend/backend.launch.py` | 全局定位，默认 GTSAM，实车等待 `/initialpose`（仿真可设 `auto_initial_pose:=true` 自动用出生点初值），UWB 关闭 |
 | `adaptive_lio/run.launch.py` | 激光惯性里程计，发布 `/odom` 与 TF |
 | `modify_map_to_odom/modify.launch.py` | 建立 `map` 与 `odom` 的关系 |
 | `bringup/tf.launch.py` | 广播 `aft_mapped→livox_frame`、`map→buff`、`map→outpost` |
@@ -144,10 +144,3 @@ ros2 launch region_behavior region_behavior.launch.py
 | `map_server` 内部 `static_pcd` 相对路径兜底指向 `/home/ubuntu/jazzy/sim_origion_nav/PCD/` | 仅当 `static_pcd` 写裸文件名时触发；当前写的是 `rmuc_2025.pcd_db`，未命中该分支 |
 | `sc_relocalization/run.launch.py` 的 `map_path` 默认值指向 `origin_nav2026_developing` | 该路径属另一套部署，与本工作空间无关；重新启用前需改 |
 
----
-
-## 变更记录
-
-**2026-11-28**：`rviz` 与 `map` 合并为不分红蓝的全局单份配置（由嵌套 `red:` / `blue:` 改为直接字符串）；
-删除 `pcd_map` 字段与对应的 `sc_relocalization` 启动代码；`map_server` 的地图路径由硬编码
-`601_left.yaml` 改为读 `global_config.yaml` 的 `map` 字段。备份见同目录 `.bak_1128`。

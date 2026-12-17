@@ -307,6 +307,10 @@ namespace zjloc
         pcl::PointCloud<velodyne_ros::Point> pl_orig;
         pcl::fromROSMsg(*msg, pl_orig);
         int plsize = pl_orig.points.size();
+        if (plsize <= 0 || sweep_cut_num <= 0)
+        {
+            return;
+        }
 
         double headertime = msg->header.stamp.sec + msg->header.stamp.nanosec * 1e-9;
 
@@ -318,12 +322,20 @@ namespace zjloc
             return (point_1.time < point_2.time);
         };
         sort(pl_orig.points.begin(), pl_orig.points.end(), time_list_velodyne);
-        while (pl_orig.points[plsize - 1].time / tm_scale >= 0.1)
+        while (plsize > 0 && pl_orig.points[plsize - 1].time / tm_scale >= 0.1)
         {
             plsize--;
             pl_orig.points.pop_back();
         }
+        if (plsize <= 0)
+        {
+            return;
+        }
         timespan_ = pl_orig.points.back().time / tm_scale;
+        if (timespan_ <= 0.0)
+        {
+            return;
+        }
         delta_time = timespan_ / sweep_cut_num;
 
         v_timestamp.resize(sweep_cut_num);

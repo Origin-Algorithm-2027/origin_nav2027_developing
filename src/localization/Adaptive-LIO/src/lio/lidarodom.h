@@ -37,6 +37,19 @@ namespace zjloc
           double match_max_rotation=1.0; // radians, hard same-time innovation limit
           int max_consecutive_rejections=0; // 0 disables consecutive-rejection fault
           double max_uncorrected_seconds=0.0; // 0 disables uncorrected-age fault
+          // Geometry/residual safeguards against weak-axis ESKF locking and voxel_map poisoning.
+          double degraded_reject_min_eigenvalue=0.5;
+          double weak_subspace_min_eigenvalue=2.0;
+          double weak_subspace_variance_ceiling=10.0;
+          double map_update_min_geometry_eigenvalue=2.0;
+          double map_update_max_dominant_axis_ratio=0.85;
+          double map_update_max_cost_per_residual=1.8e-4;
+          int map_update_recovery_clean_frames=2;
+          bool enable_high_quality_recapture=true;
+          double recapture_max_innovation_score=500.0;
+          double recapture_min_geometry_eigenvalue=5.0;
+          double recapture_max_dominant_axis_ratio=0.75;
+          double recapture_max_cost_per_residual=1.6e-4;
           int diagnostic_stride=10;
           double surf_res;
           bool log_print;
@@ -152,6 +165,9 @@ namespace zjloc
           {
                bool accepted = false;
                bool seed = false;
+               bool allow_map_update = true;
+               bool recaptured = false;
+               bool weak_cov_inflated = false;
                double innovation_score = 0.0;
                const char *reason = "solver_unusable";
                Mat6d observation_covariance = Mat6d::Identity();
@@ -188,7 +204,8 @@ namespace zjloc
           void LogFrameDiagnostics(const MeasureGroup &meas,
                                    const RegistrationResult &reg,
                                    const ESKFD::Snapshot &posterior,
-                                   double match_ms) const;
+                                   double match_ms,
+                                   bool map_update_allowed) const;
 
           void PublishScalarDiagnostics();
 
@@ -197,7 +214,8 @@ namespace zjloc
           cloudFrame *buildFrame(std::vector<point3D> &const_surf, state *cur_state,
                                  double timestamp_begin, double timestamp_end);
 
-          void poseEstimation(cloudFrame *p_frame, cloudFrame *p_frame_aux_publish_only);
+          void poseEstimation(cloudFrame *p_frame, cloudFrame *p_frame_aux_publish_only,
+                              bool allow_map_update);
 
           bool optimize(cloudFrame *p_frame, const ESKFD::Snapshot &prior);
 
@@ -265,6 +283,7 @@ namespace zjloc
           double last_accepted_lidar_stamp_=0;
           bool has_lidar_correction_=false;
           int consecutive_rejections_=0;
+          int map_update_holdoff_frames_=0;
           Vec3d gyro_measurement_variance_=Vec3d::Constant(1e-5);
           MatchQuality match_quality_;
           LidarGeometryQuality geometry_quality_;

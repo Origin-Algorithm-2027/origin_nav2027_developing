@@ -1,3 +1,4 @@
+import os
 import py_trees
 from ament_index_python.packages import get_package_share_directory
 import yaml
@@ -21,24 +22,27 @@ class GetDataFromYaml(py_trees.behaviour.Behaviour):
     def update(self):
         if not self.open_yaml:
             try:
-                path = get_package_share_directory("dec_tree") + "/config/" + self.yaml_name + ".yaml"
-                with open(path, 'r') as file:
-                    yaml_file = yaml.safe_load(file)
-                self.node.get_logger().info("yaml文件导入成功: %s" %self.yaml_name)
-            except:
-                self.node.get_logger().info("无法读取yaml文件")
-                return Status.FAILURE
-            self.open_yaml = True
-
-            try:
                 global_config_path = get_package_share_directory("bringup") + "/params/global_config.yaml"
                 with open(global_config_path, 'r') as file:
                     global_config = yaml.safe_load(file)
                 self_color = str(global_config.get("self_color", "red")).lower()
-                self.node.get_logger().info("global_config颜色读取成功: %s" % self_color)
+                is_sim = bool(global_config.get("sim", False))
+                self.node.get_logger().info("global_config读取成功: self_color=%s, sim=%s" % (self_color, is_sim))
             except:
                 self.node.get_logger().error("无法读取bringup/params/global_config.yaml中的self_color")
                 return Status.FAILURE
+
+            try:
+                cfg_dir = get_package_share_directory("dec_tree") + "/config/"
+                sim_path = cfg_dir + self.yaml_name + "_sim.yaml"
+                path = sim_path if (is_sim and os.path.exists(sim_path)) else (cfg_dir + self.yaml_name + ".yaml")
+                with open(path, 'r') as file:
+                    yaml_file = yaml.safe_load(file)
+                self.node.get_logger().info("yaml文件导入成功: %s" % os.path.basename(path))
+            except:
+                self.node.get_logger().info("无法读取yaml文件")
+                return Status.FAILURE
+            self.open_yaml = True
 
 
 

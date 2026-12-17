@@ -56,6 +56,14 @@ struct TopologySearchResult
   std::vector<int> connector_indices;   // 每次区域转移使用的通道索引
 };
 
+struct RegionalPlanResult
+{
+  TopologyPlan plan;
+  bool used_local_window{false};
+  bool reached_segment_end{true};
+  std::string region_id;
+};
+
 class TopologyGlobalPlanner
 {
 public:
@@ -73,6 +81,18 @@ public:
     const geometry_msgs::msg::PoseStamped & start,
     const geometry_msgs::msg::PoseStamped & goal,
     const std::optional<Segment> & active_connector,
+    std::function<bool()> cancel_checker = []() {
+      return false;
+    });
+
+  // L2 区域/局部窗口独立重规划：仅重算当前 NORMAL 段（支持 Region Mask ∩ 局部窗口及逐级扩窗），
+  // 复用下游全部已规划的 CONNECTOR 与 Region 分段并原子重建 full_path。
+  RegionalPlanResult planWithinRegion(
+    const TopologyPlan & existing_plan,
+    size_t segment_index,
+    const geometry_msgs::msg::PoseStamped & start,
+    const geometry_msgs::msg::PoseStamped & final_goal,
+    const RegionalReplanOptions & options = {},
     std::function<bool()> cancel_checker = []() {
       return false;
     });
@@ -120,7 +140,17 @@ private:
 
   nav_msgs::msg::Path makeInnerPlannerPath(const geometry_msgs::msg::PoseStamped & start,
     const geometry_msgs::msg::PoseStamped & goal,
-    grid::GoalPolicy goal_policy, grid::GridPlanner::PathValidator topology_valid = {});
+    grid::GoalPolicy goal_policy, grid::GridPlanner::PathValidator topology_valid = {},
+    const grid::SearchROI * roi = nullptr);
+
+  struct CachedRegionMask
+  {
+    std::vector<uint8_t> mask;
+    int min_x{0}, min_y{0}, max_x{-1}, max_y{-1};
+  };
+  void ensureRegionMaskCache(const map_server::GridGeometry & geometry) const;
+  const CachedRegionMask * getRegionMask(
+    const std::string & region_id, const map_server::GridGeometry & geometry) const;
 
   nav_msgs::msg::Path makeConnectorPath(
     const geometry_msgs::msg::PoseStamped & start, const Segment & segment);
@@ -176,6 +206,8 @@ private:
   std::vector<Region> regions_;
   std::vector<Connector> connectors_;
   std::unordered_map<std::string, std::vector<DirectedEdge>> graph_;
+  mutable std::optional<map_server::GridGeometry> mask_cache_geometry_;
+  mutable std::unordered_map<std::string, CachedRegionMask> region_masks_;
 };
 
 }

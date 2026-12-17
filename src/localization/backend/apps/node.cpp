@@ -61,7 +61,19 @@ LocalizationNode::LocalizationNode(const rclcpp::NodeOptions & options)
 
   status_pub_ = create_publisher<std_msgs::msg::String>(
     "/localization/status", rclcpp::QoS(1).reliable().transient_local());
-  setPhase(params_.uwb_enabled && params_.auto_seed ? "WAIT_UWB" : "WAIT_INITIALPOSE");
+  if (params_.auto_initial_pose && !(params_.uwb_enabled && params_.auto_seed)) {
+    manual_map_T_base_ = projectTo4DoF(transformFromModifyValues(params_.initial_tf_modify));
+    seed_has_odom_ = false;
+    manual_seed_pending_ = true;
+    setPhase("INITIALIZING");
+    RCLCPP_INFO(
+      get_logger(),
+      "Auto initial pose enabled: xyz=(%.3f, %.3f, 0.000), yaw=%.2f deg",
+      params_.initial_tf_modify[0], params_.initial_tf_modify[1],
+      params_.initial_tf_modify[2] * 180.0 / 3.14159265358979323846);
+  } else {
+    setPhase(params_.uwb_enabled && params_.auto_seed ? "WAIT_UWB" : "WAIT_INITIALPOSE");
+  }
   health_sub_ = create_subscription<std_msgs::msg::String>(
     "/odom/status", rclcpp::QoS(1).reliable().transient_local(),
     [this](const std_msgs::msg::String & msg) {

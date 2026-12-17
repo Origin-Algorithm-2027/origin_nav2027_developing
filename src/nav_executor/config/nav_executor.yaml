@@ -1,7 +1,7 @@
 nav_executor:
   ros__parameters:
     use_sim_time: false
-    log_enbaled: true
+    log_enabled: true
     tick_frequency: 20.0
     goal_tolerance: 0.02
     retry_delay: 1.0

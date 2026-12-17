@@ -3,6 +3,7 @@
 #include "map_server/radar_rasterizer.hpp"
 #include <algorithm>
 #include <chrono>
+#include <unordered_set>
 namespace map_server
 {
 namespace
@@ -14,7 +15,8 @@ double elapsed(Clock::time_point start)
 }
 } // namespace
 MapServer::MapServer(MapServerConfig c)
-    : config_(c), memory_(c.cloud_memory), allies_(c.radar), enemies_(c.radar)
+    : config_(c), clusterer_(c.dbscan), tracker_(c.tracker), velocity_field_(c.velocity_field),
+      memory_(c.cloud_memory), allies_(c.radar), enemies_(c.radar)
 {
   c.cost.validate();
   for (double v : {c.processing_timeout, c.cloud_timeout, c.accumulate_duration, c.update_frequency,
@@ -41,10 +43,12 @@ bool MapServer::loadStaticMap(const StaticMapFiles &files)
   try
   {
     auto map = std::make_shared<StaticMap>(loadStaticMapFiles(files));
+    auto static_edt = std::make_shared<DistanceGrid>(preciseEdt(map->occupancy));
     std::unique_ptr<DynamicCloudFilter> filter;
     if (!files.static_pcd.empty())
       filter = std::make_unique<DynamicCloudFilter>(config_.cloud_filter, files.static_pcd);
     static_ = std::move(map);
+    static_edt_ = std::move(static_edt);
     filter_ = std::move(filter);
     derived_.reset();
     resetLocked();
@@ -64,6 +68,8 @@ void MapServer::resetLocked()
   pending_cloud_.reset();
   worker_error_.clear();
   cloud_mask_.reset();
+  tracks_.clear();
+  moving_bodies_.clear();
   dynamic_.reset();
   derived_.reset();
   cloud_seen_ = false;
@@ -74,6 +80,7 @@ void MapServer::resetLocked()
   allies_.clear();
   enemies_.clear();
   cloud_debug_.reset();
+  velocity_delta_.reset();
 }
 void MapServer::advanceTime(double now, double steady)
 {
@@ -142,7 +149,12 @@ void MapServer::refreshDynamicLocked()
 {
   auto view = std::make_shared<DynamicObstacleView>();
   view->input_version = input_version_;
+  view->stamp_s = ros_now_;
   view->cloud_mask = cloud_mask_;
+  view->tracks = tracks_;
+  // MOVING 目标的当前瞬时物理本体直接参与当帧硬占据（无拖影记忆）。
+  for (const auto &body : moving_bodies_)
+    view->circles.push_back(body);
   for (const auto &target : allies_.active(ros_now_, steady_now_))
     view->circles.push_back({target.xy_map, target.physical_radius_m});
   for (const auto &target : enemies_.active(ros_now_, steady_now_))
@@ -185,7 +197,8 @@ DynamicHealth MapServer::getDynamicHealth() const
 MapPublication MapServer::publication() const
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  return {derived_, dynamic_, healthLocked(), input_version_, worker_error_, cloud_debug_};
+  return {derived_, dynamic_, healthLocked(), input_version_, worker_error_, cloud_debug_,
+          velocity_delta_};
 }
 std::shared_ptr<const DynamicObstacleView> MapServer::getLatestDynamicObstacles() const
 {
@@ -257,6 +270,9 @@ void MapServer::run()
   std::optional<Eigen::Isometry3d> previous_transform;
   DynamicGrid window{};
   std::vector<uint8_t> last_fused;
+  std::optional<DistanceGrid> last_base_edt;
+  uint64_t last_derived_dynamic_version = UINT64_MAX;
+  bool last_had_moving_tracks = false;
   while (true)
   {
     const auto cycle = Clock::now();
@@ -283,9 +299,13 @@ void MapServer::run()
     if (epoch != local_epoch)
     {
       memory_.clear();
+      tracker_.clear();
       frames.clear();
       previous_transform.reset();
       last_fused.clear();
+      last_base_edt.reset();
+      last_derived_dynamic_version = UINT64_MAX;
+      last_had_moving_tracks = false;
       local_epoch = epoch;
       window = {};
     }
@@ -293,6 +313,8 @@ void MapServer::run()
     try
     {
       memory_.advance(now, steady);
+      std::vector<TrackedObstacle> current_tracks;
+      std::vector<ObstacleCircle> current_moving_bodies;
       if (cloud)
       {
         const auto begun = Clock::now();
@@ -313,6 +335,7 @@ void MapServer::run()
               std::abs(Eigen::AngleAxisd(delta.linear()).angle()) > config_.localization_jump_rad)
           {
             memory_.clear();
+            tracker_.clear();
             frames.clear();
           }
         }
@@ -342,7 +365,40 @@ void MapServer::run()
         }
         auto detection = filter_->detect(accumulated, *fresh, f.robot_map, window,
                                          nearest_debug_.load(std::memory_order_relaxed));
-        memory_.observe(detection.cells, f.observation_stamp_s, f.received_stamp_s);
+        if (config_.tracker.enabled)
+        {
+          const auto clusters =
+              detection.filtered ? clusterer_.cluster(*detection.filtered, r)
+                                 : std::vector<DynamicCluster>{};
+          auto track_out = tracker_.update(clusters, f.observation_stamp_s, now);
+          // 完整障碍占用保底：以全量 detection.cells 为基准，仅剔除已真实关联到
+          // MOVING 轨迹的聚类栅格，确保 DBSCAN 未聚出、尺寸超限或邻近静止障碍绝不漏检。
+          if (track_out.moving_excluded_cells.empty())
+          {
+            memory_.observe(detection.cells, f.observation_stamp_s, f.received_stamp_s);
+          }
+          else
+          {
+            std::unordered_set<DynamicCell, DynamicCellHash> excluded(
+                track_out.moving_excluded_cells.begin(), track_out.moving_excluded_cells.end());
+            std::vector<DynamicCell> memory_cells;
+            memory_cells.reserve(detection.cells.size());
+            for (const auto &cell : detection.cells)
+            {
+              if (!excluded.count(cell))
+              {
+                memory_cells.push_back(cell);
+              }
+            }
+            memory_.observe(memory_cells, f.observation_stamp_s, f.received_stamp_s);
+          }
+          current_tracks = std::move(track_out.tracks);
+          current_moving_bodies = std::move(track_out.moving_bodies);
+        }
+        else
+        {
+          memory_.observe(detection.cells, f.observation_stamp_s, f.received_stamp_s);
+        }
         cloud_ms = elapsed(begun);
         std::lock_guard<std::mutex> lock(mutex_);
         if (epoch == epoch_)
@@ -352,7 +408,7 @@ void MapServer::run()
           cloud_stamp_ = f.observation_stamp_s;
           cloud_received_ = f.received_stamp_s;
 
-              // 新增：保存点云处理结果
+          // 新增：保存点云处理结果
           cloud_debug_ = std::make_shared<CloudDebugSnapshot>(
             CloudDebugSnapshot{
               f.observation_stamp_s,
@@ -361,6 +417,12 @@ void MapServer::run()
               detection.distances,
               detection.matches});
         }
+      }
+      else if (config_.tracker.enabled)
+      {
+        tracker_.advance(now);
+        current_tracks = tracker_.confirmedTracks(now);
+        current_moving_bodies = tracker_.movingBodies(now);
       }
       std::shared_ptr<const BinaryGrid> mask;
       if (window.width)
@@ -377,6 +439,8 @@ void MapServer::run()
         if (epoch != epoch_)
           continue;
         cloud_mask_ = mask;
+        tracks_ = std::move(current_tracks);
+        moving_bodies_ = std::move(current_moving_bodies);
         now = ros_now_;
         steady = steady_now_;
         // 点云处理完成即刷新动态层；雷达输入与过期处理也独立刷新，不等待 EDT。
@@ -394,14 +458,42 @@ void MapServer::run()
         overlayConservative(result->fused_obstacles, *mask);
       rasterizeObstacles(result->fused_obstacles, view->circles);
       result->fusion_ms = elapsed(fusion_begin);
-      const bool obstacles_changed = result->fused_obstacles.data != last_fused;
-      if (obstacles_changed)
+      const bool obstacles_changed = !last_base_edt || result->fused_obstacles.data != last_fused;
+      const bool has_moving_tracks = std::any_of(
+          view->tracks.begin(), view->tracks.end(),
+          [](const TrackedObstacle &t) { return t.state == TrackState::MOVING; });
+      const bool vel_field_needs_update =
+          config_.velocity_field.enabled &&
+          ((has_moving_tracks || last_had_moving_tracks) &&
+           view->version != last_derived_dynamic_version);
+      if (obstacles_changed || vel_field_needs_update)
       {
         const auto edt_begin = Clock::now();
-        result->distance_field = preciseEdt(result->fused_obstacles);
+        if (obstacles_changed)
+        {
+          const double exact_pad =
+              std::max(config_.cost.inflation_radius + 1.0, 3.0);
+          if (static_edt_)
+          {
+            result->distance_field = preciseEdtWithStaticCache(
+                result->fused_obstacles, static_->occupancy, *static_edt_, exact_pad);
+          }
+          else
+          {
+            result->distance_field = preciseEdt(result->fused_obstacles);
+          }
+          last_base_edt = result->distance_field;
+        }
+        else
+        {
+          result->distance_field = *last_base_edt;
+        }
         result->edt_ms = elapsed(edt_begin);
         const auto cost_begin = Clock::now();
         generateCosts(*result, config_.cost);
+        const bool capture_viz = velocity_delta_debug_.load(std::memory_order_relaxed);
+        auto vel_viz = velocity_field_.applyToCostmap(view->tracks, now, result->costmap,
+                                                      result->collision_mask, capture_viz);
         result->costmap_ms = elapsed(cost_begin);
         result->version = ++version;
         result->input_version = input;
@@ -411,8 +503,14 @@ void MapServer::run()
         if (epoch == epoch_)
         {
           last_fused = result->fused_obstacles.data;
+          last_derived_dynamic_version = view->version;
+          last_had_moving_tracks = has_moving_tracks;
           derived_version_ = result->version;
           derived_ = std::move(result);
+          if (capture_viz)
+          {
+            velocity_delta_ = std::move(vel_viz);
+          }
         }
       }
       // 栅格未变时保留整个不可变派生对象，不重算、不复制 EDT/Costmap。

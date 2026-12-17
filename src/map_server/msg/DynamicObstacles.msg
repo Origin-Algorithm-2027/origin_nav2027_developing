@@ -6,3 +6,5 @@ uint64 input_version
 nav_msgs/MapMetaData cloud_info
 uint8[] cloud_mask
 map_server/ObstacleCircle[] circles
+float64 stamp_s
+map_server/TrackedObstacle[] tracks

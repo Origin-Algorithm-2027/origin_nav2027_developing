@@ -11,6 +11,7 @@
 
 #include "map_server/distance_field.hpp"
 #include "topology_global_planner/grid/eikonal_field.hpp"
+#include "topology_global_planner/topology_plan.hpp"
 
 namespace topology_global_planner::grid
 {
@@ -65,8 +66,13 @@ class SnapshotGeometry
 public:
   SnapshotGeometry(
     const map_server::MapView & map, double /*clearance*/)
-  : map_(map), field_(map.derivedMaps()), blocked_(map.clearanceMask(0.0)), width(map.geometry().width),
+  : map_(map), field_(map.derivedMaps()), width(map.geometry().width),
     height(map.geometry().height), resolution(map.geometry().resolution) {}
+
+  bool cellBlocked(int i) const
+  {
+    return field_->collision_mask.data[i] != 0 || field_->distance_field.data[i] <= 0.0f;
+  }
 
   int cell(Point p) const
   {
@@ -85,7 +91,7 @@ public:
   bool pointAllowed(Point p) const
   {
     const int i = cell(p);
-    if (i < 0 || blocked_.data[i] != 0 ||
+    if (i < 0 || cellBlocked(i) ||
       field_->fused_obstacles.data[i] != 0) {return false;}
     const double r = field_->robot_radius_m;
     return p.x - r >= map_.geometry().origin_x && p.y - r >= map_.geometry().origin_y &&
@@ -109,8 +115,7 @@ public:
       for (int x = x0; x <= x1; ++x) {
         const int i = y * width + x;
         const auto raw = field_->fused_obstacles.data[i];
-        if (raw == 0 &&
-          blocked_.data[i] == 0) {continue;}
+        if (raw == 0 && !cellBlocked(i)) {continue;}
         const double d2 = rectangleDistanceSquared(a, b, map_.geometry().origin_x + x * resolution,
           map_.geometry().origin_y + y * resolution, resolution);
         // 车体半径只施加到未膨胀原始障碍；253 硬掩码只检查中心线。
@@ -135,7 +140,6 @@ public:
   }
   const map_server::MapView & map_;
   std::shared_ptr<const map_server::DerivedMaps> field_;
-  map_server::BinaryGrid blocked_;
   int width, height;
   double resolution;
 };
@@ -315,6 +319,22 @@ struct GridPlanner::PreparedMap
   std::vector<uint8_t> walkable;
 };
 
+struct GridPlanner::SearchBuffers
+{
+  struct Entry
+  {
+    float priority, value;
+    int index;
+    bool operator>(const Entry & other) const {return priority > other.priority;}
+  };
+  std::vector<float> potential;
+  std::vector<uint8_t> closed;
+  std::vector<Entry> open_heap;
+  std::vector<float> roi_costs;
+  std::vector<uint8_t> roi_walkable;
+  EikonalWorkspace eikonal;
+};
+
 GridPlanner::~GridPlanner() = default;
 
 void GridPlanner::beginRequest()
@@ -331,7 +351,8 @@ void GridPlanner::endRequest()
 
 GridPlanner::GridPlanner(map_server::MapView * costmap, const std::string & global_frame,
   rclcpp::Clock::SharedPtr clock, Options options)
-: costmap_(costmap), global_frame_(global_frame), clock_(std::move(clock)), options_(options)
+: costmap_(costmap), global_frame_(global_frame), clock_(std::move(clock)), options_(options),
+  buffers_(std::make_unique<SearchBuffers>())
 {
   if (!costmap_ || !clock_ || global_frame_.empty() ||
     !std::isfinite(options_.tolerance) || options_.tolerance < 0)
@@ -342,7 +363,7 @@ GridPlanner::GridPlanner(map_server::MapView * costmap, const std::string & glob
 
 nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & start,
   const geometry_msgs::msg::PoseStamped & goal, GoalPolicy policy,
-  std::function<bool()> cancelled, PathValidator topology_valid)
+  std::function<bool()> cancelled, PathValidator topology_valid, const SearchROI * roi)
 {
   const auto began = Clock::now();
   const auto ms = [](Clock::time_point time) {
@@ -357,7 +378,9 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     ~StandaloneScope() {if (standalone) {planner.endRequest();}}
   } scope{*this, !request_map_};
   const auto check = [&]() {
-      if (cancelled && cancelled()) {throw std::runtime_error("规划任务已撤销");}
+      if (cancelled && cancelled()) {
+        throw PlanningError(PlanningErrorKind::CANCELLED, "规划任务已撤销");
+      }
     };
   check();
   if (start.header.frame_id != global_frame_ || goal.header.frame_id != global_frame_)
@@ -365,12 +388,18 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
   if (!request_map_) {prepared_.reset();}
   const auto & snapshot = request_map_ ? *request_map_ : *costmap_;
   const auto field = snapshot.derivedMaps();
-  if (!snapshot.ready() || !field) {throw std::runtime_error("缺少与当前地图配套的浮点距离场");}
+  if (!snapshot.ready() || !field) {
+    throw PlanningError(PlanningErrorKind::MAP_UNAVAILABLE, "缺少与当前地图配套的浮点距离场");
+  }
   const auto & dimensions = snapshot.geometry();
   const size_t count = dimensions.size();
-  if (dimensions.width < 3 || dimensions.height < 3 ||
+  const int width = static_cast<int>(dimensions.width);
+  const int height = static_cast<int>(dimensions.height);
+  if (width < 3 || height < 3 ||
     field->distance_field.data.size() != count || field->fused_obstacles.data.size() != count)
-  {throw std::runtime_error("当前地图快照的尺寸或距离场数据无效");}
+  {
+    throw PlanningError(PlanningErrorKind::MAP_UNAVAILABLE, "当前地图快照的尺寸或距离场数据无效");
+  }
   Point begin{start.pose.position.x, start.pose.position.y};
   Point end{goal.pose.position.x, goal.pose.position.y};
   const auto cell = [&](Point point) {
@@ -379,24 +408,112 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
         static_cast<int>(y * dimensions.width + x) : -1;
     };
   const int source = cell(begin), target = cell(end);
-  if (source >= 0 && target < 0 && policy == GoalPolicy::EXACT)
-  {throw SegmentInfeasible("通道端点超出地图范围");}
-  if (source < 0 || target < 0) {throw std::runtime_error("起点或目标点超出地图范围");}
-  if (!prepared_) {
-    prepared_ = std::make_unique<PreparedMap>(snapshot, options_.clearance_radius, check);
+  if (source >= 0 && target < 0 && policy == GoalPolicy::EXACT) {
+    throw SegmentInfeasible("通道端点超出地图范围");
   }
-  const auto & geometry = prepared_->geometry;
-  const auto & map = prepared_->map;
-  const int width = geometry.width, height = geometry.height;
-  const auto & costs = prepared_->costs;
-  const auto & walkable = prepared_->walkable;
-  std::vector<float> potential(count, INF);
-  std::vector<uint8_t> closed(count, 0);
-  if (!walkable[source] || !geometry.edgeAllowed(begin, geometry.center(source)))
+  if (source < 0 || target < 0) {
+    throw PlanningError(PlanningErrorKind::OUTSIDE_REGION, "起点或目标点超出地图范围");
+  }
+
+  const bool use_roi = roi != nullptr && roi->hasBounds(width, height);
+  const int roi_x0 = use_roi ? roi->min_x : 0;
+  const int roi_y0 = use_roi ? roi->min_y : 0;
+  const int roi_x1 = use_roi ? roi->max_x : (width - 1);
+  const int roi_y1 = use_roi ? roi->max_y : (height - 1);
+  const int pad_x0 = std::max(0, roi_x0 - 1);
+  const int pad_y0 = std::max(0, roi_y0 - 1);
+  const int pad_x1 = std::min(width - 1, roi_x1 + 1);
+  const int pad_y1 = std::min(height - 1, roi_y1 + 1);
+
+  const bool has_region_mask =
+    roi != nullptr && roi->region_mask != nullptr && roi->region_mask->size() == count;
+
+  // 若启用 ROI（Region Mask ∩ 局部窗口），只准备 ROI 内格点，避免遍历全图 175k 格点；
+  // 边缘保留全局 EDT 与原始轮廓检查，绝不在裁剪边界伪造自由空间。
+  std::unique_ptr<SnapshotGeometry> local_geom;
+  const SnapshotGeometry * geom_ptr = nullptr;
+  const std::vector<float> * costs_ptr = nullptr;
+  const std::vector<uint8_t> * walkable_ptr = nullptr;
+
+  if (use_roi || has_region_mask) {
+    local_geom = std::make_unique<SnapshotGeometry>(snapshot, options_.clearance_radius);
+    geom_ptr = local_geom.get();
+    if (buffers_->roi_costs.size() != count) {
+      buffers_->roi_costs.assign(count, 1.0f);
+      buffers_->roi_walkable.assign(count, 0);
+    } else {
+      // 清零 1 格护栏与 ROI 区域 walkable，防止跨调用残留旧可通行标记。
+      for (int y = pad_y0; y <= pad_y1; ++y) {
+        const size_t row = static_cast<size_t>(y) * width;
+        std::fill(buffers_->roi_walkable.begin() + row + pad_x0,
+          buffers_->roi_walkable.begin() + row + pad_x1 + 1, 0);
+      }
+    }
+    const double bound = field->robot_radius_m + local_geom->resolution * std::sqrt(0.5);
+    size_t scanned = 0;
+    for (int y = roi_y0; y <= roi_y1; ++y) {
+      const size_t row = static_cast<size_t>(y) * width;
+      for (int x = roi_x0; x <= roi_x1; ++x) {
+        if ((scanned++ & 1023) == 0) {check();}
+        const size_t i = row + static_cast<size_t>(x);
+        const float d = field->distance_field.data[i];
+        if (!std::isfinite(d) || d < 0) {
+          throw std::runtime_error("距离场含无效或负数距离，拒绝用于搜索");
+        }
+        const float cost = field->costmap.data[i];
+        buffers_->roi_costs[i] = std::isfinite(cost) ? cost : 1.0f;
+        if (has_region_mask && (*roi->region_mask)[i] == 0) {
+          buffers_->roi_walkable[i] = 0;
+          continue;
+        }
+        const auto p = local_geom->center(static_cast<int>(i));
+        buffers_->roi_walkable[i] = local_geom->pointAllowed(p) &&
+          (d > bound + 1e-6 || local_geom->edgeAllowed(p, p));
+      }
+    }
+    costs_ptr = &buffers_->roi_costs;
+    walkable_ptr = &buffers_->roi_walkable;
+  } else {
+    if (!prepared_) {
+      prepared_ = std::make_unique<PreparedMap>(snapshot, options_.clearance_radius, check);
+    }
+    geom_ptr = &prepared_->geometry;
+    costs_ptr = &prepared_->costs;
+    walkable_ptr = &prepared_->walkable;
+  }
+
+  const auto & geometry = *geom_ptr;
+  const auto & map = snapshot;
+  const auto & costs = *costs_ptr;
+  const auto & walkable = *walkable_ptr;
+
+  // 复用搜索工作缓冲区并仅重置 ROI 内单元格，避免每次规划重新分配 175k 数组。
+  if (buffers_->potential.size() != count) {
+    buffers_->potential.assign(count, INF);
+    buffers_->closed.assign(count, 0);
+  } else {
+    for (int y = roi_y0; y <= roi_y1; ++y) {
+      const size_t row = static_cast<size_t>(y) * width;
+      std::fill(buffers_->potential.begin() + row + roi_x0,
+        buffers_->potential.begin() + row + roi_x1 + 1, INF);
+      std::fill(buffers_->closed.begin() + row + roi_x0,
+        buffers_->closed.begin() + row + roi_x1 + 1, 0);
+    }
+  }
+  auto & potential = buffers_->potential;
+  auto & closed = buffers_->closed;
+
+  const int sx = source % width, sy = source / width;
+  if (sx < roi_x0 || sx > roi_x1 || sy < roi_y0 || sy > roi_y1 ||
+      !walkable[source] || !geometry.edgeAllowed(begin, geometry.center(source)))
   {throw StartBlocked(start);}
   const double tolerance = policy == GoalPolicy::EXACT ? 0 : options_.tolerance;
-  if (tolerance == 0 && (!walkable[target] || !geometry.edgeAllowed(geometry.center(target), end)))
-  {throw SegmentInfeasible("精确目标点被占用，或目标周围没有足够空间容纳车体");}
+  const int tx = target % width, ty = target / width;
+  if (tolerance == 0 && (tx < roi_x0 || tx > roi_x1 || ty < roi_y0 || ty > roi_y1 ||
+      !walkable[target] || !geometry.edgeAllowed(geometry.center(target), end)))
+  {
+    throw SegmentInfeasible("精确目标点被占用，或目标周围没有足够空间容纳车体");
+  }
   std_msgs::msg::Header header;
   header.frame_id = global_frame_; header.stamp = clock_->now();
   const auto make_path = [&](const std::vector<Point> & points) {
@@ -423,22 +540,30 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     diagnostics_.extraction = "coincident";
     return path;
   }
-  struct Entry
-  {
-    float priority, value; int index;
-    bool operator>(const Entry & other) const {return priority > other.priority;}
-  };
-  std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
+
+  buffers_->open_heap.clear();
+  auto & open_heap = buffers_->open_heap;
+  const auto heap_cmp = std::greater<SearchBuffers::Entry>{};
+  const auto push_open = [&](float prio, float val, int idx) {
+      open_heap.push_back({prio, val, idx});
+      std::push_heap(open_heap.begin(), open_heap.end(), heap_cmp);
+    };
+  const auto pop_open = [&]() {
+      std::pop_heap(open_heap.begin(), open_heap.end(), heap_cmp);
+      auto e = open_heap.back();
+      open_heap.pop_back();
+      return e;
+    };
   const auto heuristic = [&](int i) -> float {
       return options_.use_astar ? geometry.resolution *
         std::hypot(i % width - target % width, i / width - target / width) : 0;
     };
   // 八邻域 Dijkstra/A* 仅确定可达目标；路径统一由连续 Eikonal 势场提取。
-  potential[source] = 0; open.push({heuristic(source), 0, source});
+  potential[source] = 0; push_open(heuristic(source), 0, source);
   size_t expanded = 0;
-  while (!open.empty()) {
+  while (!open_heap.empty()) {
     if ((expanded++ & 255) == 0) {check();}
-    const auto current = open.top(); open.pop();
+    const auto current = pop_open();
     const int i = current.index;
     if (closed[i] || current.value != potential[i]) {continue;}
     closed[i] = 1;
@@ -446,7 +571,8 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     const int x = i % width, y = i / width;
     for (int dy = -1; dy <= 1; ++dy) {
       for (int dx = -1; dx <= 1; ++dx) {
-        if ((!dx && !dy) || x + dx < 0 || x + dx >= width || y + dy < 0 || y + dy >= height) {continue;}
+        if ((!dx && !dy) || x + dx < roi_x0 || x + dx > roi_x1 ||
+            y + dy < roi_y0 || y + dy > roi_y1) {continue;}
         const int next = i + dy * width + dx;
         if (!walkable[next] || closed[next] ||
           (dx && dy && (!walkable[i + dx] || !walkable[i + dy * width]))) {continue;}
@@ -454,7 +580,7 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
           0.5f * (costs[i] + costs[next]);
         if (candidate < potential[next]) {
           potential[next] = candidate;
-          open.push({candidate + heuristic(next), candidate, next});
+          push_open(candidate + heuristic(next), candidate, next);
         }
       }
     }
@@ -463,17 +589,24 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
     geometry.edgeAllowed(geometry.center(target), end) ? target : -1;
   if (selected < 0 && tolerance > 0) {
     double best_distance = INF;
-    for (size_t i = 0; i < count; ++i) {
-      if ((i & 1023) == 0) {check();}
-      if (!walkable[i] || !closed[i]) {continue;}
-      const auto p = geometry.center(i);
-      const double error = distance(p, {goal.pose.position.x, goal.pose.position.y});
-      if (error <= tolerance + 1e-12 && error < best_distance) {
-        best_distance = error; selected = i; end = p;
+    size_t scan_i = 0;
+    for (int y = roi_y0; y <= roi_y1; ++y) {
+      const size_t row = static_cast<size_t>(y) * width;
+      for (int x = roi_x0; x <= roi_x1; ++x) {
+        if ((scan_i++ & 1023) == 0) {check();}
+        const size_t i = row + static_cast<size_t>(x);
+        if (!walkable[i] || !closed[i]) {continue;}
+        const auto p = geometry.center(static_cast<int>(i));
+        const double error = distance(p, {goal.pose.position.x, goal.pose.position.y});
+        if (error <= tolerance + 1e-12 && error < best_distance) {
+          best_distance = error; selected = static_cast<int>(i); end = p;
+        }
       }
     }
   }
-  if (selected < 0) {throw SegmentInfeasible("未找到满足要求且可到达的目标点");}
+  if (selected < 0) {
+    throw SegmentInfeasible("未找到满足要求且可到达的目标点");
+  }
   diagnostics_.graph_ms = ms(began);
   const auto field_began = Clock::now();
   // 精确目标作为点源：以可见的周围栅格中心初始化局部边界，避免末端绕向格心。
@@ -483,7 +616,7 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
   for (int dy = 0; dy <= 1; ++dy) {
     for (int dx = 0; dx <= 1; ++dx) {
       const int x = x0 + dx, y = y0 + dy;
-      if (x < 0 || y < 0 || x >= width || y >= height) {continue;}
+      if (x < roi_x0 || y < roi_y0 || x > roi_x1 || y > roi_y1) {continue;}
       const int i = y * width + x;
       if (walkable[i] && geometry.edgeAllowed(geometry.center(i), end)) {
         boundary.emplace_back(i, distance(geometry.center(i), end) * 0.5 * (costs[i] + costs[selected]));
@@ -493,9 +626,24 @@ nav_msgs::msg::Path GridPlanner::plan(const geometry_msgs::msg::PoseStamped & st
   std::string failure;
   nav_msgs::msg::Path continuous;
   auto trace_began = field_began;
+  const SearchROI active_roi{roi_x0, roi_y0, roi_x1, roi_y1,
+    has_region_mask ? roi->region_mask : nullptr};
   for (int stop = options_.collect_diagnostics ? -1 : source; ; stop = -1) {
     auto navigation = propagateEikonal(width, height, geometry.resolution, costs, walkable,
-      selected, check, boundary, stop);
+      selected, check, boundary, stop, &active_roi, &buffers_->eikonal);
+    // RAII 归还 workspace.values，保持堆缓冲区零重分配。
+    struct ReturnBuffer
+    {
+      std::vector<float> & target;
+      std::vector<float> & src;
+      bool keep_for_diag;
+      ~ReturnBuffer()
+      {
+        if (!keep_for_diag && !src.empty()) {
+          target.swap(src);
+        }
+      }
+    } return_guard{buffers_->eikonal.values, navigation.values, options_.collect_diagnostics};
     diagnostics_.field_ms = ms(field_began);
     diagnostics_.field_complete = navigation.complete;
     diagnostics_.field_expansions += navigation.expansions;

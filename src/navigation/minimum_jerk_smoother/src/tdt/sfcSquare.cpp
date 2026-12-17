@@ -1,4 +1,5 @@
 #include "sfcSquare.hpp"
+#include <cmath>
 #include <cstddef>
 
 #include <utility>
@@ -490,7 +491,7 @@ void SfcSquare::_dilate(SfcSquare::Map& map ,int distance, bool par){
         int toy = std::min(static_cast<int>(map.rows() - 1), y + distance);
         for(int i = fromy; i<=toy; i++){
             auto linestart = map.data() + i * map.cols();
-            bool any = std::any_of(linestart + fromx, linestart + tox, [&](u_char a){
+            bool any = std::any_of(linestart + fromx, linestart + tox + 1, [&](u_char a){
                 return a == 0;
             });
             if(any){
@@ -566,7 +567,7 @@ SfcSquare::CorridorOutput SfcSquare::_removeRedundant(SfcSquare::CorridorOutput&
     return op;
 }
 
-SfcSquare::PointPair SfcSquare::shrink(SfcSquare::PointPair bound, float shrink, std::vector<Eigen::Vector2f> limits){
+SfcSquare::PointPair SfcSquare::shrink(SfcSquare::PointPair bound, float shrink, const std::vector<Eigen::Vector2f> & limits){
     float shrinkx = std::clamp(shrink, 0.f, (bound[2] - bound[0]) / 2 - 0.00001f);
     float shrinky = std::clamp(shrink, 0.f, (bound[3] - bound[1]) / 2 - 0.00001f);
     bound[0] += shrinkx;
@@ -574,8 +575,8 @@ SfcSquare::PointPair SfcSquare::shrink(SfcSquare::PointPair bound, float shrink,
     bound[2] -= shrinkx;
     bound[3] -= shrinky;
     // 限制，点必须在limit内
-    for(auto& limit :limits){
-        if (limit.x() != -1){
+    for(const auto& limit : limits){
+        if (std::isfinite(limit.x())){
             if (bound[0] > limit.x()){
                 bound[0] = limit.x();
             }
@@ -583,7 +584,7 @@ SfcSquare::PointPair SfcSquare::shrink(SfcSquare::PointPair bound, float shrink,
                 bound[2] = limit.x();
             }
         }
-        if (limit.y() != -1){
+        if (std::isfinite(limit.y())){
             if (bound[1] > limit.y()){
                 bound[1] = limit.y();
             }

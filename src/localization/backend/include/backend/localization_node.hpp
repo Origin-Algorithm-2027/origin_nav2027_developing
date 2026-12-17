@@ -49,6 +49,7 @@ private:
     GraphOptions graph;
     bool publish_aligned_cloud{false};
     bool enable_tf_modify{true};
+    bool auto_initial_pose{false};
 
     std::string map_frame{"map"};
     std::string odom_frame{"odom"};

@@ -12,6 +12,7 @@
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
 #include "nav_executor/path_planner.hpp"
+#include "minco_controller/timed_trajectory.hpp"
 #include "minco_controller/trajectory_safety.hpp"
 #include "tf2/utils.h"
 #include "minimum_jerk_smoother/smoother.hpp"
@@ -23,6 +24,7 @@
 #include "nav_executor/path_collision.hpp"
 #include "map_server/map_view.hpp"
 #include "map_server/map_client.hpp"
+#include "map_server/velocity_field.hpp"
 #include "rclcpp/parameter_map.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "std_msgs/msg/u_int64.hpp"
@@ -87,6 +89,40 @@ rclcpp::NodeOptions mapClientOptions(
   return rclcpp::NodeOptions().parameter_overrides(parameters);
 }
 
+map_server::VelocityFieldOptions loadVelocityFieldOptions(const std::string & filename)
+{
+  map_server::VelocityFieldOptions opt;
+  if (filename.empty()) {
+    return opt;
+  }
+  try {
+    const auto root = YAML::LoadFile(filename);
+    const auto vf = root["map_server"]["ros__parameters"]["velocity_field"];
+    if (vf && vf.IsMap()) {
+      auto read = [&vf](const char * key, double & target) {
+        if (vf[key]) {target = vf[key].as<double>();}
+      };
+      if (vf["enabled"]) {opt.enabled = vf["enabled"].as<bool>();}
+      read("min_speed_mps", opt.min_speed_mps);
+      read("forward_horizon_s", opt.forward_horizon_s);
+      read("max_forward_length_m", opt.max_forward_length_m);
+      read("core_margin_m", opt.core_margin_m);
+      read("back_margin_m", opt.back_margin_m);
+      read("lateral_margin_m", opt.lateral_margin_m);
+      read("lateral_speed_gain_s", opt.lateral_speed_gain_s);
+      read("cost_weight", opt.cost_weight);
+      read("delta_base_m", opt.delta_base_m);
+      read("delta_speed_gain_s", opt.delta_speed_gain_s);
+      read("max_delta_m", opt.max_delta_m);
+      read("viz_threshold", opt.viz_threshold);
+      opt.validate();
+    }
+  } catch (const std::exception &) {
+    return map_server::VelocityFieldOptions{};
+  }
+  return opt;
+}
+
 // 提前校验拓扑配置，避免加载失败后规划器静默禁用拓扑
 void validateTopology(const std::string & filename)
 {
@@ -143,40 +179,56 @@ class NavExecutor : public rclcpp::Node
 {
 public:
   NavExecutor(std::shared_ptr<map_server::MapClient> costmap,
-    const std::shared_ptr<map_server::MapClient> & local_costmap)
+    const std::shared_ptr<map_server::MapClient> & local_costmap,
+    map_server::VelocityFieldOptions velocity_field_options = {})
       : Node("nav_executor"), costmap_(std::move(costmap)),
+        velocity_field_options_(velocity_field_options),
         tasks_(declare_parameter("goal_tolerance", 0.02),
           declare_parameter("retry_delay", 1.0),
-          declare_parameter("route_monitor.replan_cooldown", 2.0),
-          declare_parameter("max_planning_failures", 3))
+          declare_parameter("route_monitor.global_replan_cooldown",
+            declare_parameter("route_monitor.replan_cooldown", 0.5)),
+          declare_parameter("max_planning_failures", 3),
+          declare_parameter("route_monitor.mpc_collision_replan_delay", 0.25),
+          declare_parameter("route_monitor.local_replan_cooldown", 0.12))
   {
     declare_parameter("log_enabled", true);
     planning_timeout_ = declare_parameter("planning_timeout", 5.0);
-    const double tick_frequency = declare_parameter("tick_frequency", 20.0);
+    const double tick_frequency = declare_parameter("tick_frequency", 50.0);
     if (!std::isfinite(planning_timeout_) || planning_timeout_ <= 0.0 ||
         !std::isfinite(tick_frequency) || tick_frequency <= 0.0 || tick_frequency > 1000.0)
     {
       throw std::invalid_argument("planning_timeout > 0 and 0 < tick_frequency <= 1000 required");
     }
     global_frame_ = costmap_->getGlobalFrameID();
-    
+
     const auto qos = rclcpp::QoS(1).reliable().transient_local();
     path_pub_ = create_publisher<nav_msgs::msg::Path>("plan", qos);
     original_path_pub_ = create_publisher<nav_msgs::msg::Path>("plan_original", qos);
     smoothed_path_pub_ = create_publisher<nav_msgs::msg::Path>("plan_smoothed", qos);
     footprint_pub_ = create_publisher<visualization_msgs::msg::Marker>("/nav_executor/footprint", rclcpp::QoS(1).reliable());
 
-    
     minimum_jerk_smoother::Config smoother_config;
     declare_parameter("path_smoother.enabled", true);
     smoother_config.timeout = declare_parameter("path_smoother.timeout", 0.3);
     smoother_config.control_spacing = declare_parameter("path_smoother.control_spacing", 0.4);
     smoother_config.corridor_range = declare_parameter("path_smoother.corridor_range", 1.0);
-    smoother_config.max_speed = declare_parameter("path_smoother.max_speed", 1.0);
-    smoother_config.max_acceleration = declare_parameter("path_smoother.max_acceleration", 1.0);
+    smoother_config.max_speed = declare_parameter("path_smoother.max_speed", 3.0);
+    smoother_config.max_acceleration = declare_parameter("path_smoother.max_acceleration", 4.5);
+    smoother_config.max_lateral_acceleration =
+      declare_parameter("path_smoother.max_lateral_acceleration", 3.0);
+    smoother_config.connector_speed = declare_parameter("path_smoother.connector_speed", 1.4);
     smoother_config.collision_iterations =
       declare_parameter("path_smoother.collision_iterations", 6);
     smoother_config.topology_iterations = declare_parameter("path_smoother.topology_iterations", 3);
+    smoother_config.time_scaling_iterations =
+      declare_parameter("path_smoother.time_scaling_iterations", 2);
+    smoother_config.velocity_field_alpha =
+      declare_parameter("path_smoother.velocity_field_alpha", 1.35);
+    smoother_config.velocity_field_epsilon =
+      declare_parameter("path_smoother.velocity_field_epsilon", 0.15);
+    smoother_config.dynamic_check_horizon_s =
+      declare_parameter("path_smoother.dynamic_check_horizon_s", 1.5);
+    smoother_config.velocity_field = velocity_field_options_;
     smoother_ = std::make_unique<minimum_jerk_smoother::Smoother>(smoother_config);
     goal_id_pub_ = create_publisher<std_msgs::msg::UInt64>("nav_executor/goal_id", qos);
     state_pub_ = create_publisher<std_msgs::msg::String>("nav_executor/state", qos);
@@ -200,6 +252,26 @@ public:
       declare_parameter("route_monitor.path_blocked.confirmations", 3);
     monitor_config.blocked_maximum_sample_gap =
       declare_parameter("route_monitor.path_blocked.maximum_sample_gap", 1.0);
+    monitor_config.dynamic_avoidance_enabled =
+      declare_parameter("route_monitor.path_blocked.dynamic_avoidance_enabled", true);
+    monitor_config.dynamic_lookahead_distance =
+      declare_parameter("route_monitor.path_blocked.dynamic_lookahead_distance", 5.5);
+    monitor_config.dynamic_trigger_phi =
+      declare_parameter("route_monitor.path_blocked.dynamic_trigger_phi", 0.30);
+    monitor_config.ca_prediction_horizon_s =
+      declare_parameter("route_monitor.path_blocked.ca_prediction_horizon_s", 1.5);
+    monitor_config.velocity_field = velocity_field_options_;
+    rolling_replan_min_distance_ =
+      declare_parameter("route_monitor.path_blocked.rolling_replan_min_distance", 0.45);
+    anchor_budget_s_ = declare_parameter("rolling_replan.anchor_budget_s", 0.07);
+    max_anchor_pos_error_m_ = declare_parameter("rolling_replan.max_anchor_pos_error_m", 0.15);
+    max_anchor_vel_error_mps_ = declare_parameter("rolling_replan.max_anchor_vel_error_mps", 0.40);
+    max_snapshot_age_s_ = declare_parameter("rolling_replan.max_snapshot_age_s", 0.35);
+    regional_options_.use_local_window = declare_parameter("rolling_replan.use_local_window", true);
+    regional_options_.local_window_lookahead_m =
+      declare_parameter("rolling_replan.local_window_lookahead_m", 8.0);
+    regional_options_.local_window_margin_m =
+      declare_parameter("rolling_replan.local_window_margin_m", 3.0);
     monitor_ = std::make_unique<RouteMonitor>(monitor_config);
     path_clearance_ = costmap_->settings().robot_radius;
     for (const auto & vertex : costmap_->getRobotFootprint()) {
@@ -283,59 +355,150 @@ public:
       [this](const PlanningRequest & request, PathPlanner::CancelChecker cancelled) {
         geometry_msgs::msg::PoseStamped start;
         if (!costmap_->getRobotPose(start)) {
-          throw std::runtime_error("无法取得机器人当前位置的坐标变换");
+          throw PlanningException(
+            PlanningFailure::TF_UNAVAILABLE, "无法取得机器人当前位置的坐标变换");
+        }
+        // 滚动热切轨使用未来锚点位置作为规划起点，消除 3 m/s 下的计算滞后。
+        if (request.anchor) {
+          start.header.frame_id = global_frame_;
+          start.pose.position.x = request.anchor->pos.x();
+          start.pose.position.y = request.anchor->pos.y();
+          if (request.anchor->vel.squaredNorm() > 1e-4) {
+            const double yaw = std::atan2(request.anchor->vel.y(), request.anchor->vel.x());
+            start.pose.orientation.x = 0.0;
+            start.pose.orientation.y = 0.0;
+            start.pose.orientation.z = std::sin(0.5 * yaw);
+            start.pose.orientation.w = std::cos(0.5 * yaw);
+          }
         }
         const auto began = TaskManager::Clock::now();
-        const auto deadline = began + std::chrono::duration<double>(planning_timeout_);
+        auto deadline = began + std::chrono::duration_cast<TaskManager::Clock::duration>(
+          std::chrono::duration<double>(planning_timeout_));
+        if (request.anchor && request.anchor->compute_deadline != TaskManager::Clock::time_point{}) {
+          const auto anchor_hard_deadline =
+            request.anchor->compute_deadline + std::chrono::milliseconds(20);
+          deadline = std::min(deadline, anchor_hard_deadline);
+        }
         // 所有拓扑分段共用同一快照，实时地图继续更新
         const auto captured = costmap_->currentView();
         if (!captured) {
-          throw std::runtime_error("全局地图不可用或已过期");
+          throw PlanningException(
+            PlanningFailure::MAP_UNAVAILABLE, "全局地图不可用或已过期");
         }
         snapshot_ = *captured;
         if (snapshot_.geometry().width < 3 || snapshot_.geometry().height < 3) {
-          throw std::runtime_error("全局地图尚无可用数据");
+          throw PlanningException(
+            PlanningFailure::MAP_UNAVAILABLE, "全局地图尚无可用数据");
         }
-        // 分段搜索只读同一份快照。动态更新交给主线程在接收路径时复检，
+        // 分段搜索只读同一份快照。动态更新交给主线程在接收路径时有界时效复检，
         // 保留生产者变更、传感器失效、任务撤销及总超时的中断语义。
         auto timed_cancel = [this, cancelled, deadline]() {
           if (cancelled() || !rclcpp::ok()) {return true;}
           if (TaskManager::Clock::now() >= deadline) {
-            throw std::runtime_error("全局规划超过允许时间");
+            throw PlanningException(
+              PlanningFailure::TIMEOUT, "全局或局部规划超过允许时间");
           }
           const auto live = costmap_->currentView();
           if (!live) {
-            throw std::runtime_error("规划期间地图或传感器状态失效");
+            throw PlanningException(
+              PlanningFailure::MAP_UNAVAILABLE, "规划期间地图或传感器状态失效");
           }
           if (live->status().producer_id != snapshot_.status().producer_id) {
-            throw std::runtime_error("规划期间地图服务已重启");
+            throw PlanningException(
+              PlanningFailure::MAP_UNAVAILABLE, "规划期间地图服务已重启");
           }
           return false;
         };
-        auto path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
-        if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+
+        topology_global_planner::TopologyPlan path;
+        bool used_regional_l2 = false;
+        bool used_local_window = false;
+        if (request.scope == PlanningScope::REGIONAL_L2 && request.base_plan) {
+          try {
+            auto regional = planner_->planWithinRegion(
+              *request.base_plan, request.base_segment_index, start, request.goal,
+              request.regional_options, timed_cancel);
+            path = std::move(regional.plan);
+            used_regional_l2 = true;
+            used_local_window = regional.used_local_window;
+          } catch (const topology_global_planner::grid::StartBlocked &) {
+            throw;
+          } catch (const PlanningException & e) {
+            if (e.failure == PlanningFailure::CANCELLED ||
+                e.failure == PlanningFailure::TIMEOUT ||
+                e.failure == PlanningFailure::MAP_UNAVAILABLE)
+            {
+              throw;
+            }
+            // L2 区域搜索无解时逐级升级至 L1 全局拓扑重选 Connector
+            RCLCPP_INFO(get_logger(), "L2 区域重规划无解，升级 L1 全局拓扑：%s", e.what());
+            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
+          } catch (const topology_global_planner::PlanningError & e) {
+            if (e.kind == topology_global_planner::PlanningErrorKind::CANCELLED ||
+                e.kind == topology_global_planner::PlanningErrorKind::MAP_UNAVAILABLE)
+            {
+              throw;
+            }
+            RCLCPP_INFO(get_logger(), "L2 区域重规划无解，升级 L1 全局拓扑：%s", e.what());
+            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
+          } catch (const std::exception & e) {
+            RCLCPP_INFO(get_logger(), "L2 区域重规划异常，升级 L1 全局拓扑：%s", e.what());
+            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
+          }
+        } else {
+          path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
+        }
+        if (timed_cancel()) {
+          throw PlanningException(PlanningFailure::CANCELLED, "规划任务已撤销");
+        }
+
         PlanningResult output;
+        output.parent_identity = request.parent_identity;
         output.map_producer = snapshot_.status().producer_id;
         output.map_version = snapshot_.version();
+        output.dynamic_version = snapshot_.dynamicVersion();
+        output.snapshot_stamp_s = snapshot_.status().stamp_s;
+        output.used_regional_l2 = used_regional_l2;
+        output.used_local_window = used_local_window;
+        output.anchor = request.anchor;
         output.original_path = path.full_path;
+        output.avoidance_side = detectAvoidanceSide(path.full_path, snapshot_);
+
+        const double frontend_ms =
+          std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - began).count();
         RCLCPP_INFO(get_logger(),
-          "拓扑搜索完成：路径版本=%lu，起点=(%.3f, %.3f)，目标=(%.3f, %.3f)，地图版本=%lu，耗时=%.2f毫秒",
+          "%s搜索完成：路径版本=%lu，起点=(%.3f, %.3f)，目标=(%.3f, %.3f)，地图版本=%lu，耗时=%.2f毫秒",
+          used_regional_l2 ? (used_local_window ? "L2局部窗口" : "L2区域") : "L1全局拓扑",
           request.identity.plan_generation, start.pose.position.x, start.pose.position.y,
           request.goal.pose.position.x, request.goal.pose.position.y, output.map_version,
-          std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - began).count());
+          frontend_ms);
+
         if (!get_parameter("path_smoother.enabled").as_bool()) {
           if (!pathIsClear(path.full_path, snapshot_, path_clearance_)) {
-            throw std::runtime_error("原始路径未通过地图快照的碰撞检查");
+            throw PlanningException(
+              PlanningFailure::INVALID_PLAN_OUTPUT, "原始路径未通过地图快照的碰撞检查");
           }
-          RCLCPP_INFO(get_logger(),
-            "路径平滑未启用：目标编号=%lu，路径版本=%lu，原始点数=%zu，输出点数=%zu，耗时=0毫秒",
-            request.identity.goal_id, request.identity.plan_generation,
-            path.full_path.poses.size(), path.full_path.poses.size());
           output.plan = std::move(path);
-          if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+          output.compute_ms =
+            std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - began).count();
+          if (timed_cancel()) {
+            throw PlanningException(PlanningFailure::CANCELLED, "规划任务已撤销");
+          }
           return output;
         }
+
         const auto smoothing_began = TaskManager::Clock::now();
+        minimum_jerk_smoother::BoundaryState boundary;
+        if (request.anchor) {
+          boundary.use_init_vel = true;
+          boundary.init_vel = request.anchor->vel;
+          boundary.use_init_acc = true;
+          boundary.init_acc = request.anchor->acc;
+        }
+        boundary.fix_end_vel = true;
+        boundary.end_vel.setZero();
+        boundary.locked_avoidance_side = request.locked_avoidance_side;
+
         auto result = smoother_->smooth(
           path,
           snapshot_,
@@ -343,21 +506,40 @@ public:
           [this, &path](const auto & candidate) {
             return planner_->validateSmoothedPlan(path, candidate);
           },
-          timed_cancel);
+          timed_cancel,
+          boundary);
         if (!result.smoothed) {
-          RCLCPP_WARN(get_logger(), "路径平滑未成功，已回退到原始路径：目标编号=%lu，路径版本=%lu，原因=%s",
-            request.identity.goal_id, request.identity.plan_generation, result.reason.c_str());
+          RCLCPP_WARN(get_logger(),
+            "路径平滑未成功，已回退到原始路径：目标编号=%lu，路径版本=%lu，分类=%s，原因=%s",
+            request.identity.goal_id, request.identity.plan_generation,
+            minimum_jerk_smoother::failureName(result.failure), result.reason.c_str());
         }
         if (!pathIsClear(result.plan.full_path, snapshot_, path_clearance_)) {
-          throw std::runtime_error("平滑路径或回退路径未通过地图快照的碰撞复检");
+          throw PlanningException(
+            PlanningFailure::INVALID_PLAN_OUTPUT, "平滑路径或回退路径未通过地图快照的碰撞复检");
         }
+        if (result.smoothed && result.has_timed_trajectory) {
+          const int64_t t_start_ns = request.anchor
+            ? request.anchor->anchor_ros_ns
+            : get_clock()->now().nanoseconds();
+          output.timed_trajectory = std::make_shared<minco_controller::TimedTrajectory>(
+            global_frame_, t_start_ns, result.segment_durations, result.poly_coeffs);
+          output.avoidance_side = detectAvoidanceSide(result.plan.full_path, snapshot_);
+        }
+        output.compute_ms =
+          std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - began).count();
         RCLCPP_INFO(get_logger(),
-          "路径平滑：目标编号=%lu，路径版本=%lu，是否成功=%s，原始点数=%zu，输出点数=%zu，耗时=%.3f毫秒",
-          request.identity.goal_id, request.identity.plan_generation, result.smoothed ? "是" : "否",
-          path.full_path.poses.size(), result.plan.full_path.poses.size(),
-          std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - smoothing_began).count());
+          "L3轨迹优化：目标=%lu，版本=%lu，平滑=%s，TimedTraj=%s，总时长=%.2fs，平滑耗时=%.2fms，端到端=%.2fms",
+          request.identity.goal_id, request.identity.plan_generation,
+          result.smoothed ? "是" : "否",
+          output.timed_trajectory ? "是" : "否",
+          output.timed_trajectory ? output.timed_trajectory->duration() : 0.0,
+          std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - smoothing_began).count(),
+          output.compute_ms);
         output.plan = std::move(result.plan);
-        if (timed_cancel()) {throw std::runtime_error("规划任务已撤销");}
+        if (timed_cancel()) {
+          throw PlanningException(PlanningFailure::CANCELLED, "规划任务已撤销");
+        }
         return output;
       },
       [this]() {
@@ -457,7 +639,8 @@ public:
     replan_srv_ = create_service<std_srvs::srv::Trigger>("nav_executor/replan",
     [this](const std_srvs::srv::Trigger::Request::SharedPtr,
       std_srvs::srv::Trigger::Response::SharedPtr response) {
-      response->success = tasks_.replan();
+      // 外部显式重规划（含决策树 TERMINAL_FAILED 后重试）开启新一轮规划与脱困预算。
+      response->success = tasks_.replan(true);
       response->message = response->success ? "Replan requested" : "No active goal";
       if (response->success) {
         if (executor_) {
@@ -516,15 +699,104 @@ public:
       checkPathBlocked(now, pose_available ? &pose : nullptr);
       
       if (auto result = worker_->takeResult()) {
+        const bool rolling_result = tasks_.isRollingResult(result->identity);
+        if (rolling_result) {
+          auto original_path = std::move(result->original_path);
+          auto timed_traj = result->timed_trajectory;
+          const int avoid_side = result->avoidance_side;
+          const double compute_ms = result->compute_ms;
+          const std::string region_id =
+            !result->plan.segments.empty() ? result->plan.segments.front().region_id : "";
+
+          if (result->error.empty() && !result->plan.full_path.poses.empty()) {
+            auto validation = validatePlannedPath(*result);
+            if (validation.failure != PlanningFailure::NONE) {
+              recordRollingRejection(validation.reject_tag);
+              result->failure = validation.failure;
+              result->error = std::move(validation.detail);
+              result->plan.full_path.poses.clear();
+            }
+          }
+          const auto failure_kind = result->failure;
+          if (result->error.empty() && !result->plan.full_path.poses.empty() &&
+              result->anchor && executor_ && tasks_.state() == TaskState::PATH_READY)
+          {
+            // Stage 3：缓存候选等待 ROS 时钟到达 t_anchor 后在 50 Hz 控制循环内原子生效，严禁抢跑。
+            StagedRollingCandidate staged;
+            staged.identity = result->identity;
+            staged.parent_identity = result->parent_identity;
+            staged.path = result->plan.full_path;
+            staged.connector_ranges = computeConnectorRanges(result->plan);
+            staged.timed_trajectory = timed_traj;
+            staged.anchor = *result->anchor;
+            staged.near_validation_horizon_m = computeNearValidationHorizon();
+            staged.path_clearance_m = path_clearance_;
+            staged.on_resolved =
+              [this, original_path = std::move(original_path), avoid_side, region_id, compute_ms](
+                PlanIdentity id, bool accepted, const std::string & reject_reason) {
+                const auto commit_now = TaskManager::Clock::now();
+                if (accepted) {
+                  if (tasks_.commitStagedRolling(id, commit_now)) {
+                    ++rolling_stats_.accepted;
+                    tasks_.updateAvoidanceSide(avoid_side, region_id, commit_now);
+                    monitor_->reset();
+                    original_path_pub_->publish(original_path);
+                    smoothed_path_pub_->publish(tasks_.plan().full_path);
+                    publishTask();
+                    RCLCPP_INFO(get_logger(),
+                      "热切轨提交统计：accepted=%lu, compute=%.1fms (rej: stale=%lu prod=%lu parent=%lu anchor=%lu coll=%lu timeout=%lu)",
+                      rolling_stats_.accepted, compute_ms,
+                      rolling_stats_.map_stale, rolling_stats_.producer, rolling_stats_.parent,
+                      rolling_stats_.anchor_err, rolling_stats_.collision, rolling_stats_.timeout);
+                  }
+                } else {
+                  tasks_.rejectStagedRolling(id);
+                  recordRollingRejection(reject_reason);
+                }
+              };
+            if (tasks_.stageRolling(std::move(*result))) {
+              if (!executor_->stageRollingCandidate(std::move(staged))) {
+                tasks_.rejectStagedRolling(staged.identity);
+              }
+            }
+          } else if (tasks_.acceptRolling(std::move(*result), now)) {
+            ++rolling_stats_.accepted;
+            tasks_.updateAvoidanceSide(avoid_side, region_id, now);
+            original_path_pub_->publish(original_path);
+            smoothed_path_pub_->publish(tasks_.plan().full_path);
+            if (executor_ && tasks_.state() == TaskState::PATH_READY) {
+              dispatchPath(true, timed_traj);
+            }
+            publishTask();
+          } else {
+            if (failure_kind == PlanningFailure::TIMEOUT) {
+              recordRollingRejection("timeout");
+            }
+            if (failure_kind == PlanningFailure::START_BLOCKED &&
+                get_parameter("recovery.enabled").as_bool())
+            {
+              RCLCPP_WARN(get_logger(), "行进间动态重规划发现起点受阻，转入 Recovery");
+              requestRecovery(tasks_.identity());
+            }
+          }
+        } else {
         const bool current_result = result->identity == tasks_.identity();
         auto original_path = std::move(result->original_path);
+        auto timed_traj = result->timed_trajectory;
         if (current_result && result->error.empty() && !result->plan.full_path.poses.empty()) {
-          result->error = pathValidationError(*result);
-          if (!result->error.empty()) {result->plan.full_path.poses.clear();}
+          auto validation = validatePlannedPath(*result);
+          if (validation.failure != PlanningFailure::NONE) {
+            result->failure = validation.failure;
+            result->error = std::move(validation.detail);
+            result->plan.full_path.poses.clear();
+          }
         }
         // 起点净空不足也可能没有实际轮廓接触；用明确错误类型和位置确认，不匹配日志字符串。
-        
-        if (current_result && (!result->error.empty() || result->plan.full_path.poses.empty()) &&
+        const bool skip_recovery_probe =
+          result->failure == PlanningFailure::CANCELLED ||
+          result->failure == PlanningFailure::MAP_UNAVAILABLE;
+        if (current_result && !skip_recovery_probe &&
+          (!result->error.empty() || result->plan.full_path.poses.empty()) &&
           get_parameter("recovery.enabled").as_bool())
         {
           try {
@@ -551,9 +823,10 @@ public:
                 RCLCPP_WARN(get_logger(),
                   "规划起点受阻，启动 Recovery 停车确认：全局起点净空不足=%s，实际轮廓接触栅格=%d",
                   start_blocked ? "是" : "否", contacts);
-              } else {
+              } else if (result->failure != PlanningFailure::MAP_CHANGED_TRANSIENT) {
                 RCLCPP_WARN(get_logger(),
-                  "规划失败未触发 Recovery：实际接触=%d，起点阻塞位置匹配=%s",
+                  "规划失败未触发 Recovery：分类=%s，实际接触=%d，起点阻塞位置匹配=%s",
+                  TaskManager::planningFailureName(result->failure),
                   contacts, start_blocked ? "是" : "否");
               }
 
@@ -568,13 +841,26 @@ public:
             original_path_pub_->publish(original_path);
             smoothed_path_pub_->publish(tasks_.plan().full_path);
           }
-          if (tasks_.state() == TaskState::FAILED) {
-            RCLCPP_WARN(get_logger(), "重新规划失败，原因：%s", tasks_.error().c_str());
+          if (tasks_.state() == TaskState::FAILED || tasks_.state() == TaskState::TERMINAL_FAILED) {
+            RCLCPP_WARN(get_logger(), "规划失败：状态=%s，分类=%s，原因=%s",
+              TaskManager::stateName(tasks_.state()),
+              TaskManager::planningFailureName(tasks_.lastPlanningFailure()),
+              tasks_.error().c_str());
           }
           if (executor_ && tasks_.state() == TaskState::PATH_READY) {
-            dispatchPath();
+            dispatchPath(false, timed_traj);
           }
           publishTask();
+        }
+        }
+      }
+
+      // 单飞合并待请求处理：当在途与待生效滚动候选均已清空时，重新触发被合并的最新避障请求。
+      if (!tasks_.isRollingReplanPending() && tasks_.state() == TaskState::PATH_READY) {
+        if (auto coalesced = tasks_.takeCoalescedRollingEvent()) {
+          if (coalesced->identity == tasks_.identity()) {
+            handleReplanEvent(*coalesced, now);
+          }
         }
       }
       if (tasks_.state() == TaskState::WAITING_FOR_MAP && !costmap_->isCurrent()) {
@@ -694,6 +980,7 @@ public:
           publishTask();
         }
       });
+    executor_->setVelocityFieldOptions(velocity_field_options_);
   }
 
   ~NavExecutor() override
@@ -706,34 +993,158 @@ public:
   }
 
 private:
-  std::string pathValidationError(const PlanningResult & result) const
+  struct PathValidationResult
+  {
+    PlanningFailure failure{PlanningFailure::NONE};
+    std::string detail;
+    std::string reject_tag;
+  };
+
+  struct RollingStats
+  {
+    uint64_t accepted{0};
+    uint64_t map_stale{0};
+    uint64_t producer{0};
+    uint64_t parent{0};
+    uint64_t anchor_err{0};
+    uint64_t collision{0};
+    uint64_t timeout{0};
+  };
+
+  void recordRollingRejection(const std::string & tag)
+  {
+    if (tag == "map_stale") {++rolling_stats_.map_stale;}
+    else if (tag == "producer") {++rolling_stats_.producer;}
+    else if (tag == "parent") {++rolling_stats_.parent;}
+    else if (tag == "anchor_err") {++rolling_stats_.anchor_err;}
+    else if (tag == "collision") {++rolling_stats_.collision;}
+    else if (tag == "timeout") {++rolling_stats_.timeout;}
+  }
+
+  static int detectAvoidanceSide(
+    const nav_msgs::msg::Path & path, const map_server::MapView & grid)
+  {
+    const auto dyn = grid.dynamicObstacles();
+    if (!dyn || dyn->tracks.empty() || path.poses.size() < 2) {
+      return 0;
+    }
+    const Eigen::Vector2d start(
+      path.poses.front().pose.position.x, path.poses.front().pose.position.y);
+    const map_server::TrackedObstacle * nearest = nullptr;
+    double best_d2 = 64.0;
+    for (const auto & tr : dyn->tracks) {
+      if (tr.state != map_server::TrackState::MOVING) {continue;}
+      const double d2 = (tr.position - start).squaredNorm();
+      if (d2 < best_d2 && d2 > 0.04) {
+        best_d2 = d2;
+        nearest = &tr;
+      }
+    }
+    if (!nearest) {return 0;}
+    const Eigen::Vector2d to_obs = (nearest->position - start).normalized();
+    const Eigen::Vector2d left_n(-to_obs.y(), to_obs.x());
+    double min_d2 = std::numeric_limits<double>::infinity();
+    double signed_lat = 0.0;
+    for (const auto & pose : path.poses) {
+      const Eigen::Vector2d p(pose.pose.position.x, pose.pose.position.y);
+      const double d2 = (p - nearest->position).squaredNorm();
+      if (d2 < min_d2) {
+        min_d2 = d2;
+        signed_lat = (p - nearest->position).dot(left_n);
+      }
+    }
+    if (std::abs(signed_lat) < 0.15) {return 0;}
+    return (signed_lat > 0.0) ? -1 : 1;
+  }
+
+  double computeNearValidationHorizon() const
+  {
+    const double v = executor_ ? executor_->measuredSpeed() : 0.0;
+    const double decel = executor_ ? std::max(0.5, executor_->normalBrakingDeceleration()) : 4.5;
+    const double delay = executor_ ? executor_->controlDelay() : 0.05;
+    const double brake_dist = v * (anchor_budget_s_ + delay) + 0.5 * v * v / decel;
+    return std::max(4.0, brake_dist + 2.5);
+  }
+
+  static std::vector<std::pair<double, double>> computeConnectorRanges(
+    const topology_global_planner::TopologyPlan & plan)
+  {
+    std::vector<std::pair<double, double>> connector_ranges;
+    double distance = 0.0;
+    for (const auto & segment : plan.segments) {
+      const double start_distance = distance;
+      for (size_t i = 1; i < segment.path.poses.size(); ++i) {
+        const auto & a = segment.path.poses[i - 1].pose.position;
+        const auto & b = segment.path.poses[i].pose.position;
+        distance += std::hypot(b.x - a.x, b.y - a.y);
+      }
+      if (segment.type == topology_global_planner::SegmentType::CONNECTOR) {
+        connector_ranges.emplace_back(start_distance - 1.0, distance + 0.1);
+      }
+    }
+    return connector_ranges;
+  }
+
+  // 有界时效原子验证：废除复检期间 dynamicVersion 绝对静止要求，改为在最新不可变快照上
+  // 校验 producer/年龄/近端强安全（含制动包络与 CA-KF 时空碰撞）+ 远端静态安全。
+  PathValidationResult validatePlannedPath(const PlanningResult & result) const
   {
     const auto & path = result.plan.full_path;
-    if (path.header.frame_id != global_frame_) {return "规划结果坐标系不匹配";}
-    // 复检期间若又有新图，最多重查一次，避免阻塞主线程。
-    for (int attempt = 0; attempt < 2; ++attempt) {
-      const auto grid = costmap_->currentView();
-      if (!grid || grid->status().producer_id != result.map_producer) {
-        return "接收路径时地图失效或地图服务已重启";
-      }
-      const bool clear = pathIsClear(path, *grid, path_clearance_);
-      const auto latest = costmap_->currentView();
-      if (!latest || latest->status().producer_id != result.map_producer) {
-        return "复检路径时地图失效或地图服务已重启";
-      }
-      if (latest->version() != grid->version() ||
-          latest->dynamicVersion() != grid->dynamicVersion())
-      {
-        continue;
-      }
-      if (!clear) {
-        return "最新地图阻塞规划路径，规划版本=" + std::to_string(result.map_version) +
-          "，复检版本=" + std::to_string(grid->version()) +
-          "，动态版本=" + std::to_string(grid->dynamicVersion());
-      }
-      return {};
+    if (path.header.frame_id != global_frame_) {
+      return {PlanningFailure::INVALID_PLAN_OUTPUT, "规划结果坐标系不匹配", "parent"};
     }
-    return "路径复检期间地图持续变化";
+    const auto grid = costmap_->currentView();
+    if (!grid || grid->status().producer_id != result.map_producer) {
+      return {PlanningFailure::MAP_UNAVAILABLE, "接收路径时地图失效或地图服务已重启", "producer"};
+    }
+    const double ros_now = get_clock()->now().seconds();
+    if (result.snapshot_stamp_s > 0.0 && ros_now > result.snapshot_stamp_s &&
+        (ros_now - result.snapshot_stamp_s) > max_snapshot_age_s_)
+    {
+      return {
+        PlanningFailure::MAP_CHANGED_TRANSIENT,
+        "规划所用地图快照已超龄：" + std::to_string(ros_now - result.snapshot_stamp_s) + "s",
+        "map_stale"};
+    }
+
+    const double near_horizon = computeNearValidationHorizon();
+    if (findPathObstacle(path, *grid, path_clearance_, 0.0, near_horizon).has_value()) {
+      return {
+        PlanningFailure::MAP_CHANGED_TRANSIENT,
+        "最新快照近端（含制动包络）阻塞规划路径，规划版本=" + std::to_string(result.map_version) +
+          "，复检动态版本=" + std::to_string(grid->dynamicVersion()),
+        "collision"};
+    }
+    if (!pathIsClearStatic(path, *grid, path_clearance_, near_horizon)) {
+      return {
+        PlanningFailure::MAP_CHANGED_TRANSIENT,
+        "最新快照远端静态地图阻塞规划路径",
+        "collision"};
+    }
+    if (result.timed_trajectory && result.timed_trajectory->valid()) {
+      const auto dyn = grid->dynamicObstacles();
+      if (dyn && !dyn->tracks.empty()) {
+        const auto & traj = *result.timed_trajectory;
+        const double horizon = std::min(1.5, traj.duration());
+        constexpr double kDt = 0.05;
+        const int steps = std::max(1, static_cast<int>(std::ceil(horizon / kDt)));
+        for (int k = 0; k <= steps; ++k) {
+          const double t = horizon * static_cast<double>(k) / static_cast<double>(steps);
+          const Eigen::Vector2d p = traj.sampleLocal(t).pos;
+          for (const auto & tr : dyn->tracks) {
+            if (tr.state != map_server::TrackState::MOVING) {continue;}
+            const double req = path_clearance_ + tr.predictRadius(t);
+            if ((p - tr.predictPosition(t)).squaredNorm() <= req * req) {
+              return {
+                PlanningFailure::MAP_CHANGED_TRANSIENT,
+                "最新快照动态预测与 TimedTrajectory 存在时空碰撞",
+                "collision"};
+            }
+          }
+        }
+      }
+    }
+    return {};
   }
 
   void cancelForEmergency()
@@ -803,7 +1214,9 @@ private:
   }
 
 
-  void dispatchPath()
+  void dispatchPath(
+    bool seamless = false,
+    const std::shared_ptr<const minco_controller::TimedTrajectory> & timed_trajectory = nullptr)
   {
     if (!executor_ || tasks_.state() != TaskState::PATH_READY) {
       return;
@@ -811,30 +1224,30 @@ private:
 
     monitor_->reset();
 
-    std::vector<std::pair<double, double>> connector_ranges;
-
-    double distance = 0.0;
-
-    // 计算每个 connector 在完整路径中的累计弧长范围
-    for (const auto & segment : tasks_.plan().segments) {
-      const double start_distance = distance;
-
-      for (size_t i = 1; i < segment.path.poses.size(); ++i) {
-        const auto & a = segment.path.poses[i - 1].pose.position;
-        const auto & b = segment.path.poses[i].pose.position;
-
-        distance += std::hypot(b.x - a.x, b.y - a.y);
+    if (timed_trajectory && timed_trajectory->valid()) {
+      // 非锚点首次起步时，将 t_start_ros_ns 对齐到实际开始执行的 ROS 时刻。
+      std::shared_ptr<const minco_controller::TimedTrajectory> active_traj = timed_trajectory;
+      if (!seamless) {
+        active_traj = std::make_shared<minco_controller::TimedTrajectory>(
+          timed_trajectory->frameId(),
+          get_clock()->now().nanoseconds(),
+          timed_trajectory->segmentDurations(),
+          timed_trajectory->polyCoeffs());
       }
-
-      if (segment.type == topology_global_planner::SegmentType::CONNECTOR) {
-        connector_ranges.emplace_back(start_distance - 1.0, distance + 0.1);
-      }
+      executor_->acceptTimedTrajectory(
+        tasks_.plan().full_path,
+        std::move(active_traj),
+        tasks_.identity(),
+        seamless);
+      return;
     }
 
+    const auto connector_ranges = computeConnectorRanges(tasks_.plan());
     executor_->acceptPath(
       tasks_.plan().full_path,
       tasks_.identity(),
-      connector_ranges);
+      connector_ranges,
+      seamless);
   }
 
 
@@ -866,28 +1279,48 @@ private:
 
   void handleReplanEvent(const ReplanEvent & event, TaskManager::Clock::time_point now)
   {
-    if ((event.reason == ReplanReason::EXECUTION_STALLED ||
-      (event.reason == ReplanReason::PATH_BLOCKED &&
-       event.path_distance <= get_parameter("recovery.max_distance").as_double())) &&
+    // 仅真正停滞时直接进 Recovery；前方 PATH_BLOCKED / DYNAMIC_AVOIDANCE 优先规划绕行，
+    // 若起点确实被堵死则由重规划结果的 START_BLOCKED / 轮廓接触自动兜底进 Recovery。
+    if (event.reason == ReplanReason::EXECUTION_STALLED &&
       requestRecovery(event.identity)) {return;}
+
+    // 取消 DYNAMIC_AVOIDANCE 对距离阈值的豁免：静态与动态统一检查“旧轨能否安全运行至 t_anchor 且保留制动余量”。
+    const double v_cur = executor_ ? executor_->measuredSpeed() : 0.0;
+    const double decel = executor_ ? std::max(0.5, executor_->normalBrakingDeceleration()) : 4.5;
+    const double delay = executor_ ? executor_->controlDelay() : 0.05;
+    const double safe_rolling_dist = std::max(
+      rolling_replan_min_distance_,
+      v_cur * (anchor_budget_s_ + delay) + 0.5 * v_cur * v_cur / decel);
+
+    const bool can_try_rolling =
+      (event.reason == ReplanReason::DYNAMIC_AVOIDANCE ||
+       event.reason == ReplanReason::PATH_BLOCKED) &&
+      event.path_distance > safe_rolling_dist;
+
+    if (can_try_rolling && executor_) {
+      auto anchor = executor_->computeReplanAnchor(
+        event.identity, anchor_budget_s_, max_anchor_pos_error_m_, max_anchor_vel_error_mps_);
+      if (anchor) {
+        if (auto request = tasks_.beginRollingReplan(event, now, anchor, regional_options_)) {
+          RCLCPP_INFO(get_logger(),
+            "触发%s锚点热重规划：原因=%s，前方距离=%.2f米(安全阈%.2f)，目标=%lu，新版本=%lu",
+            request->scope == PlanningScope::REGIONAL_L2 ? "L2区域" : "L1全局",
+            TaskManager::reasonName(event.reason),
+            event.path_distance,
+            safe_rolling_dist,
+            static_cast<unsigned long>(request->identity.goal_id),
+            static_cast<unsigned long>(request->identity.plan_generation));
+          worker_->submit(std::move(*request));
+        }
+        return;
+      }
+    }
+
     if (!tasks_.routeInvalid(event, now)) {
       return;
     }
     executor_->stop(TaskManager::reasonName(event.reason));
     worker_->invalidate(tasks_.generation());
-    // RCLCPP_WARN(get_logger(),
-    //   "触发路线重规划：原因=%s，目标编号=%lu，旧路径版本=%lu，新路径版本=%lu；"
-    //   "累计重规划=%lu次，路径偏离=%.3f米，行进进度=%.3f米，持续时间=%.2f秒，连续阻塞检查次数=%u；"
-    //   "已停车，等待新路径确认后继续",
-    //   TaskManager::reasonName(event.reason),
-    //   static_cast<unsigned long>(event.identity.goal_id),
-    //   static_cast<unsigned long>(event.identity.plan_generation),
-    //   static_cast<unsigned long>(tasks_.generation()),
-    //   static_cast<unsigned long>(tasks_.replanCount()),
-    //   event.path_distance,
-    //   event.progress,
-    //   event.duration,
-    //   event.blocked_checks);
     publishTask();
   }
 
@@ -919,7 +1352,10 @@ private:
         *grid,
         static_cast<int64_t>(grid->status().stamp_s * 1e9),
         costmap_->footprintInBaseFrame(pose->header.stamp),
-        now);
+        now,
+        executor_->activeTimedTrajectory(),
+        get_clock()->now().nanoseconds(),
+        std::max(1.0, executor_->measuredSpeed()));
     } catch (const std::exception & error) {
       executor_->stop(error.what());
       tasks_.terminalFailure(tasks_.identity(), error.what());
@@ -1051,18 +1487,27 @@ private:
 
     if (get_parameter("log_enabled").as_bool()) {
       RCLCPP_INFO(get_logger(),
-        "任务状态=%s，目标编号=%lu，路径版本=%lu，路线重规划次数=%lu，原因=%s，错误详情=%s",
+        "任务状态=%s，目标编号=%lu，路径版本=%lu，路线重规划次数=%lu，重规划原因=%s，规划失败分类=%s，错误详情=%s",
         TaskManager::stateName(tasks_.state()),
         static_cast<unsigned long>(tasks_.identity().goal_id),
         static_cast<unsigned long>(tasks_.generation()),
         static_cast<unsigned long>(tasks_.replanCount()),
         TaskManager::reasonName(tasks_.lastReplanReason()),
+        TaskManager::planningFailureName(tasks_.lastPlanningFailure()),
         tasks_.error().c_str());
     }
   }
 
 
   std::shared_ptr<map_server::MapClient> costmap_;
+  map_server::VelocityFieldOptions velocity_field_options_;
+  double rolling_replan_min_distance_{0.45};
+  double anchor_budget_s_{0.07};
+  double max_anchor_pos_error_m_{0.15};
+  double max_anchor_vel_error_mps_{0.40};
+  double max_snapshot_age_s_{0.35};
+  topology_global_planner::RegionalReplanOptions regional_options_{};
+  RollingStats rolling_stats_{};
   TaskManager tasks_;
   std::unique_ptr<ConnectorExecutor> connector_;
   rclcpp::Publisher<rm_interfaces::msg::GimbalRegionCmd>::SharedPtr align_pub_;
@@ -1125,7 +1570,8 @@ int main(int argc, char ** argv)
     
     auto global = std::make_shared<map_server::MapClient>("navigation_map_client", nav_executor::mapClientOptions(params_file, "map_client", use_sim_time));
     auto local = global;  // 所有消费者共享一个不可变地图接收器，不分别订阅不同时间的地图
-    auto node = std::make_shared<nav_executor::NavExecutor>(global, local);
+    const auto velocity_field_options = nav_executor::loadVelocityFieldOptions(params_file);
+    auto node = std::make_shared<nav_executor::NavExecutor>(global, local, velocity_field_options);
     
     node->initializeExecutor(local);
     // 控制计算期间独立接收里程计与快照，默认回调组串行处理任务和控制接口

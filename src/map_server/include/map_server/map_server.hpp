@@ -2,7 +2,10 @@
 
 #include "map_server/costmap_generator.hpp"
 #include "map_server/dynamic_cloud_filter.hpp"
+#include "map_server/dynamic_clusterer.hpp"
+#include "map_server/dynamic_tracker.hpp"
 #include "map_server/static_map.hpp"
+#include "map_server/velocity_field.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -29,6 +32,9 @@ struct MapServerConfig
   RadarOptions radar;
   DynamicFilterOptions cloud_filter;
   DynamicMemoryOptions cloud_memory;
+  DbscanOptions dbscan;
+  TrackerOptions tracker;
+  VelocityFieldOptions velocity_field;
 
   double processing_timeout{0.25};
   double cloud_timeout{0.5}, accumulate_duration{0.35}, update_frequency{20};
@@ -66,6 +72,9 @@ struct MapPublication
 
   // 新增：用于 ROS 2 点云可视化的快照
   std::shared_ptr<const CloudDebugSnapshot> cloud_debug;
+
+  // 新增：动态速度扩散场（velocity_delta）稀疏可视化快照（订阅者门控）
+  std::shared_ptr<const VelocityDeltaSnapshot> velocity_delta;
 };
 
 class MapServer
@@ -78,6 +87,11 @@ public:
   void setNearestDebug(bool enabled)
   {
     nearest_debug_.store(enabled, std::memory_order_relaxed);
+  }
+
+  void setVelocityDeltaDebug(bool enabled)
+  {
+    velocity_delta_debug_.store(enabled, std::memory_order_relaxed);
   }
 
   bool loadStaticMap(const StaticMapFiles &files);
@@ -148,7 +162,15 @@ private:
 
   std::shared_ptr<const StaticMap> static_;
 
+  std::shared_ptr<const DistanceGrid> static_edt_;
+
   std::unique_ptr<DynamicCloudFilter> filter_;
+
+  DynamicClusterer clusterer_;
+
+  DynamicTracker tracker_;
+
+  VelocityFieldGenerator velocity_field_;
 
   DynamicMemory memory_;
 
@@ -182,6 +204,10 @@ private:
 
   std::shared_ptr<const BinaryGrid> cloud_mask_;
 
+  std::vector<TrackedObstacle> tracks_;
+
+  std::vector<ObstacleCircle> moving_bodies_;
+
   std::shared_ptr<const DynamicObstacleView> dynamic_;
 
   std::shared_ptr<const DerivedMaps> derived_;
@@ -190,7 +216,9 @@ private:
 
   // 新增：保存最新的点云差分与 SOR 滤波结果
   std::shared_ptr<const CloudDebugSnapshot> cloud_debug_;
+  std::shared_ptr<const VelocityDeltaSnapshot> velocity_delta_;
   std::atomic<bool> nearest_debug_{false};
+  std::atomic<bool> velocity_delta_debug_{false};
 };
 
 } // namespace map_server

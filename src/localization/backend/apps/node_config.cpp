@@ -122,6 +122,7 @@ void LocalizationNode::declareAndLoadParameters()
   }
   declare_parameter("publish_aligned_cloud", false);
   declare_parameter("enable_tf_modify", true);
+  declare_parameter("auto_initial_pose", false);
   declare_parameter("map_frame", "map");
   declare_parameter("odom_frame", "odom");
   declare_parameter("base_link_frame", "base_link");
@@ -188,6 +189,7 @@ void LocalizationNode::declareAndLoadParameters()
 
   get_parameter("publish_aligned_cloud", params_.publish_aligned_cloud);
   get_parameter("enable_tf_modify", params_.enable_tf_modify);
+  get_parameter("auto_initial_pose", params_.auto_initial_pose);
   get_parameter("map_frame", params_.map_frame);
   get_parameter("odom_frame", params_.odom_frame);
   get_parameter("base_link_frame", params_.base_link_frame);

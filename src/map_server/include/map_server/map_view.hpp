@@ -23,7 +23,8 @@ class MapView
 public:
   MapView() = default;
   MapView(std::shared_ptr<const StaticMap> statics, std::shared_ptr<const DerivedMaps> derived)
-      : static_(std::move(statics)), derived_(std::move(derived))
+      : static_(std::move(statics)), derived_(std::move(derived)),
+        dynamic_(derived_ ? derived_->dynamic_obstacles : nullptr)
   {
     if (!ready())
       throw std::invalid_argument("MapView requires matching immutable static and derived maps");

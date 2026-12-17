@@ -6,6 +6,7 @@ struct MatchQuality {
     int residuals=0;
     double initial_cost=0, final_cost=0;
     const char* reason="solver_unusable";
+    double first_iter_initial_cost=0;
 };
 inline bool AcceptMatch(const MatchQuality& q, int minimum_support,
                         const ESKFD::Snapshot& prior, const SE3& candidate,

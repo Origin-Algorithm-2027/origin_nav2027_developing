@@ -266,6 +266,7 @@ void LocalizationNode::performLocalization()
       gain, Eigen::Quaterniond(final_result.transform.linear())).normalized().toRotationMatrix();
   }
   const Eigen::Isometry3d map_T_odom = map_T_base * odom_T_base.inverse();
+  const bool was_initial_or_recovery = !was_tracking || needs_confirmation_;
   bool stale_result = false;
   {
     // Lock both state domains so a newer /initialpose cannot be overwritten by this result.
@@ -306,14 +307,25 @@ void LocalizationNode::performLocalization()
   publishAlignedCloud(fine_source, final_result.transform, frames.back().stamp);
   const auto total_elapsed = std::chrono::duration<double, std::milli>(
     std::chrono::steady_clock::now() - total_begin).count();
-  RCLCPP_DEBUG(
-    get_logger(),
-    "GICP accepted: rmse=%.4f m, inliers=%zu/%zu (%.1f%%), xyz=(%.3f, %.3f, %.3f), "
-    "yaw=%.2f deg, coarse=%s, preprocess=%.1f ms, total=%.1f ms",
-    quality.rmse, quality.num_inliers, fine_source->size(), quality.inlier_ratio * 100.0,
-    map_T_base.translation().x(), map_T_base.translation().y(), map_T_base.translation().z(),
-    rad2deg(std::atan2(map_T_base.linear()(1, 0), map_T_base.linear()(0, 0))),
-    run_coarse ? "on" : "off", preprocess_elapsed, total_elapsed);
+  if (was_initial_or_recovery) {
+    RCLCPP_INFO(
+      get_logger(),
+      "GICP accepted: rmse=%.4f m, inliers=%zu/%zu (%.1f%%), xyz=(%.3f, %.3f, %.3f), "
+      "yaw=%.2f deg, coarse=%s, preprocess=%.1f ms, total=%.1f ms",
+      quality.rmse, quality.num_inliers, fine_source->size(), quality.inlier_ratio * 100.0,
+      map_T_base.translation().x(), map_T_base.translation().y(), map_T_base.translation().z(),
+      rad2deg(std::atan2(map_T_base.linear()(1, 0), map_T_base.linear()(0, 0))),
+      run_coarse ? "on" : "off", preprocess_elapsed, total_elapsed);
+  } else {
+    RCLCPP_DEBUG(
+      get_logger(),
+      "GICP accepted: rmse=%.4f m, inliers=%zu/%zu (%.1f%%), xyz=(%.3f, %.3f, %.3f), "
+      "yaw=%.2f deg, coarse=%s, preprocess=%.1f ms, total=%.1f ms",
+      quality.rmse, quality.num_inliers, fine_source->size(), quality.inlier_ratio * 100.0,
+      map_T_base.translation().x(), map_T_base.translation().y(), map_T_base.translation().z(),
+      rad2deg(std::atan2(map_T_base.linear()(1, 0), map_T_base.linear()(0, 0))),
+      run_coarse ? "on" : "off", preprocess_elapsed, total_elapsed);
+  }
 }
 
 }  // namespace backend

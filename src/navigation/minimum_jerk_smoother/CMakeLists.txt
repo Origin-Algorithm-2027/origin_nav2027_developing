@@ -51,7 +51,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(${PROJECT_NAME} PRIVATE jerk_osqp_eigen Eigen3::Eigen)
+target_link_libraries(${PROJECT_NAME} PRIVATE jerk_osqp_eigen PUBLIC Eigen3::Eigen)
 ament_target_dependencies(${PROJECT_NAME} PUBLIC
   map_server
   topology_global_planner
@@ -77,5 +77,16 @@ install(FILES ${osqp_eigen_dir}/LICENSE
 )
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_dependencies(map_server topology_global_planner nav_msgs geometry_msgs)
+ament_export_dependencies(Eigen3 map_server topology_global_planner nav_msgs geometry_msgs)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_smoother_trajectory test/test_smoother_trajectory.cpp)
+  if(TARGET test_smoother_trajectory)
+    target_link_libraries(test_smoother_trajectory ${PROJECT_NAME})
+    ament_target_dependencies(test_smoother_trajectory
+      map_server topology_global_planner nav_msgs geometry_msgs)
+  endif()
+endif()
+
 ament_package()

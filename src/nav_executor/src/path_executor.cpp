@@ -1,5 +1,6 @@
 #include "nav_executor/path_executor.hpp"
 #include "nav_executor/odometry_observation.hpp"
+#include "nav_executor/path_collision.hpp"
 #include "nav_executor/recovery.hpp"
 #include "rclcpp/create_timer.hpp"
 #include "visualization_msgs/msg/marker_array.hpp"
@@ -279,8 +280,21 @@ public:
     }
   }
 
+  void clearStagedCandidate(const std::string & reason)
+  {
+    if (!staged_candidate_) {
+      return;
+    }
+    auto cand = std::move(*staged_candidate_);
+    staged_candidate_.reset();
+    if (cand.on_resolved && !reason.empty()) {
+      cand.on_resolved(cand.identity, false, reason);
+    }
+  }
+
   void stop(const std::string & reason)
   {
+    clearStagedCandidate("stopped");
     if (state_ == ExecutionState::RUNNING) {
       RCLCPP_INFO(logger_, "路径执行已停止，原因：%s", reason.c_str());
     }
@@ -296,6 +310,7 @@ public:
 
   void fail(const std::string & reason, ExecutionFailure kind = ExecutionFailure::SAFETY_OR_INPUT)
   {
+    clearStagedCandidate("execution_failed");
     if (minco_controller::active_recovery_profile) {minco_controller::active_recovery_profile->failed = true;}
     if (recovery_phase_ != RecoveryPhase::NONE) {completeRecovery(false, reason); return;}
     const bool had_path = path_.has_value();
@@ -309,10 +324,17 @@ public:
     }
   }
 
+  void setVelocityFieldOptions(const map_server::VelocityFieldOptions & options)
+  {
+    controller_.setVelocityFieldOptions(options);
+  }
+
   bool acceptPath(
     const nav_msgs::msg::Path & path,
     PlanIdentity identity,
-    const std::vector<std::pair<double, double>> & connector_ranges)
+    const std::vector<std::pair<double, double>> & connector_ranges,
+    bool seamless = false,
+    const Eigen::Vector2d & initial_velocity = Eigen::Vector2d::Zero())
   {
     if (emergency_stop_) {
       publishZero();
@@ -327,7 +349,13 @@ public:
       return false;
     }
 
-    stop("切换到新执行路径");
+    const bool can_seamless =
+      seamless && state_ == ExecutionState::RUNNING && recovery_phase_ == RecoveryPhase::NONE;
+    if (!can_seamless) {
+      stop("切换到新执行路径");
+    } else {
+      clearStagedCandidate("");
+    }
 
     identity_ = identity;
 
@@ -345,18 +373,23 @@ public:
 
       }
 
-      controller_.setPlan(path, 0.0, 0.0, connector_ranges);
+      const Eigen::Vector2d init_v = can_seamless
+        ? (initial_velocity.squaredNorm() > 1e-8 ? initial_velocity : last_measured_global_vel_)
+        : Eigen::Vector2d::Zero();
+      controller_.setPlan(path, 0.0, 0.0, connector_ranges, can_seamless, init_v);
 
       path_ = path;
+      completion_wait_since_.reset();
 
       RCLCPP_INFO(logger_,
-        "开始执行完整路径：目标编号=%lu，路径版本=%lu，路径点数=%zu",
+        "%s：目标编号=%lu，路径版本=%lu，路径点数=%zu",
+        can_seamless ? "无缝切换绕行路径" : "开始执行完整路径",
         static_cast<unsigned long>(identity_.goal_id),
         static_cast<unsigned long>(identity_.plan_generation),
         path.poses.size());
 
       state_ = ExecutionState::RUNNING;
-      
+
       return true;
     } catch (const std::exception & exception) {
       path_.reset();
@@ -364,6 +397,219 @@ public:
       state_ = ExecutionState::FAILED;
       failure_(identity_, exception.what(), ExecutionFailure::SAFETY_OR_INPUT);
       return false;
+    }
+  }
+
+  bool acceptTimedTrajectory(
+    const nav_msgs::msg::Path & path,
+    std::shared_ptr<const minco_controller::TimedTrajectory> trajectory,
+    PlanIdentity identity,
+    bool seamless = false)
+  {
+    if (emergency_stop_) {
+      publishZero();
+      return false;
+    }
+    if (!confirmation_(identity)) {
+      RCLCPP_WARN(logger_,
+        "忽略尚未确认的时空轨迹：目标编号=%lu，路径版本=%lu",
+        static_cast<unsigned long>(identity.goal_id),
+        static_cast<unsigned long>(identity.plan_generation));
+      return false;
+    }
+    const bool can_seamless =
+      seamless && state_ == ExecutionState::RUNNING && recovery_phase_ == RecoveryPhase::NONE;
+    if (!can_seamless) {
+      stop("切换到新连续时空轨迹");
+    } else {
+      clearStagedCandidate("");
+    }
+    identity_ = identity;
+    try {
+      if (path.poses.empty() || path.header.frame_id.empty() || !trajectory || !trajectory->valid()) {
+        throw std::invalid_argument("无法执行无效的 TimedTrajectory 或空路径");
+      }
+      controller_.setTimedTrajectory(std::move(trajectory), can_seamless);
+      path_ = path;
+      completion_wait_since_.reset();
+      RCLCPP_INFO(logger_,
+        "%s(TimedTrajectory)：目标编号=%lu，路径版本=%lu，总时长=%.2f秒",
+        can_seamless ? "锚点原子切轨" : "开始执行连续时空轨迹",
+        static_cast<unsigned long>(identity_.goal_id),
+        static_cast<unsigned long>(identity_.plan_generation),
+        controller_.activeTimedTrajectory()->duration());
+      state_ = ExecutionState::RUNNING;
+      return true;
+    } catch (const std::exception & exception) {
+      path_.reset();
+      publishZero();
+      state_ = ExecutionState::FAILED;
+      failure_(identity_, exception.what(), ExecutionFailure::SAFETY_OR_INPUT);
+      return false;
+    }
+  }
+
+  std::optional<ReplanAnchor> computeReplanAnchor(
+    PlanIdentity expected_identity,
+    double plan_budget_s,
+    double max_pos_error_m,
+    double max_vel_error_mps) const
+  {
+    if (state_ != ExecutionState::RUNNING || recovery_phase_ != RecoveryPhase::NONE ||
+        emergency_stop_ || identity_ != expected_identity || !path_)
+    {
+      return std::nullopt;
+    }
+    geometry_msgs::msg::PoseStamped pose;
+    if (!costmap_->getRobotPose(pose)) {
+      return std::nullopt;
+    }
+    const auto grid = costmap_->view();
+    if (!costmap_->isCurrent(*grid)) {
+      return std::nullopt;
+    }
+    const int64_t now_ns = clock_->now().nanoseconds();
+    if (now_ns <= 0) {
+      return std::nullopt;
+    }
+    const double clamped_budget = std::clamp(plan_budget_s, 0.02, 0.25);
+    const int64_t anchor_ns = now_ns + static_cast<int64_t>(std::llround(clamped_budget * 1e9));
+
+    // Stage 1 门控：确认旧轨迹可以安全执行至 t_anchor 且保留制动余量。
+    const auto footprint = costmap_->footprintInBaseFrame(pose.header.stamp);
+    const double yaw = tf2::getYaw(pose.pose.orientation);
+    if (!controller_.checkCurrentTrajectorySafeUntil(*grid, footprint, now_ns, anchor_ns, yaw)) {
+      return std::nullopt;
+    }
+
+    ReplanAnchor anchor;
+    anchor.source_identity = expected_identity;
+    anchor.anchor_ros_ns = anchor_ns;
+    anchor.max_pos_error_m = max_pos_error_m;
+    anchor.max_vel_error_mps = max_vel_error_mps;
+    anchor.compute_deadline = TaskManager::Clock::now() +
+      std::chrono::duration_cast<TaskManager::Clock::duration>(
+        std::chrono::duration<double>(clamped_budget));
+    if (!controller_.sampleCurrentReference(anchor_ns, anchor.pos, anchor.vel, anchor.acc)) {
+      return std::nullopt;
+    }
+    return anchor;
+  }
+
+  bool stageRollingCandidate(StagedRollingCandidate candidate)
+  {
+    if (emergency_stop_ || state_ != ExecutionState::RUNNING ||
+        recovery_phase_ != RecoveryPhase::NONE || candidate.parent_identity != identity_)
+    {
+      if (candidate.on_resolved) {
+        candidate.on_resolved(candidate.identity, false, "parent");
+      }
+      return false;
+    }
+    clearStagedCandidate("superseded");
+    staged_candidate_ = std::move(candidate);
+    return true;
+  }
+
+  void processStagedCandidateAtTick(
+    int64_t now_ns,
+    const geometry_msgs::msg::PoseStamped & pose,
+    const Eigen::Vector2d & measured_global_vel,
+    const map_server::MapView & grid)
+  {
+    if (!staged_candidate_) {
+      return;
+    }
+    if (emergency_stop_ || recovery_phase_ != RecoveryPhase::NONE ||
+        staged_candidate_->parent_identity != identity_)
+    {
+      clearStagedCandidate("parent");
+      return;
+    }
+    const int64_t half_tick_ns = static_cast<int64_t>(std::llround(0.5e9 / frequency_));
+    constexpr int64_t kMaxLateNs = 50000000LL;  // 50 ms 宽限
+    const int64_t anchor_ns = staged_candidate_->anchor.anchor_ros_ns;
+    if (now_ns < anchor_ns - half_tick_ns) {
+      // 提前算完则缓存等待，严禁抢跑替换。
+      return;
+    }
+    if (now_ns > anchor_ns + kMaxLateNs) {
+      clearStagedCandidate("timeout");
+      return;
+    }
+
+    // Stage 4 锚点生效前复检：校验实测 (p, v) 偏差与最新快照近端安全。
+    const Eigen::Vector2d robot_pos(pose.pose.position.x, pose.pose.position.y);
+    const double pos_err = (robot_pos - staged_candidate_->anchor.pos).norm();
+    const double vel_err = (measured_global_vel - staged_candidate_->anchor.vel).norm();
+    if (pos_err > staged_candidate_->anchor.max_pos_error_m ||
+        vel_err > staged_candidate_->anchor.max_vel_error_mps)
+    {
+      RCLCPP_WARN(logger_,
+        "锚点切轨被拒(anchor_err)：pos_err=%.3fm(限%.3f), vel_err=%.3fm/s(限%.3f)",
+        pos_err, staged_candidate_->anchor.max_pos_error_m,
+        vel_err, staged_candidate_->anchor.max_vel_error_mps);
+      clearStagedCandidate("anchor_err");
+      return;
+    }
+
+    if (findPathObstacle(staged_candidate_->path, grid, staged_candidate_->path_clearance_m,
+          0.0, staged_candidate_->near_validation_horizon_m).has_value())
+    {
+      RCLCPP_WARN(logger_, "锚点切轨被拒(collision)：最新地图近端路径受阻");
+      clearStagedCandidate("collision");
+      return;
+    }
+
+    if (staged_candidate_->timed_trajectory && staged_candidate_->timed_trajectory->valid()) {
+      const auto dyn = grid.dynamicObstacles();
+      if (dyn && !dyn->tracks.empty()) {
+        const auto & traj = *staged_candidate_->timed_trajectory;
+        const double horizon = std::min(1.2, traj.duration());
+        constexpr double kDt = 0.05;
+        const int steps = std::max(1, static_cast<int>(std::ceil(horizon / kDt)));
+        for (int k = 0; k <= steps; ++k) {
+          const double t = horizon * static_cast<double>(k) / static_cast<double>(steps);
+          const Eigen::Vector2d p = traj.sampleLocal(t).pos;
+          for (const auto & tr : dyn->tracks) {
+            if (tr.state != map_server::TrackState::MOVING) {continue;}
+            const double req = staged_candidate_->path_clearance_m + tr.predictRadius(t);
+            if ((p - tr.predictPosition(t)).squaredNorm() <= req * req) {
+              RCLCPP_WARN(logger_, "锚点切轨被拒(collision)：最新动态预测轨迹时空冲突");
+              clearStagedCandidate("collision");
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    // 原子切换：保留 MPC 上一帧控制量，无缝切换至新轨迹并通知任务管理器同步提交。
+    auto cand = std::move(*staged_candidate_);
+    staged_candidate_.reset();
+    try {
+      if (cand.timed_trajectory && cand.timed_trajectory->valid()) {
+        controller_.setTimedTrajectory(cand.timed_trajectory, true);
+      } else {
+        controller_.setPlan(cand.path, 0.0, 0.0, cand.connector_ranges, true, cand.anchor.vel);
+      }
+      identity_ = cand.identity;
+      path_ = cand.path;
+      completion_wait_since_.reset();
+      if (cand.on_resolved) {
+        cand.on_resolved(cand.identity, true, "");
+      }
+      RCLCPP_INFO(logger_,
+        "锚点原子切轨生效(%s)：目标=%lu，版本=%lu，pos_err=%.3fm，vel_err=%.3fm/s",
+        (cand.timed_trajectory && cand.timed_trajectory->valid()) ? "TimedTrajectory" : "PathTrajectory",
+        static_cast<unsigned long>(identity_.goal_id),
+        static_cast<unsigned long>(identity_.plan_generation),
+        pos_err, vel_err);
+    } catch (const std::exception & e) {
+      RCLCPP_WARN(logger_, "锚点切轨执行异常：%s", e.what());
+      if (cand.on_resolved) {
+        cand.on_resolved(cand.identity, false, "commit_exception");
+      }
     }
   }
 
@@ -585,7 +831,7 @@ public:
     // isCurrent 已按 MapClient 的模式校验健康：动态模式必须有有效点云，
     // 静态模式允许没有点云，后续仍使用同一真实轮廓连续扫掠及制动安全检查。
     const auto footprint = costmap_->footprintInBaseFrame(pose.header.stamp);
-    const minco_controller::TrajectorySafety safety(*captured, footprint, c.collision_margin);
+    const auto & safety = recovery_safety_cache_.get(*captured, footprint, c.collision_margin);
     const double yaw = tf2::getYaw(pose.pose.orientation);
     State observed;
     observed.x = pose.pose.position.x;
@@ -627,12 +873,12 @@ public:
       };
     if (recovery_phase_ == RecoveryPhase::STOPPING || recovery_phase_ == RecoveryPhase::FINISHING) {
       publishZero();
-      if (std::chrono::duration<double>(began - recovery_phase_started_).count() > c.stop_timeout) {
-        throw std::runtime_error("Recovery 停车确认超时");
-      }
       // 停车阶段只发布零速，不能拿低速脱困的制动距离拒绝上一段导航的余速。
       // 必须取得连续停稳证据后才检查起始轮廓、选方向并允许新的平移动作。
       if (!still()) {
+        if (std::chrono::duration<double>(began - recovery_phase_started_).count() > c.stop_timeout) {
+          throw std::runtime_error("Recovery 停车确认超时");
+        }
         RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
           "Recovery 等待停稳：平移速度=%.3f米/秒，角速度=%.3f弧度/秒",
           measured, std::abs(observed.omega));
@@ -652,7 +898,9 @@ public:
       // 停稳时冻结初始集合；失败或越界时禁止启动运动。
       recovery_contacts_.initialize(*captured, safety, observed);
       if (recovery_contacts_.count > 0) {
-        RCLCPP_WARN(logger_, "Recovery 从初始重叠启动，冻结接触栅格数量=%d", recovery_contacts_.count);
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+          "Recovery 从初始重叠启动，初始接触=%d，含抖动容差冻结栅格=%zu",
+          recovery_contacts_.count, recovery_contacts_.cells.size());
       }
 
       // 在控制坐标系中冻结真实车体轮廓；路径反向独立于车头方向。
@@ -675,7 +923,18 @@ public:
       search_config.max_distance = std::min(c.max_distance - recovery_attempt_distance_, c.total_distance - recovery_distance_);
       if (search_config.max_distance < 0.1) {throw std::runtime_error("Recovery 剩余距离预算不足");}
 
-      recovery_plan_ = RecoveryPlanner(search_config).plan(*captured, footprint, observed, reverse, recovery_endpoints_);
+      try {
+        recovery_plan_ = RecoveryPlanner(search_config).plan(
+          *captured, footprint, observed, reverse, recovery_endpoints_,
+          recovery_contacts_.count > 0 ? &recovery_contacts_.cells : nullptr);
+      } catch (const std::runtime_error & error) {
+        // 动态障碍（如往返圆柱）暂时堵住全部脱困方向时，保持零速等待间隙出现，
+        // 由总超时 recovery.timeout (30s) 兜底，而不是立即消耗脱困次数失败。
+        recovery_contacts_ = {};
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+          "Recovery 暂未找到安全脱困间隙，保持停车等待障碍让开：%s", error.what());
+        return;
+      }
       // 将 Recovery 搜索结果转换为 MPC 可以执行的路径
       auto mpc_path = recoveryPath(recovery_plan_.selected, pose.header);
       visualizeRecovery(pose.header);
@@ -736,8 +995,22 @@ public:
     if (states.size() != 2) {throw std::runtime_error("Recovery 需要一段直线平移轨迹");}
     auto target = states.back();
     target.yaw = yaw;
-    // 固定已选方向，在每份新地图上复检整段剩余轨迹；换图不重新停车选方向。
-    check_motion(observed, target, "Recovery 剩余轨迹实时复检");
+    // 固定已选方向，在每份新地图上复检整段剩余轨迹；若动态障碍突然挡住当前逃逸直线，
+    // 退回 STOPPING 停稳并等待下一个空隙重新选向（保留总超时和距离预算）。
+    try {
+      check_motion(observed, target, "Recovery 剩余轨迹实时复检");
+    } catch (const std::runtime_error & error) {
+      publishZero();
+      recovery_command_speed_ = 0.0;
+      recovery_contacts_ = {};
+      recovery_still_since_.reset();
+      recovery_phase_ = RecoveryPhase::STOPPING;
+      recovery_phase_started_ = began;
+      controller_.reset();
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+        "Recovery 剩余轨迹受动态障碍阻挡，退回停车等待空隙重选方向：%s", error.what());
+      return;
+    }
     recovery_plan_.version = captured->version();
     recovery_plan_.dynamic_version = captured->status().dynamic_version;
     const Eigen::Vector2d error(target.x - observed.x, target.y - observed.y);
@@ -777,7 +1050,10 @@ public:
       controller_.notifyZeroCommandPublished();
     }
     nav_msgs::msg::Path predicted_path;
-    auto output = controller_.computeVelocityCommands(pose, speed, &predicted_path).twist;
+    const bool publish_prediction =
+      mpc_prediction_pub_ && mpc_prediction_pub_->get_subscription_count() > 0;
+    auto output = controller_.computeVelocityCommands(
+      pose, speed, publish_prediction ? &predicted_path : nullptr).twist;
 
 
     // 检查 MPC 输出
@@ -815,7 +1091,7 @@ public:
     {throw std::runtime_error("Recovery 输入失效、地图生产端重启或控制超时");}
 
     recovery_command_speed_ = output_speed;
-    publishCommand(output, &predicted_path);
+    publishCommand(output, publish_prediction ? &predicted_path : nullptr);
     if (auto * profile = minco_controller::active_recovery_profile) {profile->published = true;}
     minco_controller::recoveryStage("published");
   }
@@ -981,6 +1257,27 @@ public:
         throw std::runtime_error("机器人位置超出可用地图或地图已过期");
       }
 
+      // 更新最新全局实测速度，并检查 ROS 时钟回跳与待生效锚点候选。
+      const double cur_yaw = tf2::getYaw(pose.pose.orientation);
+      const double cy = std::cos(cur_yaw), sy = std::sin(cur_yaw);
+      last_measured_global_vel_ = Eigen::Vector2d(
+        cy * speed.linear.x - sy * speed.linear.y,
+        sy * speed.linear.x + cy * speed.linear.y);
+      last_measured_speed_ = last_measured_global_vel_.norm();
+
+      const int64_t ros_now_ns = clock_->now().nanoseconds();
+      if (last_tick_ros_ns_ > 0 && ros_now_ns < last_tick_ros_ns_) {
+        RCLCPP_WARN(logger_, "检测到仿真 ROS 时钟回跳，立即撤销全部待生效热切候选");
+        clearStagedCandidate("clock_jump");
+      }
+      last_tick_ros_ns_ = ros_now_ns;
+
+      processStagedCandidateAtTick(ros_now_ns, pose, last_measured_global_vel_, *grid);
+      if (!path_ || !confirmation_(identity_) || emergency_stop_) {
+        publishZero();
+        return;
+      }
+
       const auto began = TaskManager::Clock::now();
       if (zero_command_published_) {
         controller_.notifyZeroCommandPublished();
@@ -988,8 +1285,11 @@ public:
 
 
       nav_msgs::msg::Path predicted_path;
+      const bool publish_prediction =
+        mpc_prediction_pub_ && mpc_prediction_pub_->get_subscription_count() > 0;
 
-      auto command = controller_.computeVelocityCommands(pose, speed);
+      auto command = controller_.computeVelocityCommands(
+        pose, speed, publish_prediction ? &predicted_path : nullptr);
       if (std::chrono::duration<double>(TaskManager::Clock::now() - began).count() >control_timeout_ ||
           !finiteTwist(command.twist))
       {
@@ -1025,7 +1325,7 @@ public:
         throw std::runtime_error("控制指令发布前已超时，拒绝发布速度");
       }
       map_update_since_.reset();
-      publishCommand(command.twist, &predicted_path);
+      publishCommand(command.twist, publish_prediction ? &predicted_path : nullptr);
     } catch (const minco_controller::MapChanged & exception) {
       if (recovery_phase_ != RecoveryPhase::NONE) {
         publishZero();
@@ -1076,6 +1376,7 @@ public:
   RecoveryConfig recovery_config_;
   RecoveryPlan recovery_plan_;
   minco_controller::RecoveryContacts recovery_contacts_;
+  minco_controller::TrajectorySafetyCache recovery_safety_cache_;
   double recovery_alpha_{0};
   uint64_t recovery_goal_{0};
   double recovery_distance_{0}, recovery_attempt_distance_{0};
@@ -1114,6 +1415,10 @@ public:
   std::optional<TaskManager::Clock::time_point> map_update_since_;
   minco_controller::MincoMpcController controller_;
   std::optional<nav_msgs::msg::Path> path_;
+  std::optional<StagedRollingCandidate> staged_candidate_;
+  int64_t last_tick_ros_ns_{0};
+  Eigen::Vector2d last_measured_global_vel_{0.0, 0.0};
+  double last_measured_speed_{0.0};
   std::mutex odom_mutex_;
   std::optional<nav_msgs::msg::Odometry> odom_;
   std::deque<nav_msgs::msg::Odometry> odom_history_;
@@ -1154,9 +1459,65 @@ PathExecutor::~PathExecutor() = default;
 bool PathExecutor::acceptPath(
   const nav_msgs::msg::Path & path,
   PlanIdentity identity,
-  const std::vector<std::pair<double, double>> & connector_ranges)
+  const std::vector<std::pair<double, double>> & connector_ranges,
+  bool seamless,
+  const Eigen::Vector2d & initial_velocity)
 {
-  return impl_->acceptPath(path, identity, connector_ranges);
+  return impl_->acceptPath(path, identity, connector_ranges, seamless, initial_velocity);
+}
+
+bool PathExecutor::acceptTimedTrajectory(
+  const nav_msgs::msg::Path & path,
+  std::shared_ptr<const minco_controller::TimedTrajectory> trajectory,
+  PlanIdentity identity,
+  bool seamless)
+{
+  return impl_->acceptTimedTrajectory(path, std::move(trajectory), identity, seamless);
+}
+
+std::optional<ReplanAnchor> PathExecutor::computeReplanAnchor(
+  PlanIdentity expected_identity,
+  double plan_budget_s,
+  double max_pos_error_m,
+  double max_vel_error_mps) const
+{
+  return impl_->computeReplanAnchor(
+    expected_identity, plan_budget_s, max_pos_error_m, max_vel_error_mps);
+}
+
+bool PathExecutor::stageRollingCandidate(StagedRollingCandidate candidate)
+{
+  return impl_->stageRollingCandidate(std::move(candidate));
+}
+
+void PathExecutor::clearStagedCandidate(const std::string & reason)
+{
+  impl_->clearStagedCandidate(reason);
+}
+
+std::shared_ptr<const minco_controller::TimedTrajectory> PathExecutor::activeTimedTrajectory() const
+{
+  return impl_->controller_.activeTimedTrajectory();
+}
+
+double PathExecutor::measuredSpeed() const
+{
+  return impl_->last_measured_speed_;
+}
+
+double PathExecutor::normalBrakingDeceleration() const
+{
+  return impl_->controller_.normalBrakingDeceleration();
+}
+
+double PathExecutor::controlDelay() const
+{
+  return impl_->controller_.controlDelay();
+}
+
+void PathExecutor::setVelocityFieldOptions(const map_server::VelocityFieldOptions & options)
+{
+  impl_->setVelocityFieldOptions(options);
 }
 
 

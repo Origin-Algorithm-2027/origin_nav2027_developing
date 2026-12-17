@@ -2,6 +2,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -16,13 +17,25 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "pcd_file",
                 description="Absolute path of the target PCD map",
-                default_value="/home/sb/nav2027_origin/2026_12_03.pcd"
+                default_value="/home/sb/nav2027_origin/2026_12_03.pcd",
             ),
             DeclareLaunchArgument(
                 "cloud_topic",
                 default_value="/livox/scan",
             ),
             DeclareLaunchArgument("use_sim_time", default_value="false"),
+            DeclareLaunchArgument("auto_initial_pose", default_value="false"),
+            DeclareLaunchArgument(
+                "config_file",
+                default_value=PathJoinSubstitution(
+                    [FindPackageShare("backend"), "config", "backend.yaml"]
+                ),
+            ),
+            DeclareLaunchArgument(
+                "map_min_z",
+                # Filter out the solid STL underside slab at z=-0.06m in rmuc_2027.pcd
+                default_value="0.02",
+            ),
             Node(
                 package="backend",
                 executable="backend_node",
@@ -33,7 +46,15 @@ def generate_launch_description():
                     {
                         "pcd_file": LaunchConfiguration("pcd_file"),
                         "cloud_registered_topic": LaunchConfiguration("cloud_topic"),
-                        "use_sim_time": LaunchConfiguration("use_sim_time"),
+                        "use_sim_time": ParameterValue(
+                            LaunchConfiguration("use_sim_time"), value_type=bool
+                        ),
+                        "auto_initial_pose": ParameterValue(
+                            LaunchConfiguration("auto_initial_pose"), value_type=bool
+                        ),
+                        "map_min_z": ParameterValue(
+                            LaunchConfiguration("map_min_z"), value_type=float
+                        ),
                     },
                 ],
             ),

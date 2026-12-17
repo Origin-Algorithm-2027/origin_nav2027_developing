@@ -10,6 +10,7 @@
 #include "nav_msgs/msg/path.hpp"
 #include "map_server/map_view.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "topology_global_planner/grid/eikonal_field.hpp"
 
 namespace topology_global_planner::grid
 {
@@ -67,7 +68,8 @@ public:
 
   nav_msgs::msg::Path plan(const geometry_msgs::msg::PoseStamped & start,
     const geometry_msgs::msg::PoseStamped & goal, GoalPolicy goal_policy,
-    std::function<bool()> cancel_checker, PathValidator topology_valid = {});
+    std::function<bool()> cancel_checker, PathValidator topology_valid = {},
+    const SearchROI * roi = nullptr);
   const PlanningDiagnostics & lastDiagnostics() const {return diagnostics_;}
 
 private:
@@ -78,7 +80,9 @@ private:
   PlanningDiagnostics diagnostics_;
 
   struct PreparedMap;
+  struct SearchBuffers;
   std::unique_ptr<PreparedMap> prepared_;
+  std::unique_ptr<SearchBuffers> buffers_;
   std::unique_ptr<map_server::MapView> request_map_;
 };
 }  // namespace topology_global_planner::grid

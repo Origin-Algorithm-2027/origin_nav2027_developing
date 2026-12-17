@@ -94,9 +94,15 @@ void MincoMpcController::initialize(
   config_.obstacle_weight = parameter("obstacle_weight", 30.0);
   config_.obstacle_trust_region = parameter("obstacle_trust_region", 0.15);
   config_.obstacle_iterations = parameter("obstacle_iterations", 3);
+  config_.dynamic_obstacle_weight = parameter("dynamic_obstacle_weight", 1.0);
+  config_.dynamic_velocity_field_weight = parameter("dynamic_velocity_field_weight", 0.6);
+  config_.dynamic_safety_margin = parameter("dynamic_safety_margin", 0.08);
   reference_speed_ = parameter("reference_speed", 0.6);
   connector_speed_ = parameter("connector_speed", 0.8);
   reference_acceleration_ = parameter("reference_acceleration", 1.0);
+  max_lateral_acceleration_ = parameter("max_lateral_acceleration", 2.5);
+  normal_braking_check_enabled_ = parameter("normal_braking_check_enabled", true);
+  normal_braking_deceleration_ = parameter("normal_braking_deceleration", 4.5);
   reference_yaw_rate_ = parameter("reference_yaw_rate", 1.0);
   control_delay_ = parameter("control_delay_compensation", 0.10);
   config_.safety_preview_time = control_delay_;
@@ -116,10 +122,11 @@ void MincoMpcController::initialize(
   collision_margin_ = parameter("collision_margin", 0.02);
 
 
-  for (const auto value : {reference_speed_, reference_acceleration_, reference_yaw_rate_})
+  for (const auto value : {reference_speed_, reference_acceleration_, reference_yaw_rate_,
+         max_lateral_acceleration_, normal_braking_deceleration_})
   {
     if (!std::isfinite(value) || value <= 0.0) {
-      throw std::invalid_argument("参考速度、加速度和角速度上限必须是大于零的有限数值");
+      throw std::invalid_argument("参考速度、加速度、向心/制动加速度和角速度上限必须是大于零的有限数值");
     }
   }
 
@@ -153,6 +160,8 @@ void MincoMpcController::reset()
 {
   if (solver_) {solver_->setConfig(config_);}
   trajectory_.clear();
+  timed_trajectory_.reset();
+  last_sample_ros_ns_ = 0;
   plan_frame_.clear();
   progress_time_ = 0.0;
   recovery_mode_ = false;
@@ -167,17 +176,32 @@ void MincoMpcController::notifyZeroCommandPublished()
 }
 
 
+void MincoMpcController::setVelocityFieldOptions(const map_server::VelocityFieldOptions & options)
+{
+  velocity_field_ = map_server::VelocityFieldGenerator(options);
+}
+
+
 void MincoMpcController::setPlan(
   const nav_msgs::msg::Path & path,
   const double recovery_speed,
   const double recovery_acceleration,
-  const std::vector<std::pair<double, double>> & connector_ranges)
+  const std::vector<std::pair<double, double>> & connector_ranges,
+  const bool seamless,
+  const Eigen::Vector2d & initial_velocity)
 {
   if (!solver_) {
     throw std::logic_error("请先初始化局部控制器，再设置路径");
   }
 
-  reset();
+  // 是否正在设置 Recovery 路径
+  const bool recovery = recovery_speed != 0.0 || recovery_acceleration != 0.0;
+  const bool had_active = !trajectory_.empty() || (timed_trajectory_ && timed_trajectory_->valid());
+  const bool keep_motion = seamless && !recovery && !recovery_mode_ && had_active;
+
+  if (!keep_motion) {
+    reset();
+  }
 
   if (path.header.frame_id.empty() || path.poses.empty()) {
     throw std::invalid_argument("局部控制器收到空路径或缺少坐标系名称");
@@ -201,9 +225,6 @@ void MincoMpcController::setPlan(
 
   PathTrajectory candidate;
 
-  // 是否正在设置 Recovery 路径
-  const bool recovery = recovery_speed != 0.0 || recovery_acceleration != 0.0;
-
   if (recovery &&
       (!std::isfinite(recovery_speed) ||
       !std::isfinite(recovery_acceleration) ||
@@ -219,7 +240,7 @@ void MincoMpcController::setPlan(
       throw std::invalid_argument("Recovery MPC 需要固定零角速度模式");
   }
 
-  // 使用 Recovery 的参考速度和加速度
+  // 使用 Recovery 的参考速度和加速度；热切轨时透传二维初速度防止参考起点归零。
   candidate.setPath(
       points,
       recovery ? recovery_speed : reference_speed_,
@@ -227,40 +248,153 @@ void MincoMpcController::setPlan(
       reference_yaw_rate_,
       !small_gyro_mode_,
       connector_ranges,
-      connector_speed_);
+      connector_speed_,
+      max_lateral_acceleration_,
+      recovery ? Eigen::Vector2d::Zero() : initial_velocity);
 
-  // 复制正常 MPC 的约束
-  MPCConfig active_config = config_;
+  if (!keep_motion) {
+    // 复制正常 MPC 的约束
+    MPCConfig active_config = config_;
 
-  if (recovery)
-  {
-      // 保守限制 X、Y 两轴，确保平移合速度不超过 recovery_speed
-      double v = recovery_speed / std::sqrt(2.0);
-      double a = recovery_acceleration / std::sqrt(2.0);
+    if (recovery)
+    {
+        // 保守限制 X、Y 两轴，确保平移合速度不超过 recovery_speed
+        double v = recovery_speed / std::sqrt(2.0);
+        double a = recovery_acceleration / std::sqrt(2.0);
 
-      active_config.vx_max = std::min(active_config.vx_max, v);
-      active_config.vx_min = std::max(active_config.vx_min, -v);
+        active_config.vx_max = std::min(active_config.vx_max, v);
+        active_config.vx_min = std::max(active_config.vx_min, -v);
 
-      active_config.vy_max = std::min(active_config.vy_max, v);
-      active_config.vy_min = std::max(active_config.vy_min, -v);
+        active_config.vy_max = std::min(active_config.vy_max, v);
+        active_config.vy_min = std::max(active_config.vy_min, -v);
 
-      active_config.use_acc_constraints = true;
+        active_config.use_acc_constraints = true;
 
-      active_config.ax_max = std::min(active_config.ax_max, a);
-      active_config.ax_min = std::max(active_config.ax_min, -a);
+        active_config.ax_max = std::min(active_config.ax_max, a);
+        active_config.ax_min = std::max(active_config.ax_min, -a);
 
-      active_config.ay_max = std::min(active_config.ay_max, a);
-      active_config.ay_min = std::max(active_config.ay_min, -a);
+        active_config.ay_max = std::min(active_config.ay_max, a);
+        active_config.ay_min = std::max(active_config.ay_min, -a);
+    }
+
+    // 更新求解器限制
+    solver_->setConfig(active_config);
+  } else {
+    // 无缝热切新路径：保留求解器上一帧控制量以维持加速度平滑，仅重置路径进度。
+    progress_time_ = 0.0;
   }
-
-  // 更新求解器限制
-  solver_->setConfig(active_config);
 
   recovery_mode_ = recovery;
   recovery_acceleration_ = recovery ? recovery_acceleration : 0.0;
 
+  timed_trajectory_.reset();  // 与 TimedTrajectory 严格互斥
   trajectory_ = std::move(candidate);
   plan_frame_ = path.header.frame_id;
+}
+
+
+void MincoMpcController::setTimedTrajectory(
+  std::shared_ptr<const TimedTrajectory> trajectory,
+  bool seamless)
+{
+  if (!solver_) {
+    throw std::logic_error("请先初始化局部控制器，再设置时空轨迹");
+  }
+  if (!trajectory || !trajectory->valid() || trajectory->frameId().empty()) {
+    throw std::invalid_argument("局部控制器收到无效的 TimedTrajectory");
+  }
+  const bool had_active = !trajectory_.empty() || (timed_trajectory_ && timed_trajectory_->valid());
+  const bool keep_motion = seamless && !recovery_mode_ && had_active;
+  if (!keep_motion) {
+    reset();
+    solver_->setConfig(config_);
+  } else {
+    progress_time_ = 0.0;
+  }
+  recovery_mode_ = false;
+  recovery_acceleration_ = 0.0;
+  trajectory_.clear();  // 与 PathTrajectory 严格互斥
+  plan_frame_ = trajectory->frameId();
+  timed_trajectory_ = std::move(trajectory);
+}
+
+
+bool MincoMpcController::sampleCurrentReference(
+  int64_t ros_time_ns,
+  Eigen::Vector2d & pos,
+  Eigen::Vector2d & vel,
+  Eigen::Vector2d & acc) const
+{
+  if (recovery_mode_) {
+    return false;
+  }
+  if (timed_trajectory_ && timed_trajectory_->valid()) {
+    const auto s = timed_trajectory_->sampleAtRosNs(ros_time_ns);
+    pos = s.pos;
+    vel = s.vel;
+    acc = s.acc;
+    return pos.allFinite() && vel.allFinite() && acc.allFinite();
+  }
+  if (!trajectory_.empty()) {
+    double dt_ahead = 0.0;
+    if (last_sample_ros_ns_ > 0 && ros_time_ns >= last_sample_ros_ns_) {
+      dt_ahead = static_cast<double>(ros_time_ns - last_sample_ros_ns_) * 1e-9;
+    }
+    const double t_query = std::clamp(progress_time_ + dt_ahead, 0.0, trajectory_.duration());
+    trajectory_.sampleKinematics(t_query, pos, vel, acc);
+    return pos.allFinite() && vel.allFinite() && acc.allFinite();
+  }
+  return false;
+}
+
+
+bool MincoMpcController::checkCurrentTrajectorySafeUntil(
+  const map_server::MapView & snapshot,
+  const map_server::Footprint & footprint,
+  int64_t from_ros_ns,
+  int64_t to_ros_ns,
+  double robot_yaw) const
+{
+  if (recovery_mode_ || to_ros_ns < from_ros_ns) {
+    return false;
+  }
+  if (!timed_trajectory_ && trajectory_.empty()) {
+    return false;
+  }
+  try {
+    const TrajectorySafety field(snapshot, footprint, collision_margin_, config_.obstacle_trust_region);
+    const double span = static_cast<double>(to_ros_ns - from_ros_ns) * 1e-9;
+    const int steps = std::max(1, static_cast<int>(std::ceil(span / 0.02)));
+    Eigen::Vector2d p0, v0, a0;
+    if (!sampleCurrentReference(from_ros_ns, p0, v0, a0)) {
+      return false;
+    }
+    State prev{p0.x(), p0.y(), robot_yaw, v0.x(), v0.y(), 0.0};
+    double prev_t = 0.0;
+    for (int i = 1; i <= steps; ++i) {
+      const double local_t = span * static_cast<double>(i) / static_cast<double>(steps);
+      const int64_t query_ns = from_ros_ns + static_cast<int64_t>(std::llround(local_t * 1e9));
+      Eigen::Vector2d pi, vi, ai;
+      if (!sampleCurrentReference(query_ns, pi, vi, ai)) {
+        return false;
+      }
+      State cur{pi.x(), pi.y(), robot_yaw, vi.x(), vi.y(), 0.0};
+      field.checkMotion(prev, cur, "锚点前旧轨连续检查");
+      field.checkDynamicMotion(prev, cur, prev_t, local_t, "锚点前旧轨动态检查");
+      prev = cur;
+      prev_t = local_t;
+    }
+    if (normal_braking_check_enabled_) {
+      const double braking = std::min({normal_braking_deceleration_,
+        config_.ax_max, -config_.ax_min, config_.ay_max, -config_.ay_min});
+      const double alpha = std::min(config_.alpha_max, -config_.alpha_min);
+      field.checkNormalBrakingMotion(
+        prev, control_delay_ + config_.control_period, braking, alpha, span, "锚点处旧轨制动余量");
+    }
+    return true;
+  } catch (const std::exception &) {
+    return false;
+  }
 }
 
 
@@ -276,7 +410,10 @@ void MincoMpcController::setRecoveryContacts(const RecoveryContacts & contacts)
 void MincoMpcController::checkPrediction(
   const std::vector<State> & prediction, 
   const std::string & stage,
-  const TrajectorySafety & field) const
+  const TrajectorySafety & field,
+  size_t start_index,
+  double start_time,
+  double step_dt) const
 {
   RecoveryTimer timer(RecoveryMetric::PREDICTION);
 
@@ -285,7 +422,7 @@ void MincoMpcController::checkPrediction(
   }
 
   try {
-    for (size_t i = 0; i < prediction.size(); ++i) {
+    for (size_t i = start_index; i < prediction.size(); ++i) {
       const auto & previous = prediction[i ? i - 1 : 0];
       if (recovery_mode_) {
         if (!field.checkEscapeMotion(previous, prediction[i], &recovery_contacts_.cells)) {
@@ -293,6 +430,11 @@ void MincoMpcController::checkPrediction(
         }
       } else {
         field.checkMotion(previous, prediction[i], stage);
+        if (step_dt > 0.0) {
+          const double t_a = (i > 0) ? (start_time + static_cast<double>(i - 1) * step_dt) : start_time;
+          const double t_b = start_time + static_cast<double>(i) * step_dt;
+          field.checkDynamicMotion(previous, prediction[i], t_a, t_b, stage);
+        }
       }
     }
   } catch (const FootprintObstacleViolation & error) {
@@ -319,7 +461,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   recoveryStage("mpc_setup");
   const auto node = node_.lock();
 
-  if (!node || !solver_ || trajectory_.empty()) {
+  const bool use_timed = !recovery_mode_ && timed_trajectory_ && timed_trajectory_->valid();
+  if (!node || !solver_ || (!use_timed && trajectory_.empty())) {
     throw std::logic_error("局部控制器尚未就绪，或没有可执行路径");
   }
 
@@ -389,71 +532,112 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   in_plan.y = -st * (observed.x - tx) + ct * (observed.y - ty);
   in_plan.yaw = observed.yaw - offset;
 
-  constexpr double stop_distance_tolerance = 0.05;  // 距离折返点 5 cm 内
-  constexpr double stop_speed_tolerance = 0.05;     // 平移速度不超过 0.05 m/s
-
-  // 找到前方下一个需要停车的折返点
-  // 没有折返点时，返回整条轨迹的结束时间
-  double maximum_time = trajectory_.nextStopTime(progress_time_);
-
-  if (maximum_time < trajectory_.duration()) {
-    const auto stop = trajectory_.sample(maximum_time);
-
-    // 机器人是否已经到达折返点附近
-    const bool at_stop =
-      std::hypot(
-        in_plan.x - stop.pos.x(),
-        in_plan.y - stop.pos.y()) <= stop_distance_tolerance;
-
-    // 机器人是否已经基本停稳
-    const bool stopped = std::hypot(observed.vx, observed.vy) <= stop_speed_tolerance;
-
-    // 还需要完成路径要求的转向
-    const bool yaw_ready = small_gyro_mode_ ||
-      (std::abs(wrap(in_plan.yaw - stop.heading_yaw)) <= 0.05 && std::abs(observed.omega) <= 0.05);
-
-    if (at_stop && stopped && yaw_ready) {
-      // 把进度稍微推进到这个停车点之后，标记它已经完成
-      progress_time_ = std::nextafter(maximum_time, trajectory_.duration());
-
-      // 继续检查前方是否还有下一个停车点
-      maximum_time = trajectory_.nextStopTime(progress_time_);
-    }
-  }
-
-  // 当前位置的投影，最多只能找到尚未完成的停车点
-  progress_time_ = trajectory_.nearestTime(in_plan, progress_time_, maximum_time);
+  const int64_t ros_now_ns = node->now().nanoseconds();
+  last_sample_ros_ns_ = ros_now_ns;
 
   std::vector<ReferencePoint> reference;
   reference.reserve(config_.horizon);
-  
   double previous_yaw = current.yaw;
-  
-  for (int k = 0; k < config_.horizon; ++k) {
-    // 未来参考最多取到当前尚未完成的停车点
-    const double sample_time = std::min(progress_time_ + control_delay_ + (k + 1) * config_.dt, maximum_time);
 
-    auto point = trajectory_.sample(sample_time);
+  if (use_timed) {
+    // 直接消费 L3 连续时空轨迹：严格按 ROS 时钟采样，禁止二次梯形重参数化。
+    const double total_dur = timed_trajectory_->duration();
+    const double t_clock = std::clamp(
+      static_cast<double>(ros_now_ns - timed_trajectory_->startRosNs()) * 1e-9,
+      0.0, total_dur);
+    double t_base = t_clock;
+    // 防漂移保护：若受外部扰动导致实际位姿显著滞后于名义时钟，向最近时间点温和回调。
+    const auto clock_sample = timed_trajectory_->sampleLocal(t_clock);
+    const Eigen::Vector2d robot_pos(in_plan.x, in_plan.y);
+    if ((robot_pos - clock_sample.pos).squaredNorm() > 0.35 * 0.35) {
+      const double t_near = timed_trajectory_->nearestLocalTime(
+        robot_pos, std::max(0.0, progress_time_ - 0.1), std::min(total_dur, t_clock + 0.5));
+      t_base = std::max(progress_time_, t_near);
+    }
+    progress_time_ = std::max(progress_time_, std::min(t_base, total_dur));
 
-    // 超过停车点的预测时刻，都保持在停车点，平移参考速度为零
-    if (maximum_time < trajectory_.duration() && sample_time >= maximum_time)
-    {
-      point.vel = Eigen::Vector2d(0.0, 0.0);
-      point.yaw_rate = 0.0;
+    for (int k = 0; k < config_.horizon; ++k) {
+      const double sample_time = std::min(
+        t_base + control_delay_ + static_cast<double>(k + 1) * config_.dt, total_dur);
+      const auto s = timed_trajectory_->sampleLocal(sample_time);
+
+      ReferencePoint point;
+      point.pos = Eigen::Vector2d(
+        ct * s.pos.x() - st * s.pos.y() + tx,
+        st * s.pos.x() + ct * s.pos.y() + ty);
+      point.vel = Eigen::Vector2d(
+        ct * s.vel.x() - st * s.vel.y(),
+        st * s.vel.x() + ct * s.vel.y());
+      point.path_tangent_yaw = wrap(s.tangent_yaw + offset);
+      point.heading_yaw = small_gyro_mode_
+        ? current.yaw + static_cast<double>(k + 1) * config_.dt * fixed_wz_
+        : previous_yaw + wrap(s.tangent_yaw + offset - previous_yaw);
+      point.yaw_rate = small_gyro_mode_ ? fixed_wz_ : 0.0;
+      previous_yaw = point.heading_yaw;
+      reference.push_back(point);
+    }
+  } else {
+    constexpr double stop_distance_tolerance = 0.05;  // 距离折返点 5 cm 内
+    constexpr double stop_speed_tolerance = 0.05;     // 平移速度不超过 0.05 m/s
+
+    // 找到前方下一个需要停车的折返点
+    // 没有折返点时，返回整条轨迹的结束时间
+    double maximum_time = trajectory_.nextStopTime(progress_time_);
+
+    if (maximum_time < trajectory_.duration()) {
+      const auto stop = trajectory_.sample(maximum_time);
+
+      // 机器人是否已经到达折返点附近
+      const bool at_stop =
+        std::hypot(
+          in_plan.x - stop.pos.x(),
+          in_plan.y - stop.pos.y()) <= stop_distance_tolerance;
+
+      // 机器人是否已经基本停稳
+      const bool stopped = std::hypot(observed.vx, observed.vy) <= stop_speed_tolerance;
+
+      // 还需要完成路径要求的转向
+      const bool yaw_ready = small_gyro_mode_ ||
+        (std::abs(wrap(in_plan.yaw - stop.heading_yaw)) <= 0.05 && std::abs(observed.omega) <= 0.05);
+
+      if (at_stop && stopped && yaw_ready) {
+        // 把进度稍微推进到这个停车点之后，标记它已经完成
+        progress_time_ = std::nextafter(maximum_time, trajectory_.duration());
+
+        // 继续检查前方是否还有下一个停车点
+        maximum_time = trajectory_.nextStopTime(progress_time_);
+      }
     }
 
-    const auto position = point.pos.eval();
-    const auto velocity = point.vel.eval();
-    point.pos = Eigen::Vector2d(ct * position.x() - st * position.y() + tx,
-      st * position.x() + ct * position.y() + ty);
-    point.vel = Eigen::Vector2d(ct * velocity.x() - st * velocity.y(),
-      st * velocity.x() + ct * velocity.y());
-    point.path_tangent_yaw = wrap(point.path_tangent_yaw + offset);
-    point.heading_yaw = small_gyro_mode_ ? current.yaw + (k + 1) * config_.dt * fixed_wz_ :
-      previous_yaw + wrap(point.heading_yaw + offset - previous_yaw);
-    if (small_gyro_mode_) {point.yaw_rate = fixed_wz_;}
-    previous_yaw = point.heading_yaw;
-    reference.push_back(point);
+    // 当前位置的投影，最多只能找到尚未完成的停车点
+    progress_time_ = trajectory_.nearestTime(in_plan, progress_time_, maximum_time);
+
+    for (int k = 0; k < config_.horizon; ++k) {
+      // 未来参考最多取到当前尚未完成的停车点
+      const double sample_time = std::min(progress_time_ + control_delay_ + (k + 1) * config_.dt, maximum_time);
+
+      auto point = trajectory_.sample(sample_time);
+
+      // 超过停车点的预测时刻，都保持在停车点，平移参考速度为零
+      if (maximum_time < trajectory_.duration() && sample_time >= maximum_time)
+      {
+        point.vel = Eigen::Vector2d(0.0, 0.0);
+        point.yaw_rate = 0.0;
+      }
+
+      const auto position = point.pos.eval();
+      const auto velocity = point.vel.eval();
+      point.pos = Eigen::Vector2d(ct * position.x() - st * position.y() + tx,
+        st * position.x() + ct * position.y() + ty);
+      point.vel = Eigen::Vector2d(ct * velocity.x() - st * velocity.y(),
+        st * velocity.x() + ct * velocity.y());
+      point.path_tangent_yaw = wrap(point.path_tangent_yaw + offset);
+      point.heading_yaw = small_gyro_mode_ ? current.yaw + (k + 1) * config_.dt * fixed_wz_ :
+        previous_yaw + wrap(point.heading_yaw + offset - previous_yaw);
+      if (small_gyro_mode_) {point.yaw_rate = fixed_wz_;}
+      previous_yaw = point.heading_yaw;
+      reference.push_back(point);
+    }
   }
   Control control;
   std::vector<State> prediction;
@@ -465,7 +649,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     throw std::runtime_error("局部地图快照无效或过期");
   }
   const auto & snapshot = *captured;
-  const CostmapCost field(snapshot, footprint, collision_margin_, config_.obstacle_trust_region);
+  const TrajectorySafety & field =
+    safety_cache_.get(snapshot, footprint, collision_margin_, config_.obstacle_trust_region);
 
   if (recovery_mode_) {
     // 初始集合来自执行器停稳时的快照；求解期间绝不重新收集或扩大。
@@ -473,8 +658,9 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   }
 
   const auto * escape_contacts = recovery_mode_ ? &recovery_contacts_.cells : nullptr;
+  const bool checked_observed_pose = !recovery_mode_ || recovery_contacts_.count == 0;
   
-  if (!recovery_mode_ || recovery_contacts_.count == 0) {
+  if (checked_observed_pose) {
     try {
       field.checkPose(observed, "当前实际车体轮廓");
     } 
@@ -488,7 +674,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // This segment is fixed by measured velocity and cannot be repaired by U.
   try {
     recoveryStage("delay_safety");
-    checkPrediction({observed, current}, "延迟期间按当前实测速度预测", field);
+    checkPrediction({observed, current}, "延迟期间按当前实测速度预测", field,
+      checked_observed_pose ? 1 : 0, 0.0, control_delay_);
   } catch (const std::exception & trigger) {
     // 诊断与停车检查统一使用同一快照、同一 Footprint 和同一安全余量。
     try {
@@ -520,8 +707,16 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     throw;
   }
 
-  const auto sample_cost = [&field](const Eigen::Vector2d & p, CostLinearization & cost) {
-      return field.sample(p, cost);
+  const auto sample_cost = [&field, this](const Eigen::Vector2d & p, double preview_t,
+    CostLinearization & cost) {
+      return field.sample(
+        p,
+        recovery_mode_ ? -1.0 : preview_t,
+        cost,
+        config_.dynamic_obstacle_weight,
+        config_.dynamic_velocity_field_weight,
+        config_.dynamic_safety_margin,
+        &velocity_field_);
     };
 
   const auto sample_envelope = [&](const State & measured, const Control & command, auto & planes)
@@ -560,20 +755,16 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       "（状态码=" + std::to_string(solver_->lastStatus()) + "）");
   }
   // QP 已输出最终全局速度；不再在求解后做相位旋转、限幅或死区截断。
+  // observed 与 (observed -> current) 已在延迟安全阶段完成检查；
+  // prediction[0] 即 current，prediction[1] 即 next，从索引 1 起覆盖全部预测段（含 current -> next）。
   recoveryStage("prediction_safety");
   {
     RecoveryTimer prediction_timer(RecoveryMetric::PREDICTED_PATH);
-    prediction.insert(prediction.begin(), observed);
-    checkPrediction(prediction, "预测轨迹检查", field);
+    checkPrediction(prediction, "预测轨迹检查", field, 1, control_delay_, config_.dt);
   }
-  State next = current;
-  next.x += control.vx * config_.dt;
-  next.y += control.vy * config_.dt;
-  next.yaw += control.omega * config_.dt;
   {
     RecoveryTimer final_timer(RecoveryMetric::FINAL);
     recoveryStage("final_safety");
-    checkPrediction({current, next}, "最终输出指令检查", field);
     // 同时覆盖平移和转动，以及 [0, delay] 内所有执行延迟，不再使用外接圆。
     try {
       if (recovery_mode_) {
@@ -589,7 +780,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
         field.checkBrakingMotion(observed, control_delay_ + config_.control_period,
           braking, alpha, recovery_contacts_.cells);
         // 对所有可能的执行延迟，验证指令保持后再等待停车生效的制动轨迹。
-        const double extent = map_server::calculateMinAndMaxDistances(footprint).second;
+        const double extent = field.vertexExtent();
         const double travel = control_delay_ * (std::hypot(observed.vx, observed.vy) +
           std::hypot(control.vx, control.vy) + extent *
           (std::abs(observed.omega) + std::abs(control.omega)));
@@ -613,6 +804,23 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       } else {
         field.checkEnvelope(observed, control, control_delay_, config_.control_period,
           "指令保持期间的轮廓安全检查");
+        field.checkDynamicEnvelope(observed, control, control_delay_, config_.control_period,
+          "指令保持期间的动态时空安全检查");
+        if (normal_braking_check_enabled_) {
+          const double braking = std::min({normal_braking_deceleration_,
+            config_.ax_max, -config_.ax_min, config_.ay_max, -config_.ay_min});
+          const double alpha = std::min(config_.alpha_max, -config_.alpha_min);
+          State held = observed;
+          held.x += observed.vx * control_delay_ + control.vx * config_.control_period;
+          held.y += observed.vy * control_delay_ + control.vy * config_.control_period;
+          held.yaw += observed.omega * control_delay_ + control.omega * config_.control_period;
+          held.vx = control.vx;
+          held.vy = control.vy;
+          held.omega = control.omega;
+          field.checkNormalBrakingMotion(
+            held, control_delay_ + config_.control_period, braking, alpha,
+            control_delay_ + config_.control_period, "正常行驶分支制动包络检查");
+        }
       }
     } catch (FootprintObstacleViolation & error) {
       if (!recovery_mode_) {
@@ -638,14 +846,14 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   command.twist.linear.y = -s * control.vx + c * control.vy;
   command.twist.angular.z = control.omega;
 
-  // mpc 预测序列可视化
-  if (prediction_path && prediction.size() > 1) {
+  // mpc 预测序列可视化（prediction[0] 即延迟补偿后的当前预测起点）
+  if (prediction_path && !prediction.empty()) {
     prediction_path->header.frame_id = pose.header.frame_id;
     prediction_path->header.stamp = command.header.stamp;
 
-    prediction_path->poses.reserve(prediction.size() - 1);
+    prediction_path->poses.reserve(prediction.size());
 
-    for (size_t i = 1; i < prediction.size(); ++i) {    // 索引 0 是预测前的观测状态，我要延迟补偿后的 mpc 预测
+    for (size_t i = 0; i < prediction.size(); ++i) {
       geometry_msgs::msg::PoseStamped sample;
 
       sample.header = prediction_path->header;

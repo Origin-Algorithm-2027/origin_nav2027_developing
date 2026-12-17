@@ -108,47 +108,98 @@ static std::vector<int> insertMidpoints(
 }
 
 // 两个后端共用碰撞迭代。插入中间点时保留已有Item中的速度约束。
-template<typename Solve, typename Sample, typename Collision, typename Update>
+template<typename Solve, typename Sample, typename Collision, typename Update,
+         typename CheckInterrupt, typename ClearFailure, typename ReadFailure, typename RecordFailure>
 static MinimumSnap::SolveOutput iterate(
     const std::vector<double>& times,
     const std::vector<Item>& items,
     int maxIter,
     double timeLimit,
+    bool normT,
     Solve solve,
     Sample sample,
     Collision collision,
-    Update update
+    Update update,
+    CheckInterrupt checkInterrupt,
+    ClearFailure clearFailure,
+    ReadFailure readFailure,
+    RecordFailure recordFailure
 ){
+    using Failure = MinimumSnap::Failure;
     MinimumSnap::SolveOutput result;
     auto ta = times;
     auto points = items;
     auto begin = std::chrono::steady_clock::now();
 
+    if(maxIter <= 0){
+        recordFailure(Failure::CollisionRemains, "maxIter <= 0");
+        result.success = false;
+        result.failure = Failure::CollisionRemains;
+        return result;
+    }
+
     for(int round = 0; round < maxIter; round++){
-        // 稠密 QP 的插点迭代必须有规模上限，耗尽预算时交给调用者回退。
-        if(points.size() > 256 ||
-           std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() >= timeLimit){
+        if(auto reason = checkInterrupt(); reason != Failure::None){
+            recordFailure(reason, {});
             result.success = false;
+            result.failure = reason;
             break;
         }
+        // 稠密 QP 的插点迭代必须有规模上限，耗尽预算时交给调用者回退。
+        if(points.size() > 256){
+            recordFailure(Failure::ControlPointBudgetExceeded,
+                "control points=" + std::to_string(points.size()));
+            result.success = false;
+            result.failure = Failure::ControlPointBudgetExceeded;
+            break;
+        }
+        if(std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() >= timeLimit){
+            recordFailure(Failure::TimeLimitReached, {});
+            result.success = false;
+            result.failure = Failure::TimeLimitReached;
+            break;
+        }
+        clearFailure();
         auto coefficients = solve(ta, points);
         if(coefficients.first.rows() != static_cast<int>(ta.size()) ||
            coefficients.second.rows() != static_cast<int>(ta.size()) ||
            coefficients.first.cols() != coefficients.second.cols() ||
            coefficients.first.cols() == 0){
             result.success = false;
+            Failure reason = readFailure();
+            if(reason == Failure::None){
+                reason = checkInterrupt();
+            }
+            if(reason == Failure::None){
+                reason = Failure::DimensionMismatch;
+                recordFailure(reason, "solver returned unexpected coefficient dimensions");
+            }
+            result.failure = reason;
             break;
         }
 
         result.path.clear();
         std::vector<int> bad;
         for(int i = 0; i < coefficients.first.rows(); i++){
+            clearFailure();
             auto curve = sample(ta, i, coefficients.first, coefficients.second);
-            if(curve.size() < 2 || result.path.size() + curve.size() > 200000 ||
+            const bool budgetExceeded = result.path.size() + curve.size() > 200000;
+            const bool invalidCurve = curve.size() < 2 ||
                 !std::all_of(curve.begin(), curve.end(),
-                [](const Eigen::Vector2f& point){return point.allFinite();})){
+                [](const Eigen::Vector2f& point){return point.allFinite();});
+            if(budgetExceeded || invalidCurve){
                 result.path.clear();
                 result.success = false;
+                Failure reason = readFailure();
+                if(reason == Failure::None){
+                    reason = checkInterrupt();
+                }
+                if(reason == Failure::None){
+                    reason = budgetExceeded ? Failure::SampleBudgetExceeded : Failure::InvalidSampledCurve;
+                    recordFailure(reason,
+                        budgetExceeded ? "total sampled points exceed 200000" : "sampled segment invalid");
+                }
+                result.failure = reason;
                 result.iter = round + 1;
                 result.time = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
                 return result;
@@ -167,7 +218,45 @@ static MinimumSnap::SolveOutput iterate(
         result.iter = round + 1;
         result.success = bad.empty() && !result.path.empty();
         double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-        if(result.success || round + 1 == maxIter || elapsed >= timeLimit){
+        if(result.success){
+            result.segmentDurations = ta;
+            result.polyCoeffs.clear();
+            const int orderCols = static_cast<int>(coefficients.first.cols());
+            if(orderCols == 6){
+                result.polyCoeffs.resize(ta.size());
+                for(size_t seg = 0; seg < ta.size(); ++seg){
+                    Eigen::Matrix<double, 6, 2> poly = Eigen::Matrix<double, 6, 2>::Zero();
+                    const double T = ta[seg];
+                    double invT = 1.0;
+                    for(int p = 0; p < 6; ++p){
+                        // unpack 按降幂存放，因此升幂 p 对应列 (orderCols - 1 - p)
+                        poly(p, 0) = coefficients.first(static_cast<int>(seg), orderCols - 1 - p) * invT;
+                        poly(p, 1) = coefficients.second(static_cast<int>(seg), orderCols - 1 - p) * invT;
+                        if(normT){
+                            invT /= T;
+                        }
+                    }
+                    result.polyCoeffs[seg] = poly;
+                }
+            }
+            clearFailure();
+            result.failure = Failure::None;
+            break;
+        }
+        if(auto reason = checkInterrupt(); reason != Failure::None){
+            recordFailure(reason, {});
+            result.failure = reason;
+            break;
+        }
+        if(elapsed >= timeLimit){
+            recordFailure(Failure::TimeLimitReached, {});
+            result.failure = Failure::TimeLimitReached;
+            break;
+        }
+        if(round + 1 == maxIter){
+            recordFailure(Failure::CollisionRemains,
+                "colliding segments=" + std::to_string(bad.size()));
+            result.failure = Failure::CollisionRemains;
             break;
         }
 
@@ -223,30 +312,74 @@ SfcSquare& MinimumSnap::getSfc(){
     return this->sfc;
 }
 
+const char * MinimumSnap::failureName(Failure failure){
+    switch(failure){
+        case Failure::None: return "None";
+        case Failure::Cancelled: return "Cancelled";
+        case Failure::NoInputPath: return "NoInputPath";
+        case Failure::InvalidControlPoint: return "InvalidControlPoint";
+        case Failure::OutsideManualCorridor: return "OutsideManualCorridor";
+        case Failure::VelocityUnreachable: return "VelocityUnreachable";
+        case Failure::InvalidSpeedLimit: return "InvalidSpeedLimit";
+        case Failure::InvalidTimeAllocation: return "InvalidTimeAllocation";
+        case Failure::BackendMismatch: return "BackendMismatch";
+        case Failure::InvalidBackend: return "InvalidBackend";
+        case Failure::ControlPointBudgetExceeded: return "ControlPointBudgetExceeded";
+        case Failure::CorridorSizeMismatch: return "CorridorSizeMismatch";
+        case Failure::InvalidCorridorBounds: return "InvalidCorridorBounds";
+        case Failure::ConstraintRowDegenerate: return "ConstraintRowDegenerate";
+        case Failure::EqualityRowDegenerate: return "EqualityRowDegenerate";
+        case Failure::EqualitySolveFailed: return "EqualitySolveFailed";
+        case Failure::SolverInitFailed: return "SolverInitFailed";
+        case Failure::NotConverged: return "NotConverged";
+        case Failure::NonFiniteSolution: return "NonFiniteSolution";
+        case Failure::InfeasibleSolution: return "InfeasibleSolution";
+        case Failure::RefinementFailed: return "RefinementFailed";
+        case Failure::ContinuityResidualExceeded: return "ContinuityResidualExceeded";
+        case Failure::SampleBudgetExceeded: return "SampleBudgetExceeded";
+        case Failure::InvalidSampledCurve: return "InvalidSampledCurve";
+        case Failure::DimensionMismatch: return "DimensionMismatch";
+        case Failure::CollisionRemains: return "CollisionRemains";
+        case Failure::TimeLimitReached: return "TimeLimitReached";
+    }
+    return "Unknown";
+}
+
+MinimumSnap::Failure MinimumSnap::interruptionFailure() const {
+    if(cancelChecker && cancelChecker()){
+        return Failure::Cancelled;
+    }
+    if(std::chrono::steady_clock::now() >= deadline){
+        return Failure::TimeLimitReached;
+    }
+    return Failure::None;
+}
+
 bool MinimumSnap::interrupted() const {
-    return cancelChecker() || std::chrono::steady_clock::now() >= deadline;
+    return interruptionFailure() != Failure::None;
 }
 
 MinimumSnap::SolveOutput MinimumSnap::solve(SolveInput &input){
-    lastError.clear();
+    clearFailure();
     deadline = std::chrono::steady_clock::now() +
         std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(timeLimit));
-    if(interrupted()) return {};
+    if(auto reason = interruptionFailure(); reason != Failure::None){
+        return failedOutput(reason);
+    }
     const auto& items = input.getItems();
     if(!input.havePath() || items.empty()){
-        return {};
+        return failedOutput(Failure::NoInputPath, "input path is missing or empty");
     }
     for(const auto& item : items){
         if(!item.xy.allFinite() || (item.useVxvy && !item.vxvy.allFinite())){
-            return {};
+            return failedOutput(Failure::InvalidControlPoint, "control point position or velocity is non-finite");
         }
         if(!item.autoCorridor){
             const auto& box = item.corridor;
             if(!std::all_of(box.begin(), box.end(), [](float value){return std::isfinite(value);}) ||
                box[0] > item.xy.x() || box[2] < item.xy.x() ||
                box[1] > item.xy.y() || box[3] < item.xy.y()){
-                std::cout << "控制点不在手动走廊内" << std::endl;
-                return {};
+                return failedOutput(Failure::OutsideManualCorridor, "control point lies outside manual corridor");
             }
         }
     }
@@ -256,19 +389,27 @@ MinimumSnap::SolveOutput MinimumSnap::solve(SolveInput &input){
         result.path = input.getPath();
         // 单控制点没有可构造的分段，非零速度约束无法在此输入下满足。
         result.success = !items.front().useVxvy || items.front().vxvy.isZero();
+        if(!result.success){
+            recordFailure(Failure::VelocityUnreachable, "nonzero velocity constraint on single control point");
+            result.failure = Failure::VelocityUnreachable;
+        }
         return result;
     }
 
     auto timeAllocated = input.getTimeAllocated();
     if(!input.haveTimeAllocated()){
-        if(input.getMaxSpeed() <= 0 || input.getMaxAcc() <= 0){
-            return {};
+        if(!std::isfinite(input.getMaxSpeed()) || !std::isfinite(input.getMaxAcc()) ||
+           input.getMaxSpeed() <= 0.f || input.getMaxAcc() <= 0.f){
+            return failedOutput(Failure::InvalidSpeedLimit, "maxSpeed and maxAcc must be finite and positive");
         }
         timeAllocated = trapezoidalTimeAllocation(input.getPath(), input.getMaxSpeed(), input.getMaxAcc());
     }
     if(!validTimes(timeAllocated, items.size(), order, _maxdx)){
-        std::cout << "时间分配或多项式阶数无效" << std::endl;
-        return {};
+        return failedOutput(Failure::InvalidTimeAllocation, "invalid time allocation or polynomial order");
+    }
+
+    if(input.haveInitAcceleration() && !input.getInitAcceleration().allFinite()){
+        return failedOutput(Failure::InvalidControlPoint, "initial acceleration is non-finite");
     }
 
     auto backend = input.getBackend();
@@ -281,18 +422,19 @@ MinimumSnap::SolveOutput MinimumSnap::solve(SolveInput &input){
         for(const auto& item : items){
             if(!item.autoCorridor &&
                (item.corridor[0] != item.corridor[2] || item.corridor[1] != item.corridor[3])){
-                std::cout << "手动走廊范围需要使用OSQPCorridor后端" << std::endl;
-                return {};
+                return failedOutput(Failure::BackendMismatch, "manual corridor range requires OSQPCorridor backend");
             }
         }
-        return _solve(timeAllocated, items, input.getIterNum(), input.getNormTime());
+        return _solve(timeAllocated, items, input.getIterNum(), input.getNormTime(),
+            input.haveInitAcceleration(), input.getInitAcceleration());
     }
     if(backend == Backend::OSQPPath || backend == Backend::OSQPCorridor){
         float range = backend == Backend::OSQPPath ? 0.f : input.getMaxCorridorRange();
         return _solve(timeAllocated, items, range, input.getCorridorShrink(),
-            input.getIterNum(), input.getNormTime());
+            input.getIterNum(), input.getNormTime(),
+            input.haveInitAcceleration(), input.getInitAcceleration());
     }
-    return {};
+    return failedOutput(Failure::InvalidBackend, "unrecognized backend");
 }
 
 std::vector<double> MinimumSnap::trapezoidalTimeAllocation(const std::vector<Eigen::Vector2f>& path, float maxSpeed, float maxAcc){
@@ -337,7 +479,10 @@ MinimumSnap::MatXd MinimumSnap::generateQ(const std::vector<double>& timeAllocat
     int aq = static_cast<int>(order * timeAllocated.size());// Q矩阵的行数/列数
     MatXd Q = MatXd::Zero(aq, aq);
     for (int k = 0; k < static_cast<int>(timeAllocated.size()); k++) {
-        if(interrupted()) return {};
+        if(auto reason = interruptionFailure(); reason != Failure::None){
+            recordFailure(reason);
+            return {};
+        }
         MatXd sub_Q = MatXd::Zero(order, order);
         if (normT){
             // tau为t/T归一化时间。原系数为a。归一化系数为b。
@@ -380,12 +525,13 @@ MinimumSnap::MatXd MinimumSnap::generateA(const std::vector<double>& timeAllocat
     const int continuity = std::min(_maxdx, order-1);
 
     const int numConstraints =
-        1                              // 1个起点速度约束
-        + 1                            // 1个起点位置约束
-        + numSegment                   // 1~end个控制点位置约束
-        + 1                            // 1个终点速度约束
-        + (numSegment - 1) * continuity // numSegment - 1个连续性约束
-        + (numSegment - 1);            // numSegment - 1个途经点速度约束
+        1                              // 0: 起点速度约束
+        + 1                            // 1: 起点加速度约束
+        + 1                            // 2: 起点位置约束
+        + numSegment                   // 3~numSegment+2: 1~end 控制点位置约束
+        + 1                            // numSegment+3: 终点速度约束
+        + (numSegment - 1) * continuity // 连续性约束
+        + (numSegment - 1);            // 途经点速度约束
     MatXd A = MatXd::Zero(numConstraints, aq);
     // 返回一个子向量矩阵，与x矩阵乘法能得到f(x)的值 [1,order]
     auto getfx = [&](double ip, double segment_t){
@@ -420,9 +566,11 @@ MinimumSnap::MatXd MinimumSnap::generateA(const std::vector<double>& timeAllocat
     };
 
     int atline = 0;
-    // 起点速度约束（一阶导数）
+    // 0: 起点速度约束（一阶导数）
     A.block(atline++, 0, 1, order) = getdx(0, 1, timeAllocated[0]);
-    // 起点位置约束
+    // 1: 起点加速度约束（二阶导数，默认无约束，由 generateLow/generateUp 填入 [-inf, +inf]）
+    A.block(atline++, 0, 1, order) = getdx(0, 2, timeAllocated[0]);
+    // 2: 起点位置约束
     A.block(atline++, 0, 1, order) = getfx(0, timeAllocated[0]);
     // 1~最后一个点的位置约束，使用t=segmentTime以确保A矩阵不病态
     for(int i = 0; i < numSegment; i++){
@@ -455,15 +603,16 @@ MinimumSnap::MatXd MinimumSnap::generateA(const std::vector<double>& timeAllocat
 MinimumSnap::VecXd MinimumSnap::generateLow(const std::vector<Eigen::Vector2f>& restrictArea, float initVelocityLow) const{
     // 按顺序：
     // 0：起点速度约束
-    // 1：起点位置约束
-    // 2~numSegment+1：每个控制点的位置约束
-    // numSegment+2：终点速度约束（默认不限制）
+    // 1：起点加速度约束（默认不限制）
+    // 2~numSegment+2：每个控制点的位置约束
+    // numSegment+3：终点速度约束（默认不限制）
     // 其余：连续性约束（等于0）
     // 最后：途经点速度约束（未启用时不限制）
     const int numSegment = static_cast<int>(restrictArea.size()) - 1; // 分段数量
     const int continuity = std::min(_maxdx, order-1);
     VecXd low = VecXd::Zero(
         1                              // 1个起点速度约束
+        + 1                            // 1个起点加速度约束
         + numSegment + 1               // 所有控制点的位置约束
         + 1                            // 1个终点速度约束
         + (numSegment - 1) * continuity // numSegment - 1个连续性约束
@@ -472,6 +621,8 @@ MinimumSnap::VecXd MinimumSnap::generateLow(const std::vector<Eigen::Vector2f>& 
     int atline = 0;
     // 起点速度约束
     low(atline++) = initVelocityLow;
+    // 起点加速度约束，默认不限制
+    low(atline++) = -std::numeric_limits<double>::infinity();
     // 每个控制点的位置约束
     for(const auto & i : restrictArea){
         low(atline++) = std::min(i(0), i(1));
@@ -490,15 +641,16 @@ MinimumSnap::VecXd MinimumSnap::generateLow(const std::vector<Eigen::Vector2f>& 
 MinimumSnap::VecXd MinimumSnap::generateUp(const std::vector<Eigen::Vector2f>& restrictArea, float initVelocityUp) const{
     // 按顺序：
     // 0：起点速度约束
-    // 1：起点位置约束
-    // 2~numSegment+1：每个控制点的位置约束
-    // numSegment+2：终点速度约束（默认不限制）
+    // 1：起点加速度约束（默认不限制）
+    // 2~numSegment+2：每个控制点的位置约束
+    // numSegment+3：终点速度约束（默认不限制）
     // 其余：连续性约束（等于0）
     // 最后：途经点速度约束（未启用时不限制）
     const int numSegment = static_cast<int>(restrictArea.size()) - 1; // 飞行走廊的数量
     const int continuity = std::min(_maxdx, order-1);
     VecXd up = VecXd::Zero(
         1                              // 1个起点速度约束
+        + 1                            // 1个起点加速度约束
         + numSegment + 1               // 所有控制点的位置约束
         + 1                            // 1个终点速度约束
         + (numSegment - 1) * continuity // numSegment - 1个连续性约束
@@ -507,6 +659,8 @@ MinimumSnap::VecXd MinimumSnap::generateUp(const std::vector<Eigen::Vector2f>& r
     int atline = 0;
     // 起点速度约束
     up(atline++) = initVelocityUp;
+    // 起点加速度约束，默认不限制
+    up(atline++) = std::numeric_limits<double>::infinity();
     // 每个控制点的位置约束
     for(const auto & i : restrictArea){
         up(atline++) = std::max(i(0), i(1));
@@ -589,10 +743,26 @@ std::vector<Eigen::Vector2f> MinimumSnap::lineDecoder(const std::vector<double>&
         bound += (degree - j) * std::hypot(solutionx(index, j), solutiony(index, j)) * scale;
     }
     const double required = std::ceil(bound / dt);
-    if(!std::isfinite(required) || required > 200000 || interrupted()) return {};
+    if(!std::isfinite(required)){
+        recordFailure(Failure::InvalidSampledCurve, "non-finite sample count bound");
+        return {};
+    }
+    if(required > 200000){
+        recordFailure(Failure::SampleBudgetExceeded, "segment sample count exceeds 200000");
+        return {};
+    }
+    if(auto reason = interruptionFailure(); reason != Failure::None){
+        recordFailure(reason);
+        return {};
+    }
     const int count = std::max(10, static_cast<int>(required));
     for(int i = 0; i <= count; i++){
-        if(i % 128 == 0 && interrupted()) return {};
+        if(i % 128 == 0){
+            if(auto reason = interruptionFailure(); reason != Failure::None){
+                recordFailure(reason);
+                return {};
+            }
+        }
         double t = static_cast<double>(i) / count;
         if(!normT){
             t *= timeAllocated[index];
@@ -622,9 +792,12 @@ MinimumSnap::MatXd MinimumSnap::closeSolver(const std::vector<double>& timeAlloc
 std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::closeSolver(
     const std::vector<double>& timeAllocated,
     const std::vector<SolveInput::Item>& items,
-    bool normT
+    bool normT,
+    bool useInitAcc,
+    const Eigen::Vector2f& initAcc
 ) const{
     if(!validTimes(timeAllocated, items.size(), order, _maxdx)){
+        recordFailure(Failure::InvalidTimeAllocation, "closeSolver received invalid time allocation");
         return {};
     }
 
@@ -635,6 +808,7 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::closeSolver(
 
     for(const auto& item : items){
         if(!item.xy.allFinite() || (item.useVxvy && !item.vxvy.allFinite())){
+            recordFailure(Failure::InvalidControlPoint, "closeSolver received non-finite control point");
             return {};
         }
     }
@@ -645,18 +819,22 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::closeSolver(
     // 约束行在generateA、generateLow和generateUp中一次性确定。
     // 下面只根据Item填写已存在约束行的边界值，不增加或删除约束行。
     const int numItems = static_cast<int>(items.size());
-    const int endVelocityRow = numItems + 1;
+    const int endVelocityRow = numItems + 2;
     const int interiorVelocityRow = A.rows() - (numItems - 2);
     auto makeBounds = [&](const std::vector<Eigen::Vector2f>& axisArea, int axis)
         -> std::pair<VecXd, VecXd>{
         VecXd low = generateLow(axisArea);
         VecXd up = generateUp(axisArea);
+        if(useInitAcc){
+            low(1) = initAcc(axis);
+            up(1) = low(1);
+        }
         for(size_t i = 0; i < items.size(); i++){
             if(!items[i].useVxvy){
                 continue;
             }
 
-            const int positionRow = static_cast<int>(i) + 1;
+            const int positionRow = static_cast<int>(i) + 2;
             low(positionRow) = items[i].xy(axis);
             up(positionRow) = low(positionRow);
 
@@ -694,6 +872,8 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::closeSolver(
     for(size_t i = 0; i < equalityRows.size(); i++){
         double scale = A.row(equalityRows[i]).norm();
         if(!std::isfinite(scale) || scale == 0.){
+            recordFailure(Failure::EqualityRowDegenerate,
+                "degenerate equality row=" + std::to_string(equalityRows[i]));
             return {};
         }
         equality.row(static_cast<int>(i)) = A.row(equalityRows[i]) / scale;
@@ -705,6 +885,7 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::closeSolver(
     Eigen::FullPivLU<MatXd> decomposition(equality);
     MatXd solution = decomposition.solve(target);
     if((equality * solution - target).cwiseAbs().maxCoeff() > 1e-7){
+        recordFailure(Failure::EqualitySolveFailed, "particular equality solution residual exceeds 1e-7");
         return {};
     }
 
@@ -713,7 +894,14 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::closeSolver(
         Eigen::HouseholderQR<MatXd> qr(kernel);
         kernel = qr.householderQ() * MatXd::Identity(kernel.rows(), kernel.cols());
 
-        MatXd Q = generateQ(timeAllocated, normT).selfadjointView<Eigen::Upper>();
+        MatXd Q = generateQ(timeAllocated, normT);
+        if(Q.rows() == 0){
+            if(lastFailure == Failure::None){
+                recordFailure(Failure::InvalidTimeAllocation, "failed to generate Q matrix");
+            }
+            return {};
+        }
+        Q = Q.selfadjointView<Eigen::Upper>();
         Q /= std::max(Q.cwiseAbs().maxCoeff(), 1e-12);
         MatXd reducedQ = kernel.transpose() * Q * kernel;
         MatXd rhs = -kernel.transpose() * Q * solution;
@@ -721,7 +909,12 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::closeSolver(
         solution += kernel * freeValues;
     }
 
-    if(!solution.allFinite() || (equality * solution - target).cwiseAbs().maxCoeff() > 1e-6){
+    if(!solution.allFinite()){
+        recordFailure(Failure::NonFiniteSolution, "closeSolver produced non-finite solution");
+        return {};
+    }
+    if((equality * solution - target).cwiseAbs().maxCoeff() > 1e-6){
+        recordFailure(Failure::EqualitySolveFailed, "final equality residual exceeds 1e-6");
         return {};
     }
     return unpack(solution, order);
@@ -811,44 +1004,59 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
     const std::vector<double>& timeAllocated,
     const std::vector<SolveInput::Item>& items,
     const std::vector<std::array<float, 4>>& corridor,
-    bool normT
+    bool normT,
+    bool useInitAcc,
+    const Eigen::Vector2f& initAcc
 ) const{
     if(!validTimes(timeAllocated, items.size(), order, _maxdx)){
+        recordFailure(Failure::InvalidTimeAllocation, "osqpExecute received invalid time allocation");
         return {};
     }
 
     if(corridor.size() != items.size()){
+        recordFailure(Failure::CorridorSizeMismatch,
+            "corridor=" + std::to_string(corridor.size()) + " items=" + std::to_string(items.size()));
         return {};
     }
     for(size_t i = 0; i < items.size(); i++){
         const auto& box = corridor[i];
-        if(!items[i].xy.allFinite() ||
-           (items[i].useVxvy && !items[i].vxvy.allFinite()) ||
-           !std::all_of(box.begin(), box.end(), [](float value){return std::isfinite(value);}) ||
+        if(!items[i].xy.allFinite() || (items[i].useVxvy && !items[i].vxvy.allFinite())){
+            recordFailure(Failure::InvalidControlPoint, "control point " + std::to_string(i) + " is non-finite");
+            return {};
+        }
+        if(!std::all_of(box.begin(), box.end(), [](float value){return std::isfinite(value);}) ||
            box[0] > box[2] || box[1] > box[3]){
+            recordFailure(Failure::InvalidCorridorBounds, "corridor " + std::to_string(i) + " has invalid bounds");
             return {};
         }
     }
 
     auto area = postProcess(corridor);
     MatXd denseA = generateA(timeAllocated, normT);
-    if(interrupted()) return {};
+    if(auto reason = interruptionFailure(); reason != Failure::None){
+        recordFailure(reason);
+        return {};
+    }
 
     // 约束行在generateA、generateLow和generateUp中一次性确定。
     // 下面只根据Item填写已存在约束行的边界值，不增加或删除约束行。
     const int numItems = static_cast<int>(items.size());
-    const int endVelocityRow = numItems + 1;
+    const int endVelocityRow = numItems + 2;
     const int interiorVelocityRow = denseA.rows() - (numItems - 2);
     auto makeBounds = [&](const std::vector<Eigen::Vector2f>& axisArea, int axis)
         -> std::pair<VecXd, VecXd>{
         VecXd low = generateLow(axisArea);
         VecXd up = generateUp(axisArea);
+        if(useInitAcc){
+            low(1) = initAcc(axis);
+            up(1) = low(1);
+        }
         for(size_t i = 0; i < items.size(); i++){
             if(!items[i].useVxvy){
                 continue;
             }
 
-            const int positionRow = static_cast<int>(i) + 1;
+            const int positionRow = static_cast<int>(i) + 2;
             low(positionRow) = items[i].xy(axis);
             up(positionRow) = low(positionRow);
 
@@ -877,6 +1085,8 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
     for(int i = 0; i < denseA.rows(); i++){
         const double scale = denseA.row(i).norm();
         if(!std::isfinite(scale) || scale == 0.){
+            recordFailure(Failure::ConstraintRowDegenerate,
+                "degenerate constraint row=" + std::to_string(i));
             return {};
         }
         denseA.row(i) /= scale;
@@ -885,7 +1095,16 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
     }
 
     MatXd denseQ = generateQ(timeAllocated, normT);
-    if(denseQ.rows() == 0 || interrupted()) return {};
+    if(auto reason = interruptionFailure(); reason != Failure::None){
+        recordFailure(reason);
+        return {};
+    }
+    if(denseQ.rows() == 0){
+        if(lastFailure == Failure::None){
+            recordFailure(Failure::InvalidTimeAllocation, "failed to generate Q matrix");
+        }
+        return {};
+    }
     denseQ /= std::max(denseQ.cwiseAbs().maxCoeff(), 1e-12);
     Eigen::SparseMatrix<double> Q = denseQ.sparseView();
     Eigen::SparseMatrix<double> A = denseA.sparseView();
@@ -898,7 +1117,10 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
         VecXd axisLow = low.col(axis).cwiseMax(-static_cast<double>(OsqpEigen::INFTY));
         VecXd axisUp = up.col(axis).cwiseMin(static_cast<double>(OsqpEigen::INFTY));
 
-        if(interrupted()) return {};
+        if(auto reason = interruptionFailure(); reason != Failure::None){
+            recordFailure(reason);
+            return {};
+        }
         OsqpEigen::Solver solver;
         solver.settings()->setVerbosity(false);
         solver.settings()->setPolish(true);
@@ -922,21 +1144,47 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
            !solver.data()->setLowerBound(axisLow) ||
            !solver.data()->setUpperBound(axisUp) ||
            !solver.initSolver()){
+            recordFailure(Failure::SolverInitFailed,
+                "OSQP initialization failed: axis=" + std::to_string(axis));
             return {};
         }
-        if(solver.solveProblem() != OsqpEigen::ErrorExitFlag::NoError ||
-           (solver.getStatus() != OsqpEigen::Status::Solved &&
-            solver.getStatus() != OsqpEigen::Status::SolvedInaccurate)){
-            lastError = "OSQP did not converge: axis=" + std::to_string(axis) +
-                " status=" + std::to_string(static_cast<int>(solver.getStatus()));
+        const auto exitFlag = solver.solveProblem();
+        const auto status = solver.getStatus();
+        if(exitFlag != OsqpEigen::ErrorExitFlag::NoError ||
+           (status != OsqpEigen::Status::Solved &&
+            status != OsqpEigen::Status::SolvedInaccurate)){
+            Failure failure = Failure::NotConverged;
+#if defined(PROFILING) || defined(OSQP_ENABLE_PROFILING) || defined(OSQP_EIGEN_OSQP_IS_V1)
+            if(status == OsqpEigen::Status::TimeLimitReached){
+                failure = Failure::TimeLimitReached;
+            } else
+#endif
+            if(status == OsqpEigen::Status::PrimalInfeasible ||
+               status == OsqpEigen::Status::PrimalInfeasibleInaccurate ||
+               status == OsqpEigen::Status::DualInfeasible ||
+               status == OsqpEigen::Status::DualInfeasibleInaccurate){
+                failure = Failure::InfeasibleSolution;
+            }
+            recordFailure(failure,
+                "OSQP did not converge: axis=" + std::to_string(axis) +
+                " status=" + std::to_string(static_cast<int>(status)));
             return {};
         }
 
         solution.col(axis) = solver.getSolution();
+        if(!solution.col(axis).allFinite()){
+            recordFailure(Failure::NonFiniteSolution,
+                "OSQP returned non-finite solution: axis=" + std::to_string(axis));
+            return {};
+        }
         VecXd values = A * solution.col(axis);
-        if(!solution.col(axis).allFinite() ||
-           (axisLow - values).maxCoeff() > 1e-5 ||
-           (values - axisUp).maxCoeff() > 1e-5){
+        const double violation = std::max(
+            (axisLow - values).maxCoeff(),
+            (values - axisUp).maxCoeff());
+        if(!std::isfinite(violation) || violation > 1e-5){
+            recordFailure(Failure::InfeasibleSolution,
+                "OSQP solution violates constraints: axis=" + std::to_string(axis) +
+                " max_violation=" + std::to_string(violation));
             return {};
         }
     }
@@ -965,7 +1213,8 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
                     const double left = state(i - 1, derivative, true, axis);
                     const double right = state(i, derivative, false, axis);
                     if(std::abs(left - right) > 1e-3 * std::max({1., std::abs(left), std::abs(right)})){
-                        lastError = "OSQP boundary residual exceeds refinement budget";
+                        recordFailure(Failure::RefinementFailed,
+                            "OSQP boundary residual exceeds refinement budget");
                         return {};
                     }
                     nodes(i, derivative) = derivative == 0 ? left : (left + right) * 0.5;
@@ -973,6 +1222,9 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
             }
             nodes(0, 0) = items.front().xy(axis);
             nodes(items.size() - 1, 0) = items.back().xy(axis);
+            if(useInitAcc){
+                nodes(0, 2) = initAcc(axis);
+            }
             for(size_t i = 0; i < items.size(); ++i){
                 if(items[i].useVxvy){
                     nodes(i, 0) = items[i].xy(axis);
@@ -1001,7 +1253,8 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
             if(!solution.col(axis).allFinite() ||
                (low.col(axis) - values).maxCoeff() > 1e-5 ||
                (values - up.col(axis)).maxCoeff() > 1e-5){
-                lastError = "Refined polynomial violates QP constraints";
+                recordFailure(Failure::RefinementFailed,
+                    "Refined polynomial violates QP constraints");
                 return {};
             }
         }
@@ -1019,7 +1272,8 @@ std::pair<MinimumSnap::MatXd, MinimumSnap::MatXd> MinimumSnap::osqpExecute(
                 double right = factorial(derivative) * solution((i + 1) * order + derivative, axis);
                 if(normT) right /= std::pow(timeAllocated[i + 1], derivative);
                 if(!std::isfinite(left) || !std::isfinite(right) || std::abs(left - right) > 1e-5){
-                    lastError = "OSQP physical continuity residual is too large";
+                    recordFailure(Failure::ContinuityResidualExceeded,
+                        "OSQP physical continuity residual is too large");
                     return {};
                 }
             }
@@ -1034,16 +1288,21 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
     float maxCorridorRange,
     float corridorShrink,
     int maxIter,
-    bool normT
+    bool normT,
+    bool useInitAcc,
+    const Eigen::Vector2f& initAcc
 ){
     if(!validTimes(timeAllocated, items.size(), order, _maxdx)){
-        return {};
+        return failedOutput(Failure::InvalidTimeAllocation, "OSQP backend received invalid time allocation");
     }
 
     std::vector<PointPair> corridor;
     bool corridorInitialized = false;
     auto solveOnce = [&](const std::vector<double>& times, const std::vector<Item>& points){
-        if(interrupted()) return std::pair<MatXd, MatXd>{};
+        if(auto reason = interruptionFailure(); reason != Failure::None){
+            recordFailure(reason);
+            return std::pair<MatXd, MatXd>{};
+        }
         if(!corridorInitialized){
             std::vector<Eigen::Vector2f> path;
             for(const auto& item : points){
@@ -1060,6 +1319,8 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
             corridorInitialized = true;
         }
         if(corridor.size() != points.size()){
+            recordFailure(Failure::CorridorSizeMismatch,
+                "corridor=" + std::to_string(corridor.size()) + " points=" + std::to_string(points.size()));
             return std::pair<MatXd, MatXd>{};
         }
 
@@ -1068,7 +1329,7 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
                 corridor[i] = points[i].corridor;
             }
         }
-        return osqpExecute(times, points, corridor, normT);
+        return osqpExecute(times, points, corridor, normT, useInitAcc, initAcc);
     };
     auto sample = [&](const std::vector<double>& times, int index, const MatXd& x, const MatXd& y){
         return lineDecoder(times, index, x, y, normT);
@@ -1113,8 +1374,19 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
             }
         }
     };
-    auto result = iterate(timeAllocated, items, maxIter, timeLimit, solveOnce, sample, collision, update);
-    if(interrupted()) result.success = false;
+    auto checkInterrupt = [&]() { return interruptionFailure(); };
+    auto clear = [&]() { clearFailure(); };
+    auto read = [&]() { return lastFailure; };
+    auto record = [&](Failure failure, std::string detail) { recordFailure(failure, std::move(detail)); };
+    auto result = iterate(timeAllocated, items, maxIter, timeLimit, normT, solveOnce, sample, collision, update,
+        checkInterrupt, clear, read, record);
+    if(auto reason = interruptionFailure(); reason != Failure::None){
+        result.success = false;
+        if(result.failure == Failure::None){
+            recordFailure(reason);
+            result.failure = reason;
+        }
+    }
     result.corridor = corridor;
     return result;
 }
@@ -1123,15 +1395,21 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
     const std::vector<double>& timeAllocated,
     const std::vector<SolveInput::Item>& items,
     int maxIter,
-    bool normT
+    bool normT,
+    bool useInitAcc,
+    const Eigen::Vector2f& initAcc
 ){
     if(!validTimes(timeAllocated, items.size(), order, _maxdx)){
-        return {};
+        return failedOutput(Failure::InvalidTimeAllocation, "Close backend received invalid time allocation");
     }
 
     // 闭式后端不生成走廊，但保留碰撞检测迭代。
     auto solveOnce = [&](const std::vector<double>& times, const std::vector<Item>& points){
-        return closeSolver(times, points, normT);
+        if(auto reason = interruptionFailure(); reason != Failure::None){
+            recordFailure(reason);
+            return std::pair<MatXd, MatXd>{};
+        }
+        return closeSolver(times, points, normT, useInitAcc, initAcc);
     };
     auto sample = [&](const std::vector<double>& times, int index, const MatXd& x, const MatXd& y){
         return lineDecoder(times, index, x, y, normT);
@@ -1150,7 +1428,20 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
             }
         }
     };
-    return iterate(timeAllocated, items, maxIter, timeLimit, solveOnce, sample, collision, update);
+    auto checkInterrupt = [&]() { return interruptionFailure(); };
+    auto clear = [&]() { clearFailure(); };
+    auto read = [&]() { return lastFailure; };
+    auto record = [&](Failure failure, std::string detail) { recordFailure(failure, std::move(detail)); };
+    auto result = iterate(timeAllocated, items, maxIter, timeLimit, normT, solveOnce, sample, collision, update,
+        checkInterrupt, clear, read, record);
+    if(auto reason = interruptionFailure(); reason != Failure::None){
+        result.success = false;
+        if(result.failure == Failure::None){
+            recordFailure(reason);
+            result.failure = reason;
+        }
+    }
+    return result;
 }
 
 }  // namespace minimum_jerk_smoother::tdt

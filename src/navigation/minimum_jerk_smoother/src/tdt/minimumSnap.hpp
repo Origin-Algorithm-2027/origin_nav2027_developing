@@ -44,6 +44,39 @@ public:
         Close = 3,          // 闭式求解等式约束路径。
     };
 
+    /// @enum Failure 求解失败分类
+    enum class Failure{
+        None = 0,
+        Cancelled,                   // 外部取消
+        NoInputPath,                 // 未提供有效路径或路径为空
+        InvalidControlPoint,         // 控制点坐标或速度含非有限值
+        OutsideManualCorridor,       // 控制点落在手动走廊之外
+        VelocityUnreachable,         // 单控制点存在非零速度约束
+        InvalidSpeedLimit,           // 自动时间分配的速度或加速度上限非法
+        InvalidTimeAllocation,       // 时间分配、控制点数或多项式阶数非法
+        BackendMismatch,             // 闭式后端收到范围型手动走廊
+        InvalidBackend,              // 未识别的求解后端
+        ControlPointBudgetExceeded,  // 碰撞插点后控制点数量超预算
+        CorridorSizeMismatch,        // 走廊数量与控制点数量不一致
+        InvalidCorridorBounds,       // 走廊边界含非有限值或下界大于上界
+        ConstraintRowDegenerate,     // OSQP 约束行范数退化为 0 或非有限
+        EqualityRowDegenerate,       // 闭式等式约束行范数退化为 0 或非有限
+        EqualitySolveFailed,         // 闭式等式求解残差超限
+        SolverInitFailed,            // OSQP 数据装载或初始化失败
+        NotConverged,                // OSQP 未收敛
+        NonFiniteSolution,           // 求解结果含 NaN/Inf
+        InfeasibleSolution,          // 求解结果不可行或违背约束容差
+        RefinementFailed,            // 五次 Hermite 精修失败或违背 QP 约束
+        ContinuityResidualExceeded,  // 物理时间 C2 连续性复检残差超限
+        SampleBudgetExceeded,        // 采样点数超过预算上限
+        InvalidSampledCurve,         // 采样曲线点数不足或坐标非有限
+        DimensionMismatch,           // 系数矩阵维度与分段数不匹配
+        CollisionRemains,            // 碰撞迭代次数耗尽后仍存在碰撞
+        TimeLimitReached,            // 超过求解时间限制
+    };
+
+    [[nodiscard]] static const char * failureName(Failure failure);
+
     // @param timeAllocated 各段持续时间，长度为控制点数量减1，单位为秒
     // @param items 控制点信息；setPath为只设置xy的兼容接口
     // @param maxSpeed 最大速度，仅影响时间分配，默认值是5，不需要详细调整。
@@ -65,18 +98,19 @@ public:
         [[nodiscard]] bool haveTimeAllocated() const{return _haveTimeAllocated;}
         [[nodiscard]] bool havePath() const{return _havePath;}
         [[nodiscard]] bool haveInitVelocity() const { return _haveInitVelocity; }
+        [[nodiscard]] bool haveInitAcceleration() const { return _haveInitAcceleration; }
 
-        void setTimeAllocated(std::vector<double> &timeAllocated){
+        void setTimeAllocated(const std::vector<double> &timeAllocated){
             this->timeAllocated = timeAllocated;
             _haveTimeAllocated = true;
         }
 
         // 替换路径项；已有初速度按覆盖规则写回起点。
-        void setPath(const std::vector<Eigen::Vector2f> &path){
+        void setPath(const std::vector<Eigen::Vector2f> &path, bool zeroEndVel = true){
             items.assign(path.size(), Item{});
             for(size_t i = 0; i < path.size(); ++i){
                 items[i].xy = path[i];
-                if(i == path.size() - 1){
+                if(i == path.size() - 1 && zeroEndVel){
                     items[i].useVxvy = true;
                     items[i].vxvy = Eigen::Vector2f::Zero();
                 }
@@ -125,6 +159,30 @@ public:
             }
         }
 
+        void setInitAcc(Eigen::Vector2f acc){
+            this->initAcceleration = acc;
+            _haveInitAcceleration = true;
+        }
+
+        void clearInitAcc(){
+            this->initAcceleration = Eigen::Vector2f::Zero();
+            _haveInitAcceleration = false;
+        }
+
+        void setEndVel(Eigen::Vector2f vel){
+            if(!items.empty()){
+                items.back().vxvy = vel;
+                items.back().useVxvy = true;
+            }
+        }
+
+        void clearEndVel(){
+            if(!items.empty()){
+                items.back().useVxvy = false;
+                items.back().vxvy = Eigen::Vector2f::Zero();
+            }
+        }
+
         void setMaxSpeed(float maxSpeed){
             this->maxSpeed = maxSpeed;
         }
@@ -153,6 +211,7 @@ public:
         [[nodiscard]] float getCorridorShrink() const { return corridorShrink; }
         [[nodiscard]] float getInitVelocityX() const { return initVelocity.x(); }
         [[nodiscard]] float getInitVelocityY() const { return initVelocity.y(); }
+        [[nodiscard]] Eigen::Vector2f getInitAcceleration() const { return initAcceleration; }
         [[nodiscard]] float getMaxSpeed() const { return maxSpeed; }
         [[nodiscard]] float getMaxAcc() const { return maxAcc; }
         [[nodiscard]] bool getNormTime() const { return normTime; }
@@ -169,6 +228,7 @@ public:
         std::vector<double> timeAllocated;
         std::vector<Item> items;
         Eigen::Vector2f initVelocity = Eigen::Vector2f(0.f, 0.f);
+        Eigen::Vector2f initAcceleration = Eigen::Vector2f(0.f, 0.f);
         float maxCorridorRange = std::numeric_limits<float>::max();
         float corridorShrink = 0.f;
         float maxSpeed = 5.f;
@@ -179,20 +239,25 @@ public:
         bool _haveTimeAllocated = false;
         bool _havePath = false;
         bool _haveInitVelocity = false;
+        bool _haveInitAcceleration = false;
     };
 
     struct SolveOutput{
         std::vector<Eigen::Vector2f> path;  // 路径点
         std::vector<PointPair> corridor;    // 迭代结果的飞行走廊
+        std::vector<double> segmentDurations;                  // 各段物理时间 T_i（秒）
+        std::vector<Eigen::Matrix<double, 6, 2>> polyCoeffs;   // 各段五次多项式物理时间升幂系数 [c0..c5] x (x, y)
         int iter = 0;                       // 求解迭代次数
         double time = 0.;                   // 求解时间
         bool success = false;
+        Failure failure = Failure::None;    // 失败分类；成功时为 Failure::None
     };
 
     MinimumSnap()=default;
 
     void setCancelChecker(std::function<bool()> checker) { cancelChecker = std::move(checker); }
     bool interrupted() const;
+    [[nodiscard]] Failure getLastFailure() const { return lastFailure; }
     const std::string & getLastError() const { return lastError; }
 
     // 设置多项式阶数，稳定5阶。
@@ -234,6 +299,7 @@ public:
 protected:
     std::function<bool()> cancelChecker = []() { return false; };
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+    mutable Failure lastFailure = Failure::None;
     mutable std::string lastError;
     int order = 6;      // 阶数
     int _maxdx  = 3;    // 最大导数阶数
@@ -243,6 +309,26 @@ protected:
     mutable std::mutex mapMutex;
     double timeLimit = 1.;      // 迭代求解的时间限制，单位秒
     bool strictCollision = false; // 是否严格碰撞检测
+
+    void clearFailure() const {
+        lastFailure = Failure::None;
+        lastError.clear();
+    }
+
+    void recordFailure(Failure failure, std::string detail = {}) const {
+        lastFailure = failure;
+        lastError = std::move(detail);
+    }
+
+    [[nodiscard]] Failure interruptionFailure() const;
+
+    [[nodiscard]] SolveOutput failedOutput(Failure failure, std::string detail = {}) const {
+        recordFailure(failure, std::move(detail));
+        SolveOutput output;
+        output.success = false;
+        output.failure = failure;
+        return output;
+    }
 
     // 阶乘
     [[nodiscard]] static int factorial(int n);
@@ -277,7 +363,9 @@ protected:
     [[nodiscard]] std::pair<MatXd, MatXd> closeSolver(
         const std::vector<double>& timeAllocated,
         const std::vector<SolveInput::Item>& items,
-        bool normT
+        bool normT,
+        bool useInitAcc = false,
+        const Eigen::Vector2f& initAcc = Eigen::Vector2f::Zero()
     ) const;
 
     // 初始化x、y向量
@@ -289,7 +377,9 @@ protected:
         const std::vector<double>& timeAllocated,
         const std::vector<SolveInput::Item>& items,
         const std::vector<std::array<float, 4>>& corridor,
-        bool normT
+        bool normT,
+        bool useInitAcc = false,
+        const Eigen::Vector2f& initAcc = Eigen::Vector2f::Zero()
     ) const;
 
     // OSQP迭代后端：发生碰撞时插入Item或收缩自动走廊，保留已有Item的约束。
@@ -299,7 +389,9 @@ protected:
         float maxCorridorRange,
         float corridorShrink,
         int maxIter,
-        bool normT
+        bool normT,
+        bool useInitAcc = false,
+        const Eigen::Vector2f& initAcc = Eigen::Vector2f::Zero()
     );
 
     // 闭式求解后端（无走廊）
@@ -307,7 +399,9 @@ protected:
         const std::vector<double>& timeAllocated,
         const std::vector<SolveInput::Item>& items,
         int maxIter,
-        bool normT
+        bool normT,
+        bool useInitAcc = false,
+        const Eigen::Vector2f& initAcc = Eigen::Vector2f::Zero()
     );
 };
 
