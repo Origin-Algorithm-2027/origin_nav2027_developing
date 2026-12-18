@@ -16,6 +16,7 @@ mat_out.txt
 imu.txt
 dbg.txt
 pos_log.txt
+log_time.txt
 
 pose.txt
 *.pcd_db/

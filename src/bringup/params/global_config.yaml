@@ -1,5 +1,5 @@
 # Global configuration parameters for the robot system
-sim: false  # true: Gazebo 仿真模式; false: 实车模式
+sim: true   # true: Gazebo 仿真模式; false: 实车模式
 
 self_color: red
 use_fake_referee: false

@@ -15,6 +15,7 @@
 # 使用独立代价地图快照客户端启动执行器
 
 import os
+import yaml
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -29,6 +30,16 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 def generate_launch_description():
     bringup_dir = get_package_share_directory('bringup')
+    global_config_path = os.path.join(bringup_dir, 'params', 'global_config.yaml')
+    is_sim = False
+    if os.path.exists(global_config_path):
+        with open(global_config_path, 'r') as f:
+            global_params = yaml.safe_load(f) or {}
+        is_sim = bool(global_params.get('sim', False))
+    sim_str = 'true' if is_sim else 'false'
+    default_params_file = os.path.join(
+        bringup_dir, 'params', 'params_sim.yaml' if is_sim else 'params.yaml'
+    )
 
     namespace = LaunchConfiguration('namespace')
     use_sim_time = LaunchConfiguration('use_sim_time')
@@ -52,12 +63,12 @@ def generate_launch_description():
 
     declare_use_sim_time_cmd = DeclareLaunchArgument(
         'use_sim_time',
-        default_value='true',
+        default_value=sim_str,
         description='Use simulation clock if true')
 
     declare_params_file_cmd = DeclareLaunchArgument(
         'params_file',
-        default_value=os.path.join(bringup_dir, 'params', 'params.yaml'),
+        default_value=default_params_file,
         description='Full path to the navigation parameters file')
 
     declare_topology_file_cmd = DeclareLaunchArgument(

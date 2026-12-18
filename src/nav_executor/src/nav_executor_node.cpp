@@ -413,37 +413,21 @@ public:
         topology_global_planner::TopologyPlan path;
         bool used_regional_l2 = false;
         bool used_local_window = false;
-        if (request.scope == PlanningScope::REGIONAL_L2 && request.base_plan) {
-          try {
+        if (request.scope == PlanningScope::CONNECTOR_RETREAT && request.retreat_connector) {
+          path = planner_->planConnectorRetreat(start, *request.retreat_connector, timed_cancel);
+        } else if (request.scope == PlanningScope::REGIONAL_L2 && request.base_plan) {
+          const auto & base = *request.base_plan;
+          if (nextConnectorBlocked(base, request.base_segment_index, snapshot_, path_clearance_)) {
+            RCLCPP_INFO(get_logger(), "通道 %s 受阻，重新搜索 L1 拓扑",
+              base.segments[request.base_segment_index + 1].connector_id.c_str());
+            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
+          } else {
             auto regional = planner_->planWithinRegion(
               *request.base_plan, request.base_segment_index, start, request.goal,
               request.regional_options, timed_cancel);
             path = std::move(regional.plan);
             used_regional_l2 = true;
             used_local_window = regional.used_local_window;
-          } catch (const topology_global_planner::grid::StartBlocked &) {
-            throw;
-          } catch (const PlanningException & e) {
-            if (e.failure == PlanningFailure::CANCELLED ||
-                e.failure == PlanningFailure::TIMEOUT ||
-                e.failure == PlanningFailure::MAP_UNAVAILABLE)
-            {
-              throw;
-            }
-            // L2 区域搜索无解时逐级升级至 L1 全局拓扑重选 Connector
-            RCLCPP_INFO(get_logger(), "L2 区域重规划无解，升级 L1 全局拓扑：%s", e.what());
-            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
-          } catch (const topology_global_planner::PlanningError & e) {
-            if (e.kind == topology_global_planner::PlanningErrorKind::CANCELLED ||
-                e.kind == topology_global_planner::PlanningErrorKind::MAP_UNAVAILABLE)
-            {
-              throw;
-            }
-            RCLCPP_INFO(get_logger(), "L2 区域重规划无解，升级 L1 全局拓扑：%s", e.what());
-            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
-          } catch (const std::exception & e) {
-            RCLCPP_INFO(get_logger(), "L2 区域重规划异常，升级 L1 全局拓扑：%s", e.what());
-            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
           }
         } else {
           path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
@@ -468,7 +452,8 @@ public:
           std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - began).count();
         RCLCPP_INFO(get_logger(),
           "%s搜索完成：路径版本=%lu，起点=(%.3f, %.3f)，目标=(%.3f, %.3f)，地图版本=%lu，耗时=%.2f毫秒",
-          used_regional_l2 ? (used_local_window ? "L2局部窗口" : "L2区域") : "L1全局拓扑",
+          request.scope == PlanningScope::CONNECTOR_RETREAT ? "通道退回" :
+          (used_regional_l2 ? (used_local_window ? "L2局部窗口" : "L2区域") : "L1全局拓扑"),
           request.identity.plan_generation, start.pose.position.x, start.pose.position.y,
           request.goal.pose.position.x, request.goal.pose.position.y, output.map_version,
           frontend_ms);
@@ -772,11 +757,9 @@ public:
             if (failure_kind == PlanningFailure::TIMEOUT) {
               recordRollingRejection("timeout");
             }
-            if (failure_kind == PlanningFailure::START_BLOCKED &&
-                get_parameter("recovery.enabled").as_bool())
-            {
-              RCLCPP_WARN(get_logger(), "行进间动态重规划发现起点受阻，转入 Recovery");
-              requestRecovery(tasks_.identity());
+            if (failure_kind == PlanningFailure::START_BLOCKED) {
+              // 未来锚点受阻只说明旧轨不可继续，实际起点由停车重规划重新观测。
+              handleReplanEvent({tasks_.identity(), ReplanReason::PATH_BLOCKED}, now);
             }
           }
         } else {
@@ -875,7 +858,9 @@ public:
       // 静态地图常早于定位就绪；尚无机器人 TF 时保留目标等待，不消耗规划重试。
       const bool planning_ready = ready_.load() && pose_available && costmap_->isCurrent();
       // 起点碰撞或脱困后原目标仍规划不通，输入就绪后进入 Escape。
-      if (tasks_.state() == TaskState::RECOVERY_PENDING && planning_ready) {
+      if (tasks_.state() == TaskState::RECOVERY_PENDING && planning_ready &&
+          tasks_.canRetryRecovery(now))
+      {
         RCLCPP_WARN(get_logger(), "规划受阻，尝试 Recovery：%s", tasks_.error().c_str());
         requestRecovery(tasks_.identity());
       }
@@ -883,6 +868,7 @@ public:
       const auto state_before_request = tasks_.state();
 
       if (auto request = tasks_.nextRequest(planning_ready, now, pose, connector_entry_clearance_)) {
+        request->regional_options = regional_options_;
         worker_->submit(std::move(*request));
         publishTask();
       } else if (tasks_.state() != state_before_request) {
@@ -907,8 +893,12 @@ public:
       },
       
       [this](PlanIdentity identity, const std::string & error, ExecutionFailure kind) {
-        if (kind == ExecutionFailure::MPC_PREDICTION_COLLISION) {
-          RCLCPP_WARN(get_logger(), "MPC 预测碰撞，触发全局重规划：%s", error.c_str());
+        // 有限时域无解与当前车体被困是两种不同的失败。停车后从实测位姿重新规划，
+        // 由规划起点检查处理真实接触，避免在空旷区域直接执行脱困位移。
+        if (kind == ExecutionFailure::MPC_PREDICTION_COLLISION ||
+            kind == ExecutionFailure::CONTROLLER_INFEASIBLE)
+        {
+          RCLCPP_WARN(get_logger(), "MPC 无安全可执行轨迹，触发停车重规划：%s", error.c_str());
 
           ReplanEvent event;
           event.identity = identity;
@@ -926,9 +916,8 @@ public:
           return;
         }
 
-        if ((kind == ExecutionFailure::CONTROLLER_INFEASIBLE ||
-             kind == ExecutionFailure::CONNECTOR_TRAVERSAL_INTERRUPTED) && requestRecovery(identity)) {
-            return;
+        if (kind == ExecutionFailure::CONNECTOR_TRAVERSAL_INTERRUPTED && requestRecovery(identity)) {
+          return;
         }
 
         if (tasks_.terminalFailure(identity, error)) {
@@ -939,6 +928,10 @@ public:
       [this](PlanIdentity identity) {
         if (tasks_.executionSucceeded(identity)) {
           monitor_->reset();
+          if (tasks_.state() == TaskState::WAITING_FOR_MAP) {
+            worker_->invalidate(tasks_.generation());
+            RCLCPP_INFO(get_logger(), "已退回通道起点，重新规划前往原目标");
+          }
           publishTask();
         }
       },
@@ -976,6 +969,10 @@ public:
             // 机构区域退出只影响低头指令，任务仍继续同一目标，等待新路径接管。
             RCLCPP_INFO(get_logger(), "Recovery 已停稳，保留目标编号=%lu，重新规划并继续导航",
               static_cast<unsigned long>(tasks_.identity().goal_id));
+          } else if (tasks_.isRetreatingConnector()) {
+            RCLCPP_WARN(get_logger(),
+              "通道内 Recovery 连续 3 次失败，开始规划退回进入通道的起点：%s",
+              tasks_.retreatingConnector()->connector_id.c_str());
           }
           publishTask();
         }
@@ -1259,7 +1256,15 @@ private:
     if (!tasks_.beginRecovery(identity, TaskManager::Clock::now(),
       static_cast<int>(get_parameter("recovery.max_attempts").as_int())))
     {
-      executor_->stop("Recovery 连续尝试次数耗尽");
+      if (tasks_.isRetreatingConnector()) {
+        executor_->stop("通道内 Recovery 连续失败，退回通道起点");
+        worker_->invalidate(tasks_.generation());
+        RCLCPP_WARN(get_logger(),
+          "通道内 Recovery 连续 3 次失败，开始规划退回进入通道的起点：%s",
+          tasks_.retreatingConnector()->connector_id.c_str());
+      } else {
+        executor_->stop("Recovery 连续尝试次数耗尽");
+      }
       publishTask();
       return false;
     }
@@ -1376,6 +1381,15 @@ private:
       return;
     }
     
+    // 零平移指令不控制独立巡航的底盘转速。停车阶段同步发送底盘协议的整车停车命令。
+    if (executor_ && executor_->recoveryBraking()) {
+      rm_interfaces::msg::GimbalRegionCmd stop;
+      stop.chassis_mode = 1;
+      stop.pass_special_region = 0;
+      stop.pass_region_angle = 500.0;
+      align_pub_->publish(stop);
+      return;
+    }
     if (pose == nullptr) {
       connector_->localizationLost();
       return;

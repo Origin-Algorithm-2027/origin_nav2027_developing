@@ -97,6 +97,14 @@ public:
       return false;
     });
 
+  // 通道内连续脱困失败后，沿通道或入口区域规划返回进入通道的起点 wait_pose。
+  TopologyPlan planConnectorRetreat(
+    const geometry_msgs::msg::PoseStamped & start,
+    const Segment & connector,
+    std::function<bool()> cancel_checker = []() {
+      return false;
+    });
+
   // 复用当前拓扑配置复检平滑结果，不重新搜索或改变通道选择。
   bool validateSmoothedPlan(const TopologyPlan & reference, const TopologyPlan & candidate) const;
 

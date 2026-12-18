@@ -118,7 +118,8 @@ struct ReplanEvent
 enum class PlanningScope
 {
   GLOBAL_L1,
-  REGIONAL_L2
+  REGIONAL_L2,
+  CONNECTOR_RETREAT
 };
 
 // 热切轨未来锚点：统一使用 ROS 时钟纳秒戳与 map 系二维运动状态
@@ -141,6 +142,7 @@ struct PlanningRequest
   PlanningScope scope{PlanningScope::GLOBAL_L1};
   geometry_msgs::msg::PoseStamped goal;
   std::optional<topology_global_planner::Segment> active_connector;
+  std::optional<topology_global_planner::Segment> retreat_connector;
   std::optional<ReplanAnchor> anchor;
   std::optional<topology_global_planner::TopologyPlan> base_plan;
   size_t base_segment_index{0};
@@ -195,6 +197,12 @@ public:
   bool executionFailed(PlanIdentity identity, const std::string & error, Clock::time_point now);
   bool beginRecovery(PlanIdentity identity, Clock::time_point now, int max_attempts);
   bool finishRecovery(PlanIdentity identity, bool success, const std::string & error, Clock::time_point now);
+  bool canRetryRecovery(Clock::time_point now) const;
+  bool isRetreatingConnector() const {return retreating_connector_.has_value();}
+  const std::optional<topology_global_planner::Segment> & retreatingConnector() const
+  {
+    return retreating_connector_;
+  }
   bool terminalFailure(PlanIdentity identity, const std::string & error);
   bool recoveryConfirmed(PlanIdentity identity) const;
   bool confirmRecoveryProgress(Clock::time_point now, double stable_time, double minimum_progress);
@@ -288,9 +296,15 @@ public:
 private:
   uint64_t nextGeneration() {return ++next_generation_;}
   void resetProgress();
+  void saveRegionalPlan();
+  bool resetForReplan(bool reset_attempts);
+  std::optional<topology_global_planner::TopologyPlan> regional_plan_;
+  size_t regional_index_{0};
+  bool startConnectorRetreat(Clock::time_point now);
   double goal_tolerance_;
   Clock::duration retry_delay_;
   Clock::time_point retry_at_{};
+  Clock::time_point recovery_retry_at_{};
   Clock::duration replan_cooldown_;
   Clock::duration local_replan_cooldown_;
   Clock::duration mpc_collision_replan_delay_;
@@ -307,6 +321,7 @@ private:
   Clock::time_point avoidance_side_locked_at_{};
   uint64_t replan_count_{0};
   unsigned int recovery_attempts_{0};
+  int max_recovery_attempts_{3};
   unsigned int planning_failures_{0};
   unsigned int max_planning_failures_{3};
   unsigned int transient_planning_failures_{0};
@@ -328,6 +343,9 @@ private:
 
   // 更换目标、取消任务和规划重试时保留已承诺的通道
   std::optional<topology_global_planner::Segment> active_connector_;
+  // 记录进入过的通道及退回状态，供连续脱困失败后先退回通道入口再重新规划
+  std::optional<topology_global_planner::Segment> entered_connector_;
+  std::optional<topology_global_planner::Segment> retreating_connector_;
   std::string error_;
 };
 

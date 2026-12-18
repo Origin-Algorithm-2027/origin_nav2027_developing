@@ -532,4 +532,138 @@ RegionalPlanResult TopologyGlobalPlanner::planWithinRegion(
   }
   return output;
 }
+
+TopologyPlan TopologyGlobalPlanner::planConnectorRetreat(
+  const geometry_msgs::msg::PoseStamped & start,
+  const Segment & connector,
+  std::function<bool()> cancel_checker)
+{
+  if (!grid_planner_) {
+    throw std::runtime_error("栅格规划器尚未初始化");
+  }
+  if (connector.type != SegmentType::CONNECTOR) {
+    throw std::invalid_argument("planConnectorRetreat 需要 CONNECTOR 分段");
+  }
+
+  grid_planner_->beginRequest();
+  struct RequestScope
+  {
+    grid::GridPlanner & planner;
+    ~RequestScope() {planner.endRequest();}
+  } scope{*grid_planner_};
+
+  cancel_checker_ = cancel_checker ? std::move(cancel_checker) : []() {
+    return false;
+  };
+  const auto start_global = normalizePoseFrame(start);
+  const auto wait_global = normalizePoseFrame(connector.wait_pose);
+  const auto exit_global = normalizePoseFrame(connector.exit_pose);
+
+  const auto & wait = wait_global.pose.position;
+  const auto & exit = exit_global.pose.position;
+  const double length = std::hypot(exit.x - wait.x, exit.y - wait.y);
+  if (!std::isfinite(length) || length <= 1e-6) {
+    throw std::runtime_error("通道退回规划失败：通道长度无效");
+  }
+
+  const double ux = (exit.x - wait.x) / length;
+  const double uy = (exit.y - wait.y) / length;
+  const double progress =
+    (start_global.pose.position.x - wait.x) * ux +
+    (start_global.pose.position.y - wait.y) * uy;
+
+  // 退回朝向指向通道入口方向；优先回到通道起点 wait_pose，若入口正上方被占则退到入口外侧安全处。
+  const double retreat_yaw = std::atan2(-uy, -ux);
+  std::vector<geometry_msgs::msg::PoseStamped> candidates;
+  auto primary = wait_global;
+  setYaw(primary, retreat_yaw);
+  candidates.push_back(primary);
+
+  auto outer = wait_global;
+  outer.pose.position.x = wait.x - ux * connector_entry_clearance_;
+  outer.pose.position.y = wait.y - uy * connector_entry_clearance_;
+  setYaw(outer, retreat_yaw);
+  candidates.push_back(outer);
+
+  const bool inside_connector = progress > 0.05;
+  const double half_width = std::max(connector.corridor_half_width, connector_path_half_width_);
+  const double backward_margin = std::max(connector_entry_clearance_, 0.8);
+  const double forward_margin = std::max(connector_entry_clearance_, progress - length + 0.2);
+
+  std::string last_error;
+  for (const auto & target : candidates) {
+    if (cancel_checker_()) {
+      throw PlanningError(PlanningErrorKind::CANCELLED, "规划任务已撤销");
+    }
+    try {
+      if (inside_connector) {
+        const auto & tw = exit_global.pose.position;
+        const auto & te = target.pose.position;
+        const double seg_len = std::hypot(te.x - tw.x, te.y - tw.y);
+        const double rux = (te.x - tw.x) / seg_len;
+        const double ruy = (te.y - tw.y) / seg_len;
+        const Point2D strip_begin{tw.x - rux * forward_margin, tw.y - ruy * forward_margin};
+        const Point2D strip_end{te.x + rux * backward_margin, te.y + ruy * backward_margin};
+
+        auto path = makeInnerPlannerPath(start_global, target, grid::GoalPolicy::EXACT,
+          [this, &strip_begin, &strip_end, half_width](const auto & candidate) {
+            if (!use_topology_) {return true;}
+            return pathInsideConnectorStrip(candidate, strip_begin, strip_end, half_width);
+          });
+        if (path.poses.empty()) {
+          throw grid::SegmentInfeasible("通道退回路径为空");
+        }
+        Segment seg;
+        seg.type = SegmentType::CONNECTOR;
+        seg.connector_id = connector.connector_id;
+        seg.action = connector.action;
+        seg.from_region = connector.to_region;
+        seg.to_region = connector.from_region;
+        seg.corridor_half_width = half_width;
+        seg.wait_pose = exit_global;
+        seg.exit_pose = target;
+        seg.path = std::move(path);
+
+        TopologyPlan plan;
+        plan.full_path = seg.path;
+        plan.segments.push_back(std::move(seg));
+        return plan;
+      }
+
+      auto path = makeInnerPlannerPath(start_global, target, grid::GoalPolicy::EXACT,
+        [this, &connector](const auto & candidate) {
+          if (!use_topology_ || connector.from_region.empty()) {return true;}
+          return pathInsideRegionWithTolerance(
+            candidate, connector.from_region, region_constraint_tolerance_);
+        });
+      if (path.poses.empty()) {
+        throw grid::SegmentInfeasible("通道入口外退回路径为空");
+      }
+      Segment seg;
+      seg.type = SegmentType::NORMAL;
+      seg.region_id = connector.from_region;
+      seg.path = std::move(path);
+
+      TopologyPlan plan;
+      plan.full_path = seg.path;
+      plan.segments.push_back(std::move(seg));
+      return plan;
+    } catch (const grid::StartBlocked &) {
+      throw;
+    } catch (const PlanningError & e) {
+      if (e.kind == PlanningErrorKind::CANCELLED ||
+          e.kind == PlanningErrorKind::MAP_UNAVAILABLE)
+      {
+        throw;
+      }
+      last_error = e.what();
+    } catch (const std::exception & e) {
+      last_error = e.what();
+    }
+  }
+
+  throw PlanningError(
+    PlanningErrorKind::GOAL_UNREACHABLE,
+    last_error.empty() ? "无法规划退回通道起点" : last_error);
+}
 }

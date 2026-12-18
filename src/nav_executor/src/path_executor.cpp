@@ -1500,6 +1500,13 @@ std::shared_ptr<const minco_controller::TimedTrajectory> PathExecutor::activeTim
   return impl_->controller_.activeTimedTrajectory();
 }
 
+bool PathExecutor::recoveryBraking() const
+{
+  return impl_->recovery_phase_ == Impl::RecoveryPhase::STOPPING ||
+         impl_->recovery_phase_ == Impl::RecoveryPhase::FINISHING ||
+         (impl_->recovery_phase_ == Impl::RecoveryPhase::MOVING && impl_->recovery_overspeed_since_);
+}
+
 double PathExecutor::measuredSpeed() const
 {
   return impl_->last_measured_speed_;

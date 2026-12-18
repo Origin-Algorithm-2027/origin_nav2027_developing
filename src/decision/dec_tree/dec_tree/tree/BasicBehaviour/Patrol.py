@@ -140,7 +140,7 @@ class Patrol(py_trees.behaviour.Behaviour):
         # 正常到达目标后等待
         elif self.blackboard.nav_status == NAV_STATUS.SUCCEEDED :
             self.waiting = True
-            tmp = 1.0
+            tmp = 0.5
             self.wait_until = time.time() + tmp
     
         # 默认情况：发送当前目标点

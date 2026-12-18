@@ -182,5 +182,52 @@ TEST_F(Fallback, ParallelConnectors)
   update({c4});
   EXPECT_EQ(route(plan()), "P");
 }
+
+TEST_F(Fallback, RegionDetourKeepsSelectedTunnel)
+{
+  auto config = layout(1);
+  for (int i = 1; i <= 2; ++i) {
+    auto alternative = YAML::Clone(config["connectors"][3]);
+    alternative["id"] = "P" + std::to_string(i);
+    alternative["cost"] = i + 1;
+    alternative["portal"]["end"]["y"] = 1.0 + 0.6 * i;
+    alternative["portal"]["start"]["y"] = 1.0 + 0.6 * i;
+    config["connectors"].push_back(alternative);
+  }
+  start = pose(-2.0, 1.0);
+  init(config);
+  update({c4});
+  const auto selected = plan();
+  ASSERT_EQ(route(selected), "P1");
+  // 新快照只观测到区域内障碍。全局搜索会重新选择 C4，区域绕行必须保持 P1。
+  update({{-1.2, 1.3}});
+  ASSERT_EQ(route(plan()), "C4");
+  const auto local = planner.planWithinRegion(selected, 0, start, goal);
+  EXPECT_EQ(route(local.plan), "P1");
+  EXPECT_NE(local.plan.segments.front().path.poses, selected.segments.front().path.poses);
+}
+
+TEST_F(Fallback, RetreatFromBlockedConnectorAndReplan)
+{
+  init(layout(1));
+  update({});
+  auto initial = plan();
+  ASSERT_EQ(route(initial), "C4");
+  const auto & conn = initial.segments.at(1);
+
+  // 机器人已进入 C4 中段，C4 出口侧被堵死：应能规划退回 C4 入口 wait_pose。
+  update({{0.35, 1.0}});
+  const auto inside_c4 = pose(0.0, 1.0);
+  const auto retreat = planner.planConnectorRetreat(inside_c4, conn);
+  ASSERT_EQ(retreat.segments.size(), 1u);
+  EXPECT_EQ(retreat.segments.front().type, SegmentType::CONNECTOR);
+  EXPECT_EQ(retreat.segments.front().connector_id, "C4");
+  EXPECT_NEAR(retreat.full_path.poses.back().pose.position.x, conn.wait_pose.pose.position.x, 1e-4);
+  EXPECT_NEAR(retreat.full_path.poses.back().pose.position.y, conn.wait_pose.pose.position.y, 1e-4);
+
+  // 退回到入口 wait_pose 后，清空 active_connector 重新规划应自动绕走 C1C2C3。
+  const auto rerouted = planner.plan(conn.wait_pose, goal, std::nullopt);
+  EXPECT_EQ(route(rerouted), "C1C2C3");
+}
 }  // namespace
 }  // namespace topology_global_planner
