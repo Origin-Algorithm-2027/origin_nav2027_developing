@@ -103,6 +103,8 @@ topology_planner:
       region_boundary_tolerance: 0.03
       region_constraint_tolerance: 0.15
       transform_tolerance: 0.1
+      connector_blocked_memory_s: 4.5
+      connector_blocked_penalty: 100.0
       grid:
         tolerance: 0.2
         use_astar: false

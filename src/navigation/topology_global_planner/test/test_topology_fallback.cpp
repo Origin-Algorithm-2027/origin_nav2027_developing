@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <unistd.h>
 
 #include "map_server/costmap_generator.hpp"
@@ -63,7 +65,7 @@ protected:
     view = map_server::MapView(statics, m);
   }
 
-  void init(YAML::Node config)
+  void init(YAML::Node config, double blocked_memory_s = 0.0, double blocked_penalty = 100.0)
   {
     auto file = std::filesystem::current_path() /
       ("topology_test_" + std::to_string(getpid()) + ".yaml");
@@ -71,6 +73,10 @@ protected:
     auto node = std::make_shared<rclcpp::Node>("topology_fallback_test");
     node->declare_parameter("TopoPlanner.topology_yaml", file.string());
     node->declare_parameter("TopoPlanner.grid.use_astar", true);
+    if (blocked_memory_s > 0.0) {
+      node->declare_parameter("TopoPlanner.connector_blocked_memory_s", blocked_memory_s);
+      node->declare_parameter("TopoPlanner.connector_blocked_penalty", blocked_penalty);
+    }
     planner.initialize(node, std::make_shared<tf2_ros::Buffer>(node->get_clock()),
       &view, "map", "base_link", "TopoPlanner", 0.15);
     std::filesystem::remove(file);
@@ -228,6 +234,49 @@ TEST_F(Fallback, RetreatFromBlockedConnectorAndReplan)
   // 退回到入口 wait_pose 后，清空 active_connector 重新规划应自动绕走 C1C2C3。
   const auto rerouted = planner.plan(conn.wait_pose, goal, std::nullopt);
   EXPECT_EQ(route(rerouted), "C1C2C3");
+}
+
+TEST_F(Fallback, BlockedConnectorMemoryPreventsC2C3PingPongAndExpires)
+{
+  auto config = YAML::Load(R"(
+regions:
+  - {id: R1, name: R1, polygon: [{x: -3, y: -3}, {x: 0, y: -3}, {x: 0, y: 3}, {x: -3, y: 3}]}
+  - {id: R2, name: R2, polygon: [{x: 0, y: -3}, {x: 3, y: -3}, {x: 3, y: 3}, {x: 0, y: 3}]}
+connectors:
+  - {id: C1, from: R1, to: R2, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: -0.4, y: 2.0}, end: {x: 0.4, y: 2.0}}}
+  - {id: C2, from: R1, to: R2, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: -0.4, y: 0.0}, end: {x: 0.4, y: 0.0}}}
+  - {id: C3, from: R1, to: R2, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: -0.4, y: -1.2}, end: {x: 0.4, y: -1.2}}}
+)");
+  start = pose(-1.5, 0.0);
+  goal = pose(1.5, 0.0);
+  init(config, 0.25, 100.0);
+
+  // 初始最近通道为 C2。
+  update({});
+  EXPECT_EQ(route(plan()), "C2");
+
+  // C2 被堵 -> 改走次近的 C3，并记录 C2 短期受阻记忆。
+  update({{-0.4, 0.0}});
+  EXPECT_EQ(route(plan()), "C3");
+
+  // 模拟离开 C2 雷达视野导致 C2 障碍从 1 s 记忆地图消失，同时在 C3 处发现 C3 被堵：
+  // 由于 C2 仍在短期受阻记忆窗内，不应来回乒乓选回 C2，而应直接绕走远路 C1。
+  update({{-0.4, -1.2}});
+  EXPECT_EQ(route(plan()), "C1");
+
+  // 若 C3 与 C1 同时被堵而 C2 实际已清空，软代价惩罚允许优雅回退到最早受阻的 C2，而非直接无解。
+  update({{-0.4, -1.2}, {-0.4, 2.0}});
+  EXPECT_EQ(route(plan()), "C2");
+
+  // 重新记录 C2 受阻并等待记忆窗口超时后，应恢复优先选择 C2。
+  update({{-0.4, 0.0}});
+  EXPECT_EQ(route(plan()), "C3");
+  update({});
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  EXPECT_EQ(route(plan()), "C2");
 }
 }  // namespace
 }  // namespace topology_global_planner

@@ -82,6 +82,8 @@ void TopologyGlobalPlanner::initialize(rclcpp::Node::SharedPtr node,
   declare("region_constraint_tolerance", rclcpp::ParameterValue(0.15));
   declare("connector_path_half_width", rclcpp::ParameterValue(0.8));
   declare("connector_entry_clearance", rclcpp::ParameterValue(0.5));
+  declare("connector_blocked_memory_s", rclcpp::ParameterValue(0.0));
+  declare("connector_blocked_penalty", rclcpp::ParameterValue(100.0));
 
   // 栅格规划参数
   declare("grid.tolerance", rclcpp::ParameterValue(0.2));
@@ -98,12 +100,17 @@ void TopologyGlobalPlanner::initialize(rclcpp::Node::SharedPtr node,
   node_->get_parameter(name_ + ".region_constraint_tolerance", region_constraint_tolerance_);
   node_->get_parameter(name_ + ".connector_path_half_width", connector_path_half_width_);
   node_->get_parameter(name_ + ".connector_entry_clearance", connector_entry_clearance_);
+  node_->get_parameter(name_ + ".connector_blocked_memory_s", connector_blocked_memory_s_);
+  node_->get_parameter(name_ + ".connector_blocked_penalty", connector_blocked_penalty_);
   if (!std::isfinite(connector_entry_clearance_) || connector_entry_clearance_ <= 0.0 ||
       !std::isfinite(connector_path_half_width_) || connector_path_half_width_ <= 0.0 ||
-      !std::isfinite(region_constraint_tolerance_) || region_constraint_tolerance_ < 0.0)
+      !std::isfinite(region_constraint_tolerance_) || region_constraint_tolerance_ < 0.0 ||
+      !std::isfinite(connector_blocked_memory_s_) || connector_blocked_memory_s_ < 0.0 ||
+      !std::isfinite(connector_blocked_penalty_) || connector_blocked_penalty_ < 0.0)
   {
-    throw std::invalid_argument("拓扑通道宽度或区域容差无效");
+    throw std::invalid_argument("拓扑通道宽度、区域容差或通道受阻记忆参数无效");
   }
+  blocked_connectors_.clear();
 
   grid::GridPlanner::Options options;
   options.clearance_radius = clearance_radius;
@@ -141,6 +148,119 @@ TopologyGlobalPlanner::~TopologyGlobalPlanner()
 {
   current_region_timer_.reset();
   grid_planner_.reset();
+}
+
+double TopologyGlobalPlanner::currentMemoryTimeSec()
+{
+  bool use_ros_clock = false;
+  double now_s = 0.0;
+  if (clock_) {
+    const auto ros_now = clock_->now();
+    if (ros_now.nanoseconds() > 0) {
+      use_ros_clock = true;
+      now_s = ros_now.seconds();
+    }
+  }
+  if (!use_ros_clock) {
+    now_s = std::chrono::duration<double>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+  if (!blocked_connectors_.empty() && use_ros_clock != memory_using_ros_clock_) {
+    blocked_connectors_.clear();
+  }
+  memory_using_ros_clock_ = use_ros_clock;
+  return now_s;
+}
+
+void TopologyGlobalPlanner::pruneBlockedConnectorMemory(double now_s)
+{
+  if (connector_blocked_memory_s_ <= 0.0 || !std::isfinite(now_s)) {
+    blocked_connectors_.clear();
+    return;
+  }
+  for (auto it = blocked_connectors_.begin(); it != blocked_connectors_.end(); ) {
+    const double age = now_s - it->second;
+    // 时钟回跳（例如仿真重置）或超过短期记忆窗口时清理记录。
+    if (age < 0.0) {
+      blocked_connectors_.clear();
+      return;
+    }
+    if (age >= connector_blocked_memory_s_) {
+      it = blocked_connectors_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void TopologyGlobalPlanner::recordBlockedDirectedConnector(int directed_id, double now_s)
+{
+  if (connector_blocked_memory_s_ <= 0.0 || connector_blocked_penalty_ <= 0.0 ||
+      directed_id < 0 || static_cast<size_t>(directed_id / 2) >= connectors_.size() ||
+      !std::isfinite(now_s))
+  {
+    return;
+  }
+  blocked_connectors_[directed_id] = now_s;
+}
+
+double TopologyGlobalPlanner::connectorBlockedPenalty(int directed_id, double now_s) const
+{
+  if (connector_blocked_memory_s_ <= 0.0 || connector_blocked_penalty_ <= 0.0 ||
+      !std::isfinite(now_s))
+  {
+    return 0.0;
+  }
+  const auto it = blocked_connectors_.find(directed_id);
+  if (it == blocked_connectors_.end()) {
+    return 0.0;
+  }
+  const double age = now_s - it->second;
+  if (age < 0.0 || age >= connector_blocked_memory_s_) {
+    return 0.0;
+  }
+  // 软代价惩罚区间为 [0.5 * P, P]：窗口内始终高于未受阻绕行边，同时随时间衰减，
+  // 使得当所有通道均近期受阻时优先回退尝试最早受阻的通道，而非直接无解。
+  const double remaining_ratio =
+    std::clamp((connector_blocked_memory_s_ - age) / connector_blocked_memory_s_, 0.0, 1.0);
+  return connector_blocked_penalty_ * (0.5 + 0.5 * remaining_ratio);
+}
+
+void TopologyGlobalPlanner::markConnectorBlocked(
+  const std::string & connector_id,
+  const std::string & from_region,
+  const std::string & to_region)
+{
+  if (connector_blocked_memory_s_ <= 0.0 || connector_blocked_penalty_ <= 0.0 ||
+      connector_id.empty())
+  {
+    return;
+  }
+  const double now_s = currentMemoryTimeSec();
+  pruneBlockedConnectorMemory(now_s);
+  for (size_t i = 0; i < connectors_.size(); ++i) {
+    const auto & c = connectors_[i];
+    if (c.id != connector_id) {
+      continue;
+    }
+    const bool forward = (c.from == from_region && c.to == to_region);
+    const bool reverse = (c.mode == "two_way" && c.to == from_region && c.from == to_region);
+    if (forward) {
+      recordBlockedDirectedConnector(directedId(static_cast<int>(i), true), now_s);
+      RCLCPP_INFO(logger_, "记录通道 %s(%s->%s) 受阻记忆，窗口=%.1fs",
+        connector_id.c_str(), from_region.c_str(), to_region.c_str(), connector_blocked_memory_s_);
+    } else if (reverse) {
+      recordBlockedDirectedConnector(directedId(static_cast<int>(i), false), now_s);
+      RCLCPP_INFO(logger_, "记录通道 %s(%s->%s) 受阻记忆，窗口=%.1fs",
+        connector_id.c_str(), from_region.c_str(), to_region.c_str(), connector_blocked_memory_s_);
+    }
+    break;
+  }
+}
+
+void TopologyGlobalPlanner::clearBlockedConnectorMemory()
+{
+  blocked_connectors_.clear();
 }
 
 void TopologyGlobalPlanner::publishCurrentRegion()
@@ -248,7 +368,9 @@ TopologyPlan TopologyGlobalPlanner::plan(const geometry_msgs::msg::PoseStamped &
   }
 
   // 所有候选共用 beginRequest 冻结的地图和调用方的总时限。
-  // 每次失败至少排除一条有向衔接或通道，绝不把排除项带到下一次请求。
+  // 单次请求内的硬排除集 blocked 仅作用于本次请求；近期受阻通道则通过时间窗软代价惩罚跨请求记忆。
+  const double memory_now_s = currentMemoryTimeSec();
+  pruneBlockedConnectorMemory(memory_now_s);
   std::set<Leg> blocked;
   std::string last_error;
   TopologyPlan suffix;
@@ -258,7 +380,8 @@ TopologyPlan TopologyGlobalPlanner::plan(const geometry_msgs::msg::PoseStamped &
       return connectors_.at(state / 2).id + (state % 2 ? "(反向)" : "(正向)");
     };
   while (true) {
-    const auto topology = searchTopology(start_region, goal_region, route_start, goal_global, blocked);
+    const auto topology = searchTopology(
+      start_region, goal_region, route_start, goal_global, blocked, memory_now_s);
     if (!topology.success) {
       if (blocked.empty()) {
         throw PlanningError(PlanningErrorKind::NO_TOPOLOGY_ROUTE, "按允许的通行方向找不到拓扑路线");
@@ -275,13 +398,25 @@ TopologyPlan TopologyGlobalPlanner::plan(const geometry_msgs::msg::PoseStamped &
     Leg leg{START, GOAL};
     try {
       suffix = makePortalOptimizedTopologyPath(route_start, goal_global, topology, leg);
+      // 规划成功并验证可通行的有向通道，主动清除其历史受阻记忆。
+      for (size_t i = 0; i < topology.connector_indices.size(); ++i) {
+        const int idx = topology.connector_indices[i];
+        const bool forward = connectors_.at(idx).from == topology.region_path[i];
+        blocked_connectors_.erase(directedId(idx, forward));
+      }
       break;
     } catch (const grid::SegmentInfeasible & error) {
       last_error = error.what();
+      if (leg.second >= 0) {
+        recordBlockedDirectedConnector(leg.second, memory_now_s);
+      }
     } catch (const grid::StartBlocked & error) {
       // 首段真实起点受阻须交回执行器恢复。后续分段的起点只是通道端点。
       if (leg.first == START) {throw;}
       last_error = error.what();
+      if (leg.first >= 0) {
+        recordBlockedDirectedConnector(leg.first, memory_now_s);
+      }
     }
     if (cancel_checker_()) {
       throw PlanningError(PlanningErrorKind::CANCELLED, "规划任务已撤销");
@@ -544,6 +679,7 @@ TopologyPlan TopologyGlobalPlanner::planConnectorRetreat(
   if (connector.type != SegmentType::CONNECTOR) {
     throw std::invalid_argument("planConnectorRetreat 需要 CONNECTOR 分段");
   }
+  markConnectorBlocked(connector.connector_id, connector.from_region, connector.to_region);
 
   grid_planner_->beginRequest();
   struct RequestScope

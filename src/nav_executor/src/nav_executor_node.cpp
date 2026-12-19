@@ -418,8 +418,11 @@ public:
         } else if (request.scope == PlanningScope::REGIONAL_L2 && request.base_plan) {
           const auto & base = *request.base_plan;
           if (nextConnectorBlocked(base, request.base_segment_index, snapshot_, path_clearance_)) {
-            RCLCPP_INFO(get_logger(), "通道 %s 受阻，重新搜索 L1 拓扑",
-              base.segments[request.base_segment_index + 1].connector_id.c_str());
+            const auto & blocked_conn = base.segments[request.base_segment_index + 1];
+            RCLCPP_INFO(get_logger(), "通道 %s 受阻，记录受阻记忆并重新搜索 L1 拓扑",
+              blocked_conn.connector_id.c_str());
+            planner_->markConnectorBlocked(
+              blocked_conn.connector_id, blocked_conn.from_region, blocked_conn.to_region);
             path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
           } else {
             auto regional = planner_->planWithinRegion(
@@ -458,7 +461,13 @@ public:
           request.goal.pose.position.x, request.goal.pose.position.y, output.map_version,
           frontend_ms);
 
-        if (!get_parameter("path_smoother.enabled").as_bool()) {
+        // 仅在当前激活段为区域 NORMAL 段时执行 Minimum Jerk 平滑；
+        // CONNECTOR 直线段、通道退回段及后续区域路径不做平滑。
+        const bool smoothable_active_normal =
+          request.scope != PlanningScope::CONNECTOR_RETREAT &&
+          !path.segments.empty() &&
+          path.segments.front().type == topology_global_planner::SegmentType::NORMAL;
+        if (!get_parameter("path_smoother.enabled").as_bool() || !smoothable_active_normal) {
           if (!pathIsClear(path.full_path, snapshot_, path_clearance_)) {
             throw PlanningException(
               PlanningFailure::INVALID_PLAN_OUTPUT, "原始路径未通过地图快照的碰撞检查");
@@ -480,7 +489,8 @@ public:
           boundary.use_init_acc = true;
           boundary.init_acc = request.anchor->acc;
         }
-        boundary.fix_end_vel = true;
+        // 仅当当前区域段直达最终目标（无下游通道）时固定终点零速；后接通道时不强制在入口刹停。
+        boundary.fix_end_vel = (path.segments.size() == 1);
         boundary.end_vel.setZero();
         boundary.locked_avoidance_side = request.locked_avoidance_side;
 

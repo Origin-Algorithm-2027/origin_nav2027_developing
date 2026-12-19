@@ -167,5 +167,114 @@ TEST(SmootherTrajectoryTest, RejectsSpacetimeCollisionWithMovingObstacle)
   EXPECT_EQ(res.failure, Failure::DYNAMIC_COLLISION);
 }
 
+TEST(SmootherTrajectoryTest, SmoothsOnlyActiveNormalSegmentAndPreservesConnectorAndDownstream)
+{
+  const auto map = makeOpenMap(260, 140);
+
+  auto makePose = [](double x, double y) {
+    geometry_msgs::msg::PoseStamped p;
+    p.header.frame_id = "map";
+    p.pose.position.x = x;
+    p.pose.position.y = y;
+    p.pose.orientation.w = 1.0;
+    return p;
+  };
+  auto makePolyline = [&](const std::vector<std::pair<double, double>> & waypoints, int steps_per_edge) {
+    nav_msgs::msg::Path path;
+    path.header.frame_id = "map";
+    for (size_t e = 0; e + 1 < waypoints.size(); ++e) {
+      const auto [x0, y0] = waypoints[e];
+      const auto [x1, y1] = waypoints[e + 1];
+      const int start_k = (e == 0) ? 0 : 1;
+      for (int k = start_k; k <= steps_per_edge; ++k) {
+        const double f = static_cast<double>(k) / static_cast<double>(steps_per_edge);
+        path.poses.push_back(makePose(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f));
+      }
+    }
+    return path;
+  };
+
+  topology_global_planner::TopologyPlan plan;
+  plan.full_path.header.frame_id = "map";
+
+  topology_global_planner::Segment seg0;
+  seg0.type = topology_global_planner::SegmentType::NORMAL;
+  seg0.region_id = "R1";
+  seg0.path = makePolyline({{1.0, 2.5}, {3.0, 2.5}, {5.0, 3.5}}, 20);
+
+  topology_global_planner::Segment conn;
+  conn.type = topology_global_planner::SegmentType::CONNECTOR;
+  conn.connector_id = "C2";
+  conn.from_region = "R1";
+  conn.to_region = "R2";
+  conn.corridor_half_width = 0.8;
+  conn.wait_pose = makePose(5.0, 3.5);
+  conn.exit_pose = makePose(7.0, 3.5);
+  conn.path = makePolyline({{5.0, 3.5}, {7.0, 3.5}}, 10);
+
+  topology_global_planner::Segment seg2;
+  seg2.type = topology_global_planner::SegmentType::NORMAL;
+  seg2.region_id = "R2";
+  seg2.path = makePolyline({{7.0, 3.5}, {9.0, 3.5}, {10.5, 5.0}}, 15);
+
+  plan.segments = {seg0, conn, seg2};
+  for (const auto & s : plan.segments) {
+    plan.full_path.poses.insert(
+      plan.full_path.poses.end(), s.path.poses.begin(), s.path.poses.end());
+  }
+
+  Config cfg;
+  cfg.enabled = true;
+  cfg.timeout = 0.5;
+  cfg.max_speed = 3.0;
+  cfg.max_acceleration = 4.5;
+  cfg.connector_speed = 1.4;
+  Smoother smoother(cfg);
+
+  const auto res = smoother.smooth(
+    plan, map, 0.20,
+    [](const topology_global_planner::TopologyPlan &) {return true;});
+
+  ASSERT_TRUE(res.smoothed) << "failure=" << failureName(res.failure) << " reason=" << res.reason;
+  EXPECT_FALSE(res.has_timed_trajectory);
+  ASSERT_EQ(res.plan.segments.size(), 3u);
+
+  // 首段 NORMAL 已平滑，且与后续 CONNECTOR 交界点精确一致
+  EXPECT_NE(res.plan.segments[0].path.poses, plan.segments[0].path.poses);
+  EXPECT_EQ(res.plan.segments[0].path.poses.front().pose, plan.segments[0].path.poses.front().pose);
+  EXPECT_EQ(res.plan.segments[0].path.poses.back().pose, plan.segments[1].path.poses.front().pose);
+
+  // CONNECTOR 直线段与下游区域段必须完全原样保留，未做平滑修改
+  EXPECT_EQ(res.plan.segments[1].path.poses, plan.segments[1].path.poses);
+  EXPECT_EQ(res.plan.segments[2].path.poses, plan.segments[2].path.poses);
+
+  // full_path 与各分段拼接严格一致
+  std::vector<geometry_msgs::msg::PoseStamped> assembled;
+  for (const auto & s : res.plan.segments) {
+    assembled.insert(assembled.end(), s.path.poses.begin(), s.path.poses.end());
+  }
+  EXPECT_EQ(res.plan.full_path.poses, assembled);
+}
+
+TEST(SmootherTrajectoryTest, SkipsSmoothingWhenLeadingSegmentIsConnector)
+{
+  const auto map = makeOpenMap(240, 120);
+  auto plan = makeStraightPlan(1.0, 3.0, 3.0, 20);
+  plan.segments.front().type = topology_global_planner::SegmentType::CONNECTOR;
+  plan.segments.front().connector_id = "C2";
+
+  Config cfg;
+  cfg.enabled = true;
+  Smoother smoother(cfg);
+
+  const auto res = smoother.smooth(
+    plan, map, 0.20,
+    [](const topology_global_planner::TopologyPlan &) {return true;});
+
+  EXPECT_FALSE(res.smoothed);
+  EXPECT_EQ(res.failure, Failure::DISABLED);
+  EXPECT_EQ(res.plan.full_path.poses, plan.full_path.poses);
+}
+
 }  // namespace
 }  // namespace minimum_jerk_smoother
