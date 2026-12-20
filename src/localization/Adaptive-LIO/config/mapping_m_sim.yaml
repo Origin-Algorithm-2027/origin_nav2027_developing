@@ -7,6 +7,7 @@ preprocess:
   sweep_cut_num: 1 # 不要动
 
 common:
+  automatic_reset: true
   # 仿真话题（实车为 /livox/imu_192_168_1_173, /livox/lidar_192_168_1_173, /livox/lidar_192_168_1_160）
   imu_topic: /livox/imu
   lid_topic: /velodyne_points
@@ -19,7 +20,7 @@ common:
   fusion_base_link_frame: base_link
   fusion_max_path_poses: 300       # 限制 odometry_path 长度，避免路径消息无限增大拖慢发布链路
   fusion_prediction_limit_s: 0.5   # 超过该时长无新 LiDAR 修正时标记为 DEGRADED
-  fusion_tf_stale_limit_s: 0.0     # 验证后可启用同一超时停止 /odom 和动态 TF（0 禁用）
+  fusion_tf_stale_limit_s: 0.5     # 超过预测窗口即停发 /odom 和动态 TF
   fusion_fault_stale_limit_s: 0.0  # 验证后可启用 LiDAR 修正或 IMU 输入超时故障（0 禁用）
   startup_timeout_seconds: 10.0   # 从节点启动到首个有效 /odom 和 TF，含一次启动重试
   imu_startup_stable_seconds: 0.25 # IMU 消息时间和接收时间均需覆盖此窗口
@@ -66,7 +67,7 @@ odometry:
   match_max_translation: 2.0 # m, same-time innovation hard bound (engineering, not calibrated)
   match_max_rotation: 1.0 # rad, same-time innovation hard bound; < pi
   max_consecutive_rejections: 0 # optional consecutive-rejection fault, enable after replay verification
-  max_uncorrected_seconds: 0.0 # optional correction-age fault, enable after replay verification
+  max_uncorrected_seconds: 2.0 # sensor time since last accepted lidar update
   geometry:
     reference_length_m: 1.0
     variance_floor: 0.00025 # normalized z variance floor; matches calibrated rotation floor

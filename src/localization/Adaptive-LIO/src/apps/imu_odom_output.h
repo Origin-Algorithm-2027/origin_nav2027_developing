@@ -57,6 +57,7 @@ public:
     void SetPredictionLimit(double seconds){if(std::isfinite(seconds) && seconds>0.0)prediction_limit_s_=seconds;}
     void SetTfStaleLimit(double seconds){if(std::isfinite(seconds) && seconds>=0.0)tf_stale_limit_s_=seconds;}
     void SetFaultStaleLimit(double seconds){if(std::isfinite(seconds) && seconds>=0.0)fault_stale_limit_s_=seconds;}
+    const std::string session_id = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     void SetStatusPublisher(const rclcpp::Publisher<std_msgs::msg::String>::SharedPtr& pub){status_pub_=pub;}
     void SetFirstPublishGuard(std::function<bool()> guard){first_publish_guard_=std::move(guard);}
     // Trace is opt-in, buffered, and flushed when the worker is stopped. The
@@ -121,6 +122,7 @@ private:
            now-last_status_<std::chrono::milliseconds(kStatusMinPeriodMs))return;
         std::ostringstream json;json<<std::setprecision(17)
             <<"{\"state\":\""<<state<<"\",\"stamp\":"<<last_stamp_
+            <<",\"session\":\""<<session_id<<"\""
             <<",\"phase\":\""<<health_.name()<<"\""
             <<",\"recovery_confirmations\":"<<health_.confirmations()
             <<",\"correction_age_s\":";
