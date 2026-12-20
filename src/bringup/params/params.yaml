@@ -96,7 +96,7 @@ nav_executor:
         confirmations: 3         # 连续多个新地图快照均判为阻塞，才触发重规划
         maximum_sample_gap: 1.0  # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
     path_smoother:
-      enabled: false            # 全路径联合 Minimum Jerk 平滑，失败安全回退
+      enabled: false            # 当前区域 FMM 路径 Minimum Jerk 平滑（不平滑 CONNECTOR 直线段与下游区域，失败安全回退）
       timeout: 0.3             # s，受全局规划总超时共同限制
       control_spacing: 0.4     # m，短共线控制点合并间距
       corridor_range: 0.4      # m，方形安全走廊最大范围
@@ -168,6 +168,8 @@ topology_planner:
       region_boundary_tolerance: 0.03       # m，识别点是否位于 Region 边界时的容差
       region_constraint_tolerance: 0.15     # m，路径区域归属复检的边界容差；不放宽障碍碰撞限制
       transform_tolerance: 0.1              # s，拓扑规划查询 TF 的等待时限
+      connector_blocked_memory_s: 4.5       # s，通道受阻短期记忆窗口（3~5s），防止离开雷达点云视野后立即回头重选刚受阻通道
+      connector_blocked_penalty: 100.0      # 通道受阻记忆窗内的拓扑边软代价惩罚（随时间衰减，全通道受阻时仍可回退最久记录）
       grid:
         tolerance: 0.2                        # m，精确目标不可达时允许选取附近可达目标的最大距离
         use_astar: true                      # 仅选择目标可达性搜索 A*/Dijkstra；路径均由 FMM 连续势场梯度提取

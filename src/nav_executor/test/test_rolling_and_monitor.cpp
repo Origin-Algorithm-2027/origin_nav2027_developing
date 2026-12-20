@@ -2,6 +2,7 @@
 #include "map_server/edt_2d.hpp"
 #include "map_server/map_view.hpp"
 #include "minco_controller/timed_trajectory.hpp"
+#include "nav_executor/path_collision.hpp"
 #include "nav_executor/route_monitor.hpp"
 #include "nav_executor/task_manager.hpp"
 
@@ -154,8 +155,8 @@ TEST(RollingAndMonitorTest, RouteMonitorUsesTimedTrajectoryForSpacetimeIntersect
   RouteMonitorConfig cfg;
   cfg.dynamic_avoidance_enabled = true;
   cfg.dynamic_lookahead_distance = 5.5;
+  cfg.dynamic_soft_margin_m = 0.20;
   cfg.ca_prediction_horizon_s = 1.5;
-  cfg.velocity_field.enabled = false;  // 关闭速度场，纯测 TimedTrajectory 时空交会判据
   RouteMonitor monitor(cfg);
 
   const auto event = monitor.observeBlocked(
@@ -164,8 +165,441 @@ TEST(RollingAndMonitorTest, RouteMonitorUsesTimedTrajectoryForSpacetimeIntersect
 
   ASSERT_TRUE(event.has_value());
   EXPECT_EQ(event->reason, ReplanReason::DYNAMIC_AVOIDANCE);
+  EXPECT_EQ(event->risk, ReplanRisk::PREDICTED_CONFLICT);
+  EXPECT_LE(event->clearance_m, 0.0);
   EXPECT_GT(event->path_distance, 2.5);  // 突破原 2.5 m 硬编码限制
   EXPECT_LT(event->path_distance, 4.0);
+}
+
+topology_global_planner::TopologyPlan makeConnectorPlan()
+{
+  topology_global_planner::TopologyPlan plan;
+  plan.full_path.header.frame_id = "map";
+
+  topology_global_planner::Segment normal;
+  normal.type = topology_global_planner::SegmentType::NORMAL;
+  normal.region_id = "R1";
+  normal.path.header.frame_id = "map";
+  normal.path.poses = {makePose(1.0, 2.0), makePose(2.0, 2.0)};
+
+  topology_global_planner::Segment conn;
+  conn.type = topology_global_planner::SegmentType::CONNECTOR;
+  conn.connector_id = "C2";
+  conn.action = "down";
+  conn.from_region = "R1";
+  conn.to_region = "R2";
+  conn.corridor_half_width = 0.8;
+  conn.wait_pose = makePose(2.0, 2.0);
+  conn.exit_pose = makePose(4.0, 2.0);
+  conn.path.header.frame_id = "map";
+  conn.path.poses = {makePose(2.0, 2.0), makePose(3.0, 2.0), makePose(4.0, 2.0)};
+
+  topology_global_planner::Segment tail;
+  tail.type = topology_global_planner::SegmentType::NORMAL;
+  tail.region_id = "R2";
+  tail.path.header.frame_id = "map";
+  tail.path.poses = {makePose(4.0, 2.0), makePose(6.0, 2.0)};
+
+  plan.full_path.poses = normal.path.poses;
+  plan.full_path.poses.insert(
+    plan.full_path.poses.end(), conn.path.poses.begin(), conn.path.poses.end());
+  plan.full_path.poses.insert(
+    plan.full_path.poses.end(), tail.path.poses.begin(), tail.path.poses.end());
+  plan.segments = {normal, conn, tail};
+  return plan;
+}
+
+TEST(RollingAndMonitorTest, OnlyConnectorCollisionRequiresTopologySearch)
+{
+  auto plan = makeNormalPlan(1.0, 3.0, 2.0);
+  auto connector = makeNormalPlan(3.0, 5.0, 2.0).segments.front();
+  connector.type = topology_global_planner::SegmentType::CONNECTOR;
+  connector.wait_pose = makePose(3.0, 2.0);
+  connector.exit_pose = makePose(5.0, 2.0);
+  plan.segments.push_back(connector);
+  const map_server::GridGeometry g{140, 80, 0.05, 0.0, 0.0};
+  auto statics = std::make_shared<map_server::StaticMap>();
+  statics->geometry = g;
+  statics->occupancy = {g, std::vector<uint8_t>(g.size(), 0)};
+  const auto blocked = [&](int x) {
+      auto derived = std::make_shared<map_server::DerivedMaps>();
+      derived->geometry = g;
+      derived->fused_obstacles = statics->occupancy;
+      derived->fused_obstacles.data[40 * g.width + x] = 1;
+      derived->distance_field = map_server::preciseEdt(derived->fused_obstacles);
+      return nextConnectorBlocked(plan, 0, map_server::MapView(statics, derived), 0.2);
+    };
+  EXPECT_FALSE(blocked(40));  // 区域内路径
+  EXPECT_TRUE(blocked(59));   // 入口前一格，仍在区域内
+  EXPECT_TRUE(blocked(80));   // 通道内部
+  EXPECT_TRUE(blocked(100));  // 出口
+  for (auto & pose : plan.segments[1].path.poses) {
+    pose.pose.position.y += 0.4;
+  }
+  EXPECT_TRUE(blocked(60));   // 平滑轨迹偏移后，配置入口仍受阻
+  EXPECT_FALSE(blocked(80));  // 端点检查不应把两端连成额外的直线障碍检测段
+}
+
+TEST(RollingAndMonitorTest, StoppedReplanKeepsConnectorAcrossRetries)
+{
+  TaskManager tm;
+  auto now = TaskManager::Clock::now();
+  const auto start = makePose(1.0, 2.0);
+  ASSERT_TRUE(tm.setGoal(makePose(6.0, 2.0)));
+  auto req = tm.nextRequest(true, now, start, 0.5);
+  ASSERT_TRUE(req);
+  PlanningResult initial;
+  initial.identity = req->identity;
+  initial.plan = makeConnectorPlan();
+  ASSERT_TRUE(tm.accept(initial, now));
+
+  ASSERT_TRUE(tm.routeInvalid({tm.identity(), ReplanReason::MPC_PREDICTED_COLLISION}, now));
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    now += std::chrono::seconds(3);
+    req = tm.nextRequest(true, now, start, 0.5);
+    ASSERT_TRUE(req);
+    ASSERT_EQ(req->scope, PlanningScope::REGIONAL_L2);
+    ASSERT_TRUE(req->base_plan);
+    EXPECT_EQ(req->base_plan->segments.at(req->base_segment_index + 1).connector_id, "C2");
+    PlanningResult failed;
+    failed.identity = req->identity;
+    failed.error = "Temporary obstruction";
+    failed.failure = PlanningFailure::GOAL_UNREACHABLE;
+    tm.accept(failed, now);
+  }
+  ASSERT_TRUE(tm.setGoal(makePose(7.0, 2.0)));
+  req = tm.nextRequest(true, now, start, 0.5);
+  ASSERT_TRUE(req);
+  EXPECT_EQ(req->scope, PlanningScope::GLOBAL_L1);
+  EXPECT_FALSE(req->base_plan);
+}
+
+TEST(RollingAndMonitorTest, TransientMapChangeAfterEscapeDoesNotRestartRecovery)
+{
+  TaskManager tm;
+  auto now = TaskManager::Clock::now();
+  const auto start = makePose(1.0, 2.0);
+  ASSERT_TRUE(tm.setGoal(makePose(6.0, 2.0)));
+  auto req = tm.nextRequest(true, now, start, 0.5);
+  ASSERT_TRUE(req);
+  PlanningResult initial;
+  initial.identity = req->identity;
+  initial.plan = makeConnectorPlan();
+  ASSERT_TRUE(tm.accept(initial, now));
+  ASSERT_TRUE(tm.beginRecovery(tm.identity(), now, 3));
+  ASSERT_TRUE(tm.finishRecovery(tm.identity(), true, "", now));
+  req = tm.nextRequest(true, now, start, 0.5);
+  ASSERT_TRUE(req);
+  EXPECT_EQ(req->scope, PlanningScope::REGIONAL_L2);
+  PlanningResult failure;
+  failure.identity = req->identity;
+  failure.error = "Map changed";
+  failure.failure = PlanningFailure::MAP_CHANGED_TRANSIENT;
+  ASSERT_TRUE(tm.accept(failure, now));
+  EXPECT_EQ(tm.state(), TaskState::FAILED);
+  now += std::chrono::seconds(1);
+  req = tm.nextRequest(true, now, start, 0.5);
+  ASSERT_TRUE(req);
+  failure.identity = req->identity;
+  failure.failure = PlanningFailure::START_BLOCKED;
+  failure.recovery_start = start;
+  ASSERT_TRUE(tm.accept(failure, now));
+  EXPECT_EQ(tm.state(), TaskState::RECOVERY_PENDING);
+}
+
+TEST(RollingAndMonitorTest, TaskManagerRetreatsToConnectorEntryAfterThreeFailedRecoveries)
+{
+  TaskManager tm(0.05, 0.5, 0.5, 3, 0.05, 0.10);
+  auto t = TaskManager::Clock::now();
+  ASSERT_TRUE(tm.setGoal(makePose(6.0, 2.0)));
+
+  auto req = tm.nextRequest(true, t, makePose(1.0, 2.0), 0.5);
+  ASSERT_TRUE(req.has_value());
+  PlanningResult init_res;
+  init_res.identity = req->identity;
+  init_res.parent_identity = req->identity;
+  init_res.plan = makeConnectorPlan();
+  ASSERT_TRUE(tm.accept(init_res, t));
+
+  // 进入通道 C2（沿通道位置 0.8 m）
+  tm.observeProgress(tm.identity(), makePose(1.5, 2.0), 0.5);
+  tm.observeProgress(tm.identity(), makePose(2.0, 2.0), 0.5);
+  tm.observeProgress(tm.identity(), makePose(2.8, 2.0), 0.5);
+  ASSERT_NE(tm.currentSegment(), nullptr);
+  EXPECT_EQ(tm.currentSegment()->type, topology_global_planner::SegmentType::CONNECTOR);
+
+  // 连续 3 次 Recovery 失败（前 2 次进入 RECOVERY_PENDING，第 3 次失败后转入退回通道起点）
+  ASSERT_TRUE(tm.beginRecovery(tm.identity(), t, 3));
+  ASSERT_TRUE(tm.finishRecovery(tm.identity(), false, "attempt 1 failed", t));
+  EXPECT_EQ(tm.state(), TaskState::RECOVERY_PENDING);
+  EXPECT_FALSE(tm.canRetryRecovery(t));
+  t += std::chrono::milliseconds(600);
+  EXPECT_TRUE(tm.canRetryRecovery(t));
+
+  ASSERT_TRUE(tm.beginRecovery(tm.identity(), t, 3));
+  ASSERT_TRUE(tm.finishRecovery(tm.identity(), false, "attempt 2 failed", t));
+  EXPECT_EQ(tm.state(), TaskState::RECOVERY_PENDING);
+  t += std::chrono::milliseconds(600);
+
+  ASSERT_TRUE(tm.beginRecovery(tm.identity(), t, 3));
+  ASSERT_TRUE(tm.finishRecovery(tm.identity(), false, "attempt 3 failed", t));
+  EXPECT_TRUE(tm.isRetreatingConnector());
+  EXPECT_EQ(tm.state(), TaskState::WAITING_FOR_MAP);
+
+  // 应发起退回通道起点 wait_pose (2.0, 2.0) 的规划请求，且不再锁定前进 active_connector
+  auto retreat_req = tm.nextRequest(true, t, makePose(2.8, 2.0), 0.5);
+  ASSERT_TRUE(retreat_req.has_value());
+  EXPECT_EQ(retreat_req->scope, PlanningScope::CONNECTOR_RETREAT);
+  ASSERT_TRUE(retreat_req->retreat_connector.has_value());
+  EXPECT_EQ(retreat_req->retreat_connector->connector_id, "C2");
+  EXPECT_FALSE(retreat_req->active_connector.has_value());
+  EXPECT_DOUBLE_EQ(retreat_req->goal.pose.position.x, 2.0);
+  EXPECT_DOUBLE_EQ(retreat_req->goal.pose.position.y, 2.0);
+
+  // 决策树请求同目标重试时，不能从通道中段直接恢复向前规划。
+  ASSERT_TRUE(tm.replan(true));
+  retreat_req = tm.nextRequest(true, t, makePose(2.8, 2.0), 0.5);
+  ASSERT_TRUE(retreat_req);
+  ASSERT_EQ(retreat_req->scope, PlanningScope::CONNECTOR_RETREAT);
+
+  // 接收并执行退回路径
+  PlanningResult retreat_res;
+  retreat_res.identity = retreat_req->identity;
+  retreat_res.parent_identity = retreat_req->identity;
+  retreat_res.plan.full_path.header.frame_id = "map";
+  topology_global_planner::Segment retreat_seg;
+  retreat_seg.type = topology_global_planner::SegmentType::CONNECTOR;
+  retreat_seg.connector_id = "C2";
+  retreat_seg.action = "down";
+  retreat_seg.from_region = "R2";
+  retreat_seg.to_region = "R1";
+  retreat_seg.corridor_half_width = 0.8;
+  retreat_seg.wait_pose = makePose(4.0, 2.0);
+  retreat_seg.exit_pose = makePose(2.0, 2.0);
+  retreat_seg.path.header.frame_id = "map";
+  retreat_seg.path.poses = {makePose(2.8, 2.0), makePose(2.0, 2.0)};
+  retreat_res.plan.full_path.poses = retreat_seg.path.poses;
+  retreat_res.plan.segments.push_back(retreat_seg);
+  ASSERT_TRUE(tm.accept(retreat_res, t));
+  EXPECT_EQ(tm.state(), TaskState::PATH_READY);
+
+  // 到达入口 wait_pose 后，不误报 SUCCEEDED，而是清除退回状态并重新全局规划前往原目标
+  ASSERT_TRUE(tm.executionSucceeded(tm.identity()));
+  EXPECT_FALSE(tm.isRetreatingConnector());
+  EXPECT_EQ(tm.state(), TaskState::WAITING_FOR_MAP);
+
+  auto replan_req = tm.nextRequest(true, t, makePose(2.0, 2.0), 0.5);
+  ASSERT_TRUE(replan_req.has_value());
+  EXPECT_EQ(replan_req->scope, PlanningScope::GLOBAL_L1);
+  EXPECT_FALSE(replan_req->active_connector.has_value());
+  EXPECT_DOUBLE_EQ(replan_req->goal.pose.position.x, 6.0);
+  EXPECT_EQ(replan_req->retreated_connectors.count({"C2", "R1"}), 1u);
+  EXPECT_EQ(replan_req->retreated_connectors.count({"C2", "R2"}), 0u);
+  ASSERT_TRUE(tm.replan(true));
+  replan_req = tm.nextRequest(true, t, makePose(2.0, 2.0), 0.5);
+  ASSERT_TRUE(replan_req);
+  EXPECT_EQ(replan_req->retreated_connectors.count({"C2", "R1"}), 1u);
+
+  PlanningResult alternate;
+  alternate.identity = replan_req->identity;
+  alternate.plan = makeNormalPlan(2.0, 6.0, 2.0);
+  ASSERT_TRUE(tm.accept(alternate, t));
+  auto rolling = tm.beginRollingReplan({tm.identity(), ReplanReason::PATH_BLOCKED}, t);
+  ASSERT_TRUE(rolling);
+  EXPECT_EQ(rolling->retreated_connectors.count({"C2", "R1"}), 1u);
+  ASSERT_TRUE(tm.setGoal(makePose(8.0, 2.0)));
+  auto next = tm.nextRequest(true, t, makePose(2.0, 2.0), 0.5);
+  ASSERT_TRUE(next);
+  EXPECT_TRUE(next->retreated_connectors.empty());
+}
+
+map_server::Footprint makeCircleFootprintLocal(double radius, int count = 32)
+{
+  map_server::Footprint fp;
+  for (int i = 0; i < count; ++i) {
+    const double angle = 2.0 * M_PI * static_cast<double>(i) / static_cast<double>(count);
+    geometry_msgs::msg::Point p;
+    p.x = radius * std::cos(angle);
+    p.y = radius * std::sin(angle);
+    fp.push_back(p);
+  }
+  return fp;
+}
+
+map_server::MapView makeDynamicMap(const std::vector<map_server::TrackedObstacle> & tracks)
+{
+  map_server::GridGeometry g{240, 120, 0.05, 0.0, 0.0};
+  auto statics = std::make_shared<map_server::StaticMap>();
+  statics->geometry = g;
+  statics->occupancy = {g, std::vector<uint8_t>(g.size(), 0)};
+  statics->region_id = {g, std::vector<map_server::RegionId>(g.size(), map_server::INVALID_REGION)};
+
+  auto dyn = std::make_shared<map_server::DynamicObstacleView>();
+  dyn->version = 1;
+  dyn->stamp_s = 1.0;
+  dyn->tracks = tracks;
+
+  auto derived = std::make_shared<map_server::DerivedMaps>();
+  derived->version = 1;
+  derived->dynamic_version = 1;
+  derived->geometry = g;
+  derived->dynamic_obstacles = dyn;
+  derived->fused_obstacles = statics->occupancy;
+  derived->distance_field = map_server::preciseEdt(derived->fused_obstacles);
+  map_server::CostmapOptions cost_opts;
+  cost_opts.robot_radius = 0.15;
+  cost_opts.inflation_radius = 0.55;
+  cost_opts.cost_scaling_factor = 5.0;
+  map_server::generateCosts(*derived, cost_opts);
+  return map_server::MapView(statics, derived);
+}
+
+std::shared_ptr<minco_controller::TimedTrajectory> makeLinearTimedTrajectory(
+  double x0, double y0, double vx, int64_t t_now_ns, double duration = 2.0)
+{
+  minco_controller::TimedTrajectory::PolyCoeff c =
+    minco_controller::TimedTrajectory::PolyCoeff::Zero();
+  c(0, 0) = x0;
+  c(1, 0) = vx;
+  c(0, 1) = y0;
+  return std::make_shared<minco_controller::TimedTrajectory>(
+    "map", t_now_ns, std::vector<double>{duration},
+    std::vector<minco_controller::TimedTrajectory::PolyCoeff>{c});
+}
+
+RouteMonitorConfig simSpacetimeMonitorConfig()
+{
+  RouteMonitorConfig cfg;
+  cfg.blocked_safety_margin = 0.05;
+  cfg.dynamic_avoidance_enabled = true;
+  cfg.dynamic_lookahead_distance = 5.5;
+  cfg.dynamic_soft_margin_m = 0.20;
+  cfg.ca_prediction_horizon_s = 1.5;
+  return cfg;
+}
+
+TEST(RollingAndMonitorTest, StaggeredCrossingProducesNoSpuriousReplanEvent)
+{
+  // 错时横穿：自车 (1.0,3.0) v=(3,0) r=0.15；障碍物 (1.32,2.10) v=(0,1) r=0.25。
+  // 最小预测中心距约 0.754 m，安全包络余量 d(t) ≈ 0.238 m > soft_margin(0.20 m)，
+  // 统一时空判据从源头不产生任何错误重规划事件（既不停车也不白耗热重规划）。
+  map_server::TrackedObstacle track;
+  track.id = 9;
+  track.state = map_server::TrackState::MOVING;
+  track.position = Eigen::Vector2d(1.32, 2.10);
+  track.velocity = Eigen::Vector2d(0.0, 1.0);
+  track.radius_m = 0.25;
+
+  const auto map = makeDynamicMap({track});
+  const auto fp = makeCircleFootprintLocal(0.15, 32);
+  const int64_t t_now_ns = 1000000000LL;
+  const auto timed = makeLinearTimedTrajectory(1.0, 3.0, 3.0, t_now_ns);
+  const auto path = makeNormalPlan(1.0, 10.0, 3.0, "R1").full_path;
+
+  // 有 TimedTrajectory
+  RouteMonitor monitor_timed(simSpacetimeMonitorConfig());
+  const auto ev_timed = monitor_timed.observeBlocked(
+    path, PlanIdentity{1, 1}, makePose(1.0, 3.0), map,
+    1000000000LL, fp, TaskManager::Clock::now(), timed, t_now_ns, 3.0);
+  EXPECT_FALSE(ev_timed.has_value());
+
+  // 无 TimedTrajectory 退化路径复用同一时空安全余量判据
+  RouteMonitor monitor_fallback(simSpacetimeMonitorConfig());
+  const auto ev_fallback = monitor_fallback.observeBlocked(
+    path, PlanIdentity{1, 1}, makePose(1.0, 3.0), map,
+    1000000000LL, fp, TaskManager::Clock::now(), nullptr, 0, 3.0);
+  EXPECT_FALSE(ev_fallback.has_value());
+}
+
+TEST(RollingAndMonitorTest, NearMissSoftMarginTriggersRollingOnlyBeyondAnchorReach)
+{
+  // 擦肩接近：障碍物 (4.0, 3.65) v=(-2.0, 0.0) r=0.25，与自车在 t=0.60 s、s=1.80 m 处最近，
+  // 中心距 0.65 m，R_safe ≈ 0.548 m，d(t) ≈ 0.102 m ∈ (0, 0.20]，标记为 SOFT_MARGIN。
+  map_server::TrackedObstacle track;
+  track.id = 10;
+  track.state = map_server::TrackState::MOVING;
+  track.position = Eigen::Vector2d(4.0, 3.65);
+  track.velocity = Eigen::Vector2d(-2.0, 0.0);
+  track.radius_m = 0.25;
+
+  const auto map = makeDynamicMap({track});
+  const auto fp = makeCircleFootprintLocal(0.15, 32);
+  const int64_t t_now_ns = 1000000000LL;
+  const auto timed = makeLinearTimedTrajectory(1.0, 3.0, 3.0, t_now_ns);
+  const auto path = makeNormalPlan(1.0, 10.0, 3.0, "R1").full_path;
+
+  RouteMonitor monitor(simSpacetimeMonitorConfig());
+  const auto event = monitor.observeBlocked(
+    path, PlanIdentity{1, 1}, makePose(1.0, 3.0), map,
+    1000000000LL, fp, TaskManager::Clock::now(), timed, t_now_ns, 3.0);
+  ASSERT_TRUE(event.has_value());
+  EXPECT_EQ(event->reason, ReplanReason::DYNAMIC_AVOIDANCE);
+  EXPECT_EQ(event->risk, ReplanRisk::SOFT_MARGIN);
+  EXPECT_GT(event->clearance_m, 0.0);
+  EXPECT_LE(event->clearance_m, 0.20);
+  EXPECT_NEAR(event->ttc_s, 0.60, 0.06);
+
+  // 最近接近点在锚点可达距离 (0.24 m) 之外：允许提前尝试滚动绕行，且绝不强停。
+  const auto decision_far = decideReplanRoute(*event, 3.0, 4.5, 0.01, 0.07, 0.45);
+  EXPECT_NEAR(decision_far.anchor_reach_distance, 0.24, 1e-6);
+  EXPECT_NEAR(decision_far.safe_rolling_distance, 1.24, 1e-6);
+  EXPECT_TRUE(decision_far.soft_margin_only);
+  EXPECT_TRUE(decision_far.try_rolling);
+  EXPECT_FALSE(decision_far.allow_stop_if_replan_unavailable);
+
+  // 若软裕度最近点已在锚点之内（切轨前即已通过），不空跑重规划也不强停。
+  auto inside_anchor = *event;
+  inside_anchor.path_distance = 0.20;
+  const auto decision_near = decideReplanRoute(inside_anchor, 3.0, 4.5, 0.01, 0.07, 0.45);
+  EXPECT_FALSE(decision_near.try_rolling);
+  EXPECT_FALSE(decision_near.allow_stop_if_replan_unavailable);
+}
+
+TEST(RollingAndMonitorTest, RealPredictedConflictOverridesEarlierSoftMarginAndKeepsBrakingGate)
+{
+  // 障碍 1：较近但仅擦肩 (t=0.20 s, x=1.60 m, y=3.62 m -> SOFT_MARGIN)
+  map_server::TrackedObstacle soft_obs;
+  soft_obs.id = 11;
+  soft_obs.state = map_server::TrackState::MOVING;
+  soft_obs.position = Eigen::Vector2d(1.80, 3.62);
+  soft_obs.velocity = Eigen::Vector2d(-1.0, 0.0);
+  soft_obs.radius_m = 0.25;
+
+  // 障碍 2：稍远但发生真实时空碰撞 (t=0.30 s, x=1.90 m, y=3.10 m -> PREDICTED_CONFLICT)
+  map_server::TrackedObstacle hard_obs;
+  hard_obs.id = 12;
+  hard_obs.state = map_server::TrackState::MOVING;
+  hard_obs.position = Eigen::Vector2d(1.90, 2.80);
+  hard_obs.velocity = Eigen::Vector2d(0.0, 1.0);
+  hard_obs.radius_m = 0.25;
+
+  const auto map = makeDynamicMap({soft_obs, hard_obs});
+  const auto fp = makeCircleFootprintLocal(0.15, 32);
+  const int64_t t_now_ns = 1000000000LL;
+  const auto timed = makeLinearTimedTrajectory(1.0, 3.0, 3.0, t_now_ns);
+  const auto path = makeNormalPlan(1.0, 10.0, 3.0, "R1").full_path;
+
+  // 有 TimedTrajectory 与无 TimedTrajectory 两种路径下，较近软裕度均不得遮蔽较远真实碰撞。
+  for (bool use_timed : {true, false}) {
+    RouteMonitor monitor(simSpacetimeMonitorConfig());
+    const auto event = monitor.observeBlocked(
+      path, PlanIdentity{1, 1}, makePose(1.0, 3.0), map,
+      1000000000LL, fp, TaskManager::Clock::now(),
+      use_timed ? timed : nullptr, use_timed ? t_now_ns : 0, 3.0);
+    ASSERT_TRUE(event.has_value());
+    EXPECT_EQ(event->reason, ReplanReason::DYNAMIC_AVOIDANCE);
+    EXPECT_EQ(event->risk, ReplanRisk::PREDICTED_CONFLICT);
+    EXPECT_LE(event->clearance_m, 0.0);
+    EXPECT_GT(event->ttc_s, 0.0);
+    EXPECT_LT(event->ttc_s, 0.6);
+
+    // 真实预测冲突仍受制动余量门槛保护：前方距离不足安全阈值时走停车保护分支。
+    const auto decision = decideReplanRoute(*event, 3.0, 4.5, 0.05, 0.07, 0.45);
+    EXPECT_FALSE(decision.soft_margin_only);
+    EXPECT_GT(decision.safe_rolling_distance, event->path_distance);
+    EXPECT_FALSE(decision.try_rolling);
+    EXPECT_TRUE(decision.allow_stop_if_replan_unavailable);
+  }
 }
 
 }  // namespace

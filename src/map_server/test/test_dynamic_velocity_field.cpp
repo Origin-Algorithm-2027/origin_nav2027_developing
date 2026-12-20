@@ -307,5 +307,59 @@ TEST(LocalEdtTest, MatchesFullEdtInsideExactPadAndConservativeOutside)
   }
 }
 
+TEST(DynamicTrackerTest, PredictionFreezesTangentialStopAndPreservesLateralMotion)
+{
+  // 急减速目标：切向位移单调不减，切向速度归零后冻结位置/速度/加速度，不发生折返倒车。
+  TrackedObstacle tr;
+  tr.id = 42;
+  tr.state = TrackState::MOVING;
+  tr.position = Eigen::Vector2d(1.0, 0.0);
+  tr.velocity = Eigen::Vector2d(0.5, 0.0);
+  tr.acceleration = Eigen::Vector2d(-4.5, 0.0);
+  tr.accel_damping = 1.8;
+  tr.radius_m = 0.25;
+
+  double prev_x = tr.position.x();
+  for (double dt : {0.05, 0.10, 0.12, 0.15, 0.30, 0.50, 1.00})
+  {
+    const auto st = tr.predictState(dt);
+    EXPECT_GE(st.position.x(), prev_x - 1e-9);
+    EXPECT_GE(st.velocity.x(), -1e-9);
+    EXPECT_NEAR(st.position.y(), 0.0, 1e-9);
+    prev_x = st.position.x();
+  }
+
+  // t_stop = -ln(1 - 1.8*0.5/4.5)/1.8 ≈ 0.12397 s 之后，切向位置恒定且切向速度/加速度归零。
+  const auto st_03 = tr.predictState(0.30);
+  const auto st_05 = tr.predictState(0.50);
+  const auto st_10 = tr.predictState(1.00);
+  EXPECT_GT(st_03.position.x(), 1.02);
+  EXPECT_NEAR(st_03.position.x(), st_05.position.x(), 1e-9);
+  EXPECT_NEAR(st_05.position.x(), st_10.position.x(), 1e-9);
+  EXPECT_NEAR(st_05.velocity.x(), 0.0, 1e-9);
+  EXPECT_NEAR(st_05.acceleration.x(), 0.0, 1e-9);
+
+  // 边减速边转弯：切向冻结不误伤法向（横向）运动预测。
+  tr.acceleration = Eigen::Vector2d(-4.5, 2.0);
+  const double dt = 0.5;
+  const double lambda = tr.accel_damping;
+  const double kv = (1.0 - std::exp(-lambda * dt)) / lambda;
+  const double kp = (lambda * dt - 1.0 + std::exp(-lambda * dt)) / (lambda * lambda);
+  const double ka = std::exp(-lambda * dt);
+  const auto turn = tr.predictState(dt);
+  EXPECT_NEAR(turn.position.x(), st_05.position.x(), 1e-9);
+  EXPECT_NEAR(turn.velocity.x(), 0.0, 1e-9);
+  EXPECT_NEAR(turn.acceleration.x(), 0.0, 1e-9);
+  EXPECT_NEAR(turn.position.y(), 2.0 * kp, 1e-9);
+  EXPECT_NEAR(turn.velocity.y(), 2.0 * kv, 1e-9);
+  EXPECT_NEAR(turn.acceleration.y(), 2.0 * ka, 1e-9);
+
+  // 同向加速不受切向冻结影响，仍按阻尼 CA 前推。
+  tr.acceleration = Eigen::Vector2d(2.0, 0.0);
+  const auto accel = tr.predictState(0.5);
+  EXPECT_GT(accel.position.x(), 1.0 + 0.5 * 0.5);
+  EXPECT_GT(accel.velocity.x(), 0.5);
+}
+
 } // namespace
 } // namespace map_server

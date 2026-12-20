@@ -60,7 +60,7 @@ public:
   );
   bool hasTimedTrajectory() const {return timed_trajectory_ != nullptr && timed_trajectory_->valid();}
   std::shared_ptr<const TimedTrajectory> activeTimedTrajectory() const {return timed_trajectory_;}
-  // 采样当前执行轨迹在未来 ROS 时刻 ros_time_ns 处的名义运动状态 (map 系 p, v, a)，用于未来锚点热切。
+  // 从最近一次通过安全复检的 MPC 预测采样切轨状态，避免名义轨迹时钟超前。
   bool sampleCurrentReference(
     int64_t ros_time_ns,
     Eigen::Vector2d & pos,
@@ -107,6 +107,7 @@ private:
   PathTrajectory trajectory_;
   std::shared_ptr<const TimedTrajectory> timed_trajectory_;
   int64_t last_sample_ros_ns_{0};
+  std::vector<State> prediction_;
   std::string plan_frame_;
   double reference_speed_{0.6}, reference_acceleration_{1.0}, reference_yaw_rate_{1.0};
   double max_lateral_acceleration_{2.5};

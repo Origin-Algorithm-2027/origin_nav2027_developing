@@ -145,6 +145,7 @@ def generate_launch_description():
         executable="rviz2",
         namespace='',
         arguments=["-d", rviz_path],
+        parameters=[{'use_sim_time': is_sim}],
         output="screen",
         remappings=[
             ("/tf", "tf"),
@@ -206,7 +207,8 @@ def generate_launch_description():
     fake_baselink = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('fake_baselink')+"/launch/fake_baselink.launch.py"
-        )
+        ),
+        launch_arguments={'use_sim_time': sim_str}.items(),
     )
 
     rm_serial = IncludeLaunchDescription(

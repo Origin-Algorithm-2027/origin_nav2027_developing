@@ -35,7 +35,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 add_executable(backend_node apps/node.cpp apps/node_config.cpp apps/node_tf.cpp
-  apps/node_uwb.cpp apps/node_cloud.cpp src/localization.cpp)
+  apps/node_uwb.cpp apps/node_cloud.cpp src/localization.cpp src/recovery.cpp
+  ../sc_relocalization/src/ScanContext.cpp)
+target_include_directories(backend_node PRIVATE ../sc_relocalization/include)
 target_include_directories(backend_node PRIVATE ${PCL_INCLUDE_DIRS})
 ament_target_dependencies(backend_node ${ros_deps})
 target_link_libraries(backend_node backend_core small_gicp_localization::scan_matcher

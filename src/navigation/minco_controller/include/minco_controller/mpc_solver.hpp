@@ -65,7 +65,8 @@ private:
     const MotionSampler & sample_motion,
     const std::vector<double> * cached_ref_cost = nullptr,
     const std::vector<CostLinearization> * seed_costs = nullptr,
-    std::vector<CostLinearization> * out_costs = nullptr);
+    std::vector<CostLinearization> * out_costs = nullptr,
+    bool braking_seed = false);
   CommandModel command_model_;
   bool zero_first_translation_{false};
   Eigen::Vector2d first_motion_direction_{0.0, 0.0};

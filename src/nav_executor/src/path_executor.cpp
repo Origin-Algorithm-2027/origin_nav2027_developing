@@ -102,7 +102,7 @@ public:
     odom_timeout_ = node->declare_parameter("odom_timeout", 0.5);
     tf_timeout_ = node->declare_parameter("tf_timeout", 0.5);
     control_timeout_ = node->declare_parameter("control_timeout", 0.2);
-    tolerances_.xy = node->declare_parameter("xy_goal_tolerance", 0.3);
+    tolerances_.xy = node->get_parameter("xy_goal_tolerance").as_double();
     tolerances_.yaw = node->declare_parameter("yaw_goal_tolerance", 3.14);
     tolerances_.stopped_speed = node->get_parameter("stopped_velocity_tolerance").as_double();
     const auto odom_topic = node->declare_parameter("odom_topic", std::string("/Odometry"));
@@ -1498,6 +1498,13 @@ void PathExecutor::clearStagedCandidate(const std::string & reason)
 std::shared_ptr<const minco_controller::TimedTrajectory> PathExecutor::activeTimedTrajectory() const
 {
   return impl_->controller_.activeTimedTrajectory();
+}
+
+bool PathExecutor::recoveryBraking() const
+{
+  return impl_->recovery_phase_ == Impl::RecoveryPhase::STOPPING ||
+         impl_->recovery_phase_ == Impl::RecoveryPhase::FINISHING ||
+         (impl_->recovery_phase_ == Impl::RecoveryPhase::MOVING && impl_->recovery_overspeed_since_);
 }
 
 double PathExecutor::measuredSpeed() const

@@ -162,6 +162,7 @@ void MincoMpcController::reset()
   trajectory_.clear();
   timed_trajectory_.reset();
   last_sample_ros_ns_ = 0;
+  prediction_.clear();
   plan_frame_.clear();
   progress_time_ = 0.0;
   recovery_mode_ = false;
@@ -284,6 +285,7 @@ void MincoMpcController::setPlan(
     progress_time_ = 0.0;
   }
 
+  prediction_.clear();
   recovery_mode_ = recovery;
   recovery_acceleration_ = recovery ? recovery_acceleration : 0.0;
 
@@ -314,6 +316,7 @@ void MincoMpcController::setTimedTrajectory(
   recovery_mode_ = false;
   recovery_acceleration_ = 0.0;
   trajectory_.clear();  // 与 PathTrajectory 严格互斥
+  prediction_.clear();
   plan_frame_ = trajectory->frameId();
   timed_trajectory_ = std::move(trajectory);
 }
@@ -325,26 +328,9 @@ bool MincoMpcController::sampleCurrentReference(
   Eigen::Vector2d & vel,
   Eigen::Vector2d & acc) const
 {
-  if (recovery_mode_) {
-    return false;
-  }
-  if (timed_trajectory_ && timed_trajectory_->valid()) {
-    const auto s = timed_trajectory_->sampleAtRosNs(ros_time_ns);
-    pos = s.pos;
-    vel = s.vel;
-    acc = s.acc;
-    return pos.allFinite() && vel.allFinite() && acc.allFinite();
-  }
-  if (!trajectory_.empty()) {
-    double dt_ahead = 0.0;
-    if (last_sample_ros_ns_ > 0 && ros_time_ns >= last_sample_ros_ns_) {
-      dt_ahead = static_cast<double>(ros_time_ns - last_sample_ros_ns_) * 1e-9;
-    }
-    const double t_query = std::clamp(progress_time_ + dt_ahead, 0.0, trajectory_.duration());
-    trajectory_.sampleKinematics(t_query, pos, vel, acc);
-    return pos.allFinite() && vel.allFinite() && acc.allFinite();
-  }
-  return false;
+  return !recovery_mode_ && last_sample_ros_ns_ > 0 && ros_time_ns >= last_sample_ros_ns_ &&
+    samplePrediction(prediction_, config_.dt, control_delay_,
+      static_cast<double>(ros_time_ns - last_sample_ros_ns_) * 1e-9, pos, vel, acc);
 }
 
 
@@ -533,7 +519,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   in_plan.yaw = observed.yaw - offset;
 
   const int64_t ros_now_ns = node->now().nanoseconds();
-  last_sample_ros_ns_ = ros_now_ns;
+  prediction_.clear();
 
   std::vector<ReferencePoint> reference;
   reference.reserve(config_.horizon);
@@ -870,6 +856,11 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     }
   }
 
+  // 预测与碰撞复检同属局部地图坐标系。只在规划也使用该坐标系时交给切轨。
+  if (!recovery_mode_ && plan_frame_ == pose.header.frame_id) {
+    last_sample_ros_ns_ = ros_now_ns;
+    prediction_ = std::move(prediction);
+  }
   return command;  // Only PathExecutor publishes the command.
 }
 }  // namespace minco_controller

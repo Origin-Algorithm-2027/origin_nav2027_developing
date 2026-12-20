@@ -51,6 +51,9 @@ bool TaskManager::setGoal(const geometry_msgs::msg::PoseStamped & goal)
   transient_planning_failures_ = 0;
   last_planning_failure_ = PlanningFailure::NONE;
   recovery_route_ = nav_msgs::msg::Path{};
+  recovery_retry_at_ = Clock::time_point{};
+  retreating_connector_.reset();
+  retreated_connectors_.clear();
   goal_ = goal;
   ++identity_.goal_id;
   next_route_plan_at_ = Clock::time_point{};
@@ -61,7 +64,28 @@ bool TaskManager::setGoal(const geometry_msgs::msg::PoseStamped & goal)
 }
 
 
+void TaskManager::saveRegionalPlan()
+{
+  // 旧轨迹立即停用，只保留区域搜索的参考段及下游通道。重试期间沿用同一份参考。
+  if (segment_index_ >= plan_.segments.size()) {return;}
+  if (active_connector_ || retreating_connector_ ||
+      plan_.segments[segment_index_].type != topology_global_planner::SegmentType::NORMAL)
+  {
+    return;
+  }
+  regional_index_ = segment_index_;
+  regional_plan_ = std::move(plan_);
+}
+
+
 bool TaskManager::replan(bool reset_attempts)
+{
+  regional_plan_.reset();
+  return resetForReplan(reset_attempts);
+}
+
+
+bool TaskManager::resetForReplan(bool reset_attempts)
 {
   if (!goal_) {
     return false;
@@ -71,6 +95,9 @@ bool TaskManager::replan(bool reset_attempts)
     planning_failures_ = 0;
     transient_planning_failures_ = 0;
     recovery_route_ = nav_msgs::msg::Path{};
+    recovery_retry_at_ = Clock::time_point{};
+    // 同一目标重试只重置预算，未完成的退回仍应优先执行。
+    entered_connector_.reset();
   }
   identity_.plan_generation = nextGeneration();
   cancelRollingReplan();
@@ -90,12 +117,17 @@ void TaskManager::cancel()
   identity_.plan_generation = nextGeneration();
   cancelRollingReplan();
   resetAvoidanceSide();
+  regional_plan_.reset();
   goal_.reset();
+  retreated_connectors_.clear();
   recovery_attempts_ = 0;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
   last_planning_failure_ = PlanningFailure::NONE;
   recovery_route_ = nav_msgs::msg::Path{};
+  recovery_retry_at_ = Clock::time_point{};
+  retreating_connector_.reset();
+  entered_connector_.reset();
   plan_ = {};
   resetProgress();
   error_.clear();
@@ -128,6 +160,25 @@ std::optional<PlanningRequest> TaskManager::nextRequest(
   if (!map_ready) {
     state_ = TaskState::WAITING_FOR_MAP;
     return std::nullopt;
+  }
+
+  if (retreating_connector_) {
+    active_connector_.reset();
+    if (route_replan_pending_) {
+      next_route_plan_at_ = now + replan_cooldown_;
+      route_replan_pending_ = false;
+    }
+    identity_.plan_generation = nextGeneration();
+    cancelRollingReplan();
+    state_ = TaskState::PLANNING;
+
+    PlanningRequest req;
+    req.identity = identity_;
+    req.parent_identity = identity_;
+    req.scope = PlanningScope::CONNECTOR_RETREAT;
+    req.goal = retreating_connector_->wait_pose;
+    req.retreat_connector = retreating_connector_;
+    return req;
   }
 
   // 准备开始新规划时，检查旧通道锁是否仍适用于当前位置
@@ -192,6 +243,12 @@ std::optional<PlanningRequest> TaskManager::nextRequest(
   req.scope = PlanningScope::GLOBAL_L1;
   req.goal = *goal_;
   req.active_connector = active_connector_;
+  req.retreated_connectors = retreated_connectors_;
+  if (regional_plan_ && !active_connector_) {
+    req.scope = PlanningScope::REGIONAL_L2;
+    req.base_plan = regional_plan_;
+    req.base_segment_index = regional_index_;
+  }
   return req;
 }
 
@@ -296,9 +353,10 @@ bool TaskManager::accept(PlanningResult result, Clock::time_point now)
       recovery_route_.header = result.recovery_start->header;
       recovery_route_.poses.push_back(*result.recovery_start);
     }
-    if (recovery_attempts_ > 0 || initial_collision) {
-      // 已脱困但仍规划不通，交回同一轮 Recovery；不能绕过 max_attempts 无限规划。
+    // 脱困次数只约束脱困预算，不能把后续换图或路径搜索失败解释为车体再次受困。
+    if (initial_collision) {
       retry_at_ = now + retry_delay_;
+      recovery_retry_at_ = now;
       ++planning_failures_;
       state_ = TaskState::RECOVERY_PENDING;
     } else if (failure == PlanningFailure::CANCELLED) {
@@ -330,6 +388,7 @@ bool TaskManager::accept(PlanningResult result, Clock::time_point now)
         : TaskState::FAILED;
     }
   } else {
+    regional_plan_.reset();
     plan_ = std::move(result.plan);
     resetProgress();
     double arc = 0.0;
@@ -391,6 +450,7 @@ bool TaskManager::executionFailed(
   }
   identity_.plan_generation = nextGeneration();
   cancelRollingReplan();
+  saveRegionalPlan();
   plan_ = {};
   resetProgress();
   error_ = error;
@@ -406,7 +466,11 @@ bool TaskManager::beginRecovery(PlanIdentity identity, Clock::time_point now, in
 {
   if (identity != identity_ || !goal_ ||
     (!isPlanConfirmed(identity) && state_ != TaskState::RECOVERY_PENDING)) {return false;}
-  if (max_attempts < 1 || recovery_attempts_ >= static_cast<unsigned int>(max_attempts)) {
+  max_recovery_attempts_ = std::max(1, max_attempts);
+  if (max_attempts < 1 || recovery_attempts_ >= static_cast<unsigned int>(max_recovery_attempts_)) {
+    if (startConnectorRetreat(now)) {
+      return false;
+    }
     terminalFailure(identity, "Recovery 连续尝试次数耗尽");
     return false;
   }
@@ -443,14 +507,62 @@ bool TaskManager::terminalFailure(PlanIdentity identity, const std::string & err
   return true;
 }
 
+bool TaskManager::canRetryRecovery(Clock::time_point now) const
+{
+  return goal_.has_value() && state_ == TaskState::RECOVERY_PENDING && now >= recovery_retry_at_;
+}
+
+
+bool TaskManager::startConnectorRetreat(Clock::time_point now)
+{
+  if (retreating_connector_) {
+    return false;
+  }
+  const auto candidate = entered_connector_ ? entered_connector_ : active_connector_;
+  if (!candidate) {
+    return false;
+  }
+  retreating_connector_ = *candidate;
+  active_connector_.reset();
+  entered_connector_.reset();
+  recovery_attempts_ = 0;
+  planning_failures_ = 0;
+  transient_planning_failures_ = 0;
+  recovery_route_ = nav_msgs::msg::Path{};
+  recovery_route_.header.frame_id = candidate->wait_pose.header.frame_id;
+  recovery_route_.poses.push_back(candidate->wait_pose);
+  recovery_route_.poses.push_back(candidate->exit_pose);
+  recovery_retry_at_ = Clock::time_point{};
+  replan(false);
+  retry_at_ = now;
+  return true;
+}
+
+
 bool TaskManager::finishRecovery(PlanIdentity identity, bool success, const std::string & error,
   Clock::time_point now)
 {
   if (!recoveryConfirmed(identity)) {return false;}
-  if (!success) {return terminalFailure(identity, error);}
-  // 脱困允许退出原通道，重新由拓扑规划器判断区域和后续通行方向。
+  if (!success) {
+    if (recovery_attempts_ < static_cast<unsigned int>(max_recovery_attempts_)) {
+      identity_.plan_generation = nextGeneration();
+      cancelRollingReplan();
+      resetAvoidanceSide();
+      error_ = error;
+      recovery_retry_at_ = now + retry_delay_;
+      retry_at_ = recovery_retry_at_;
+      state_ = TaskState::RECOVERY_PENDING;
+      return true;
+    }
+    if (startConnectorRetreat(now)) {
+      return true;
+    }
+    return terminalFailure(identity, error);
+  }
+  // 区域内脱困保留原路线，通道内脱困仍允许退出原通道。
+  saveRegionalPlan();
   active_connector_.reset();
-  replan();
+  resetForReplan(false);
   retry_at_ = now;
   return true;
 }
@@ -485,7 +597,23 @@ bool TaskManager::executionSucceeded(PlanIdentity identity)
   if (!isPlanConfirmed(identity)) {
     return false;
   }
+  if (retreating_connector_) {
+    // 记录原通行方向，退回路径本身的 from/to 与之相反。
+    retreated_connectors_.emplace(
+      retreating_connector_->connector_id, retreating_connector_->from_region);
+    retreating_connector_.reset();
+    active_connector_.reset();
+    entered_connector_.reset();
+    recovery_attempts_ = 0;
+    planning_failures_ = 0;
+    transient_planning_failures_ = 0;
+    recovery_route_ = nav_msgs::msg::Path{};
+    recovery_retry_at_ = Clock::time_point{};
+    replan(false);
+    return true;
+  }
   active_connector_.reset();
+  entered_connector_.reset();
   cancelRollingReplan();
   resetAvoidanceSide();
   recovery_attempts_ = 0;
@@ -648,7 +776,10 @@ bool TaskManager::observeProgress(
       }
 
       connector_progress_ = std::max(connector_progress_, along);
-      active_connector_ = segment;
+      if (!retreating_connector_) {
+        active_connector_ = segment;
+        entered_connector_ = segment;
+      }
 
       // 还没到出口附近，继续执行当前通道。
       if (along < length - exit_tolerance) {
@@ -657,7 +788,10 @@ bool TaskManager::observeProgress(
 
       // 当前通道完成，后面的代码会继续推进到下一段。
       route_progress_ = std::max(route_progress_, segment_ends_[segment_index_]);
-      active_connector_.reset();
+      if (!retreating_connector_) {
+        active_connector_.reset();
+        entered_connector_.reset();
+      }
 
     } else if (route_progress_ < segment_ends_[segment_index_] - 1e-6) {
       break;
@@ -688,7 +822,10 @@ bool TaskManager::observeProgress(
       const double lateral =
         std::abs((position.x - wait.x) * dy - (position.y - wait.y) * dx) / length;
       if (along >= -entry_clearance && along <= length && lateral <= next.corridor_half_width) {
-        active_connector_ = next;
+        if (!retreating_connector_) {
+          active_connector_ = next;
+          entered_connector_ = next;
+        }
       }
     }
   }
@@ -708,7 +845,8 @@ bool TaskManager::routeInvalid(const ReplanEvent & event, Clock::time_point now)
   }
 
   // 立即撤销路径并停车，冷却时间仅延迟新规划的调度
-  replan();
+  saveRegionalPlan();
+  resetForReplan(false);
   retry_at_ = std::max(now, next_route_plan_at_);
 
   if (event.reason == ReplanReason::MPC_PREDICTED_COLLISION) {
@@ -728,7 +866,7 @@ std::optional<PlanningRequest> TaskManager::beginRollingReplan(
   std::optional<ReplanAnchor> anchor,
   const topology_global_planner::RegionalReplanOptions & regional_options)
 {
-  if (!goal_ || !isPlanConfirmed(event.identity)) {
+  if (!goal_ || !isPlanConfirmed(event.identity) || retreating_connector_) {
     return std::nullopt;
   }
   if (event.reason != ReplanReason::PATH_BLOCKED &&
@@ -754,6 +892,7 @@ std::optional<PlanningRequest> TaskManager::beginRollingReplan(
   req.parent_identity = identity_;
   req.goal = *goal_;
   req.active_connector = active_connector_;
+  req.retreated_connectors = retreated_connectors_;
   req.anchor = std::move(anchor);
   req.regional_options = regional_options;
   req.locked_avoidance_side = lockedAvoidanceSide(now);

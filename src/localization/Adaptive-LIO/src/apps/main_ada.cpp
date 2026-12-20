@@ -359,6 +359,18 @@ int main(int argc, char **argv)
         stop_estimators();
     };
 
+    // A runtime reset must replace both estimator workers and their queued data.
+    const bool allow_reset = common["automatic_reset"].as<bool>(false);
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr reset_sub;
+    if (allow_reset)
+    {
+        reset_sub = node->create_subscription<std_msgs::msg::String>(
+            "/localization/reset_frontend", 1, [&](const std_msgs::msg::String &msg) {
+                if (msg.data == imu_odom_output->session_id && startup.GetPhase() == Startup::Phase::Running)
+                    trigger_fault("backend reset");
+            });
+    }
+
     std::ofstream posterior_trajectory;
     if(!FLAGS_trajectory_file.empty()){
         posterior_trajectory.open(FLAGS_trajectory_file);
@@ -1038,5 +1050,6 @@ int main(int argc, char **argv)
     convert.reset();
     LOG(INFO)<<"All estimator and ROS owners released";
     if (startup.GetPhase() == Startup::Phase::StartupFault) return Startup::kRetryStartupExitCode;
+    if (allow_reset && startup.GetPhase() == Startup::Phase::RuntimeFault) return 76;
     return startup.Failed() ? 1 : 0;
 }

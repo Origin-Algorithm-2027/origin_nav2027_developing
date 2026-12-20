@@ -61,6 +61,47 @@ map_server::MapView makeEmptyMapWithTrack(const map_server::TrackedObstacle & tr
   return map_server::MapView(statics, derived);
 }
 
+TEST(DynamicSafetyTest, RollingAnchorUsesMeasuredPredictionAndActuationDelay)
+{
+  const std::vector<State> states{
+    {5.01, 2, 0, 1, 0, 0}, {5.032, 2, 0, 1.1, 0, 0}, {5.056, 2, 0, 1.2, 0, 0}};
+  Eigen::Vector2d p, v, a;
+  ASSERT_TRUE(samplePrediction(states, 0.02, 0.01, 0, p, v, a));
+  EXPECT_NEAR(p.x(), 5.0, 1e-9);
+  ASSERT_TRUE(samplePrediction(states, 0.02, 0.01, 0.04, p, v, a));
+  EXPECT_NEAR(p.x(), 5.044, 1e-9);
+  EXPECT_NEAR(v.x(), 1.15, 1e-9);
+  EXPECT_NEAR(a.x(), 5, 1e-9);
+  EXPECT_FALSE(samplePrediction(states, 0.02, 0.01, 0.06, p, v, a));
+  EXPECT_FALSE(samplePrediction({}, 0.02, 0.01, 0, p, v, a));
+}
+
+TEST(DynamicSafetyTest, BrakingSeedKeepsMovingUnderHardClearance)
+{
+  MPCConfig config;
+  config.use_acc_constraints = true;
+  MpcSolver solver(config);
+  std::vector<ReferencePoint> ref(config.horizon);
+  for (auto & r : ref) {
+    r.pos.x() = 1.0;
+    r.vel.x() = 1.0;
+  }
+  // 直接跟踪会穿入墙体，深度重叠时无法构造分离平面。
+  auto sample = [](const Eigen::Vector2d &, double, CostLinearization &) {return true;};
+  auto motion = [](const State &, const State & b, std::vector<SafetyPlane> & planes) {
+      if (b.x > 0.22) {return false;}
+      planes.push_back({Eigen::Vector2d(-1, 0), -0.18});
+      return true;
+    };
+  Control u;
+  std::vector<State> states;
+  ASSERT_TRUE(solver.solve({}, ref, u, &states, sample, nullptr, {}, {}, motion));
+  EXPECT_GT(u.vx, 0.0);
+  for (const auto & state : states) {EXPECT_LE(state.x, 0.180001);}
+  auto invalid = [](const Eigen::Vector2d &, double, CostLinearization &) {return false;};
+  EXPECT_FALSE(solver.solve({}, ref, u, &states, invalid, nullptr, {}, {}, motion));
+}
+
 TEST(DynamicSafetyTest, DeepPenetrationAlwaysGeneratesDynamicSafetyPlane)
 {
   // P0-3 回归测试 1：即使预测点深入未来动态障碍占区超过 trust_region，

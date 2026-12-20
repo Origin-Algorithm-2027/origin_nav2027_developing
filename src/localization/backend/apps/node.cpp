@@ -74,11 +74,53 @@ LocalizationNode::LocalizationNode(const rclcpp::NodeOptions & options)
   } else {
     setPhase(params_.uwb_enabled && params_.auto_seed ? "WAIT_UWB" : "WAIT_INITIALPOSE");
   }
+  automatic_recovery_ = declare_parameter<bool>("automatic_recovery", false);
+  if (automatic_recovery_) {
+    reset_pub_ = create_publisher<std_msgs::msg::String>("/localization/reset_frontend", 1);
+  }
   health_sub_ = create_subscription<std_msgs::msg::String>(
     "/odom/status", rclcpp::QoS(1).reliable().transient_local(),
     [this](const std_msgs::msg::String & msg) {
       const auto health = QJsonDocument::fromJson(QByteArray::fromStdString(msg.data)).object();
       const auto phase = health.value("phase").toString();
+      if (automatic_recovery_) {
+        const auto session = health.value("session").toString().toStdString();
+        // The frontend uses host monotonic ticks. A delayed status from an
+        // earlier process must never switch us back to that odometry origin.
+        if (session.empty() || session.size() < session_.size() ||
+          (session.size() == session_.size() && session < session_)) {return;}
+        if (session != session_) {
+          if (!session_.empty()) {enterLost();}
+          session_ = session;
+          waiting_reset_ = false;
+          session_start_ns_ = 0;
+          odom_fault_ = true;
+        }
+        if (phase == "FAULT") {
+          enterLost();
+          waiting_reset_ = true;
+          return;
+        }
+        if (waiting_reset_) {
+          requestReset();
+          return;
+        }
+        if (phase == "INITIALIZING") {
+          odom_fault_ = true;
+          return;
+        }
+        if (!session_start_ns_) {
+          const double stamp = health.value("stamp").toDouble();
+          if (!(stamp > 0 && stamp < 2147483648.)) {return;}
+          session_start_ns_ = static_cast<int64_t>(stamp * 1e9);
+          last_scan_ns_ = std::max(last_scan_ns_, session_start_ns_);
+        }
+        frontend_suspect_ = phase == "SUSPECT" || phase == "RECOVERING";
+        if (lost_) {
+          odom_fault_ = phase != "NORMAL";
+          return;
+        }
+      }
       if (phase == "FAULT" || phase == "INITIALIZING") {
         odom_fault_ = true;
         if (tracking_valid_ || uwb_seed_ || phase == "FAULT") {

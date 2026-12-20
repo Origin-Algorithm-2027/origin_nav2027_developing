@@ -22,97 +22,6 @@ using Type = topology_global_planner::SegmentType;
 using Pose = geometry_msgs::msg::PoseStamped;
 using Clock = std::chrono::steady_clock;
 
-struct Axis
-{
-  double x, y, ux, uy, length;
-  explicit Axis(const Segment & segment)
-  {
-    x = segment.wait_pose.pose.position.x;
-    y = segment.wait_pose.pose.position.y;
-    const auto & end = segment.exit_pose.pose.position;
-    length = std::hypot(end.x - x, end.y - y);
-    if (!std::isfinite(length) || length <= 1e-6) {
-      throw std::invalid_argument("Invalid connector axis");
-    }
-    ux = (end.x - x) / length;
-    uy = (end.y - y) / length;
-  }
-  double along(const Pose & pose) const
-  {
-    const auto & p = pose.pose.position;
-    return (p.x - x) * ux + (p.y - y) * uy;
-  }
-  double lateral(const Pose & pose) const
-  {
-    const auto & p = pose.pose.position;
-    return std::abs((p.y - y) * ux - (p.x - x) * uy);
-  }
-};
-
-// 精确插入入口/出口截面交点，两个 Segment 共享同一个位姿和朝向。
-size_t crossing(std::vector<Pose> & points, size_t begin, const Axis & axis, double plane)
-{
-  if (std::abs(axis.along(points.at(begin)) - plane) < 1e-7) {
-    return begin;
-  }
-  for (size_t i = begin + 1; i < points.size(); ++i) {
-    const double a = axis.along(points[i - 1]), b = axis.along(points[i]);
-    if (a <= plane && b >= plane && b - a > 1e-9) {
-      const double f = (plane - a) / (b - a);
-      auto pose = points[i - 1];
-      pose.pose.position.x += f * (points[i].pose.position.x - pose.pose.position.x);
-      pose.pose.position.y += f * (points[i].pose.position.y - pose.pose.position.y);
-      points.insert(points.begin() + i, pose);
-      return i;
-    }
-  }
-  throw std::runtime_error("Trajectory missed a directed connector section");
-}
-
-Plan split(const Plan & original, nav_msgs::msg::Path curve, double radius)
-{
-  Plan result;
-  result.full_path.header = curve.header;
-  size_t begin = 0;
-  for (size_t i = 0; i < original.segments.size(); ++i) {
-    auto segment = original.segments[i];
-    size_t end = curve.poses.size() - 1;
-    if (segment.type == Type::CONNECTOR) {
-      const Axis axis(segment);
-      if (!std::isfinite(segment.corridor_half_width) || segment.corridor_half_width <= radius) {
-        throw std::runtime_error("Connector is narrower than the robot footprint");
-      }
-      end = crossing(curve.poses, begin, axis, axis.length);
-      double previous = axis.along(curve.poses[begin]);
-      const double original_begin = axis.along(segment.path.poses.front());
-      for (size_t j = begin; j <= end; ++j) {
-        const double along = axis.along(curve.poses[j]);
-        // 车体外接圆必须完全位于通道边界内，禁止逆向及越过入口后回退。
-        if (along < std::min(0.0, original_begin) - 1e-5 || along < previous - 1e-6 ||
-            axis.lateral(curve.poses[j]) + radius > segment.corridor_half_width) {
-          throw std::runtime_error("Trajectory violates directed connector body clearance");
-        }
-        previous = along;
-      }
-    } else if (i + 1 < original.segments.size()) {
-      if (original.segments[i + 1].type != Type::CONNECTOR) {
-        throw std::runtime_error("Unexpected adjacent NORMAL segments");
-      }
-      end = crossing(curve.poses, begin, Axis(original.segments[i + 1]), 0.0);
-    }
-    segment.path.header = curve.header;
-    segment.path.poses.assign(curve.poses.begin() + begin, curve.poses.begin() + end + 1);
-    result.full_path.poses.insert(
-      result.full_path.poses.end(), segment.path.poses.begin(), segment.path.poses.end());
-    result.segments.push_back(std::move(segment));
-    begin = end;
-  }
-  if (begin + 1 != curve.poses.size()) {
-    throw std::runtime_error("Unassigned trajectory suffix");
-  }
-  return result;
-}
-
 Failure mapSolverFailure(tdt::MinimumSnap::Failure failure)
 {
   using SolverFailure = tdt::MinimumSnap::Failure;
@@ -184,26 +93,6 @@ std::string formatSolverReason(tdt::MinimumSnap::Failure failure, const std::str
     return tag;
   }
   return "[" + tag + "] " + detail;
-}
-
-// 从 TopologyPlan 中提取 CONNECTOR 段对应的累计弧长区间。
-std::vector<std::pair<double, double>> extractConnectorArcRanges(const Plan & original)
-{
-  std::vector<std::pair<double, double>> ranges;
-  double arc = 0.0;
-  for (const auto & seg : original.segments) {
-    const double start_arc = arc;
-    for (size_t i = 1; i < seg.path.poses.size(); ++i) {
-      const auto & a = seg.path.poses[i - 1].pose.position;
-      const auto & b = seg.path.poses[i].pose.position;
-      arc += std::hypot(b.x - a.x, b.y - a.y);
-    }
-    if (seg.type == Type::CONNECTOR) {
-      // 保留入口前余量，确保后向扫描将入口限速平滑衔接。
-      ranges.emplace_back(std::max(0.0, start_arc - 0.15), arc + 0.10);
-    }
-  }
-  return ranges;
 }
 
 bool inAnyRange(double s, const std::vector<std::pair<double, double>> & ranges)
@@ -576,6 +465,22 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
         return fallback;
       }
     }
+    // 仅对当前激活区域的 NORMAL 段（区域 FMM 路径）执行 Minimum Jerk 平滑；
+    // CONNECTOR 直线段及后续区域路径不做平滑运算。
+    const auto & active_segment = original.segments.front();
+    if (active_segment.type != Type::NORMAL) {
+      fallback.failure = Failure::DISABLED;
+      fallback.reason = "Active segment is not NORMAL; connector segments are not smoothed";
+      return fallback;
+    }
+    if (active_segment.path.poses.size() < 2) {
+      fallback.failure = Failure::INVALID_INPUT;
+      fallback.reason = "Active NORMAL segment has fewer than 2 poses";
+      return fallback;
+    }
+    const bool has_downstream_segments = original.segments.size() > 1;
+    const bool followed_by_connector =
+      has_downstream_segments && original.segments[1].type == Type::CONNECTOR;
     // 与前端共用地图语义；额外膨胀覆盖障碍栅格面积和多项式采样间隙。
     const double resolution = map.geometry().resolution;
     const double padding = body_radius + std::sqrt(0.5) * resolution;
@@ -593,14 +498,14 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
     tdt::MinimumSnap solver;
     solver.setMap(binary, resolution, map.geometry().origin_x, map.geometry().origin_y);
     solver.setOrder(6);  // 六个系数，即五次多项式。
-    solver.setMaxDx(3);  // 最小化 jerk，跨全部 NORMAL/CONNECTOR 保证 C2 连续。
+    solver.setMaxDx(3);  // 最小化 jerk，仅在当前区域 NORMAL 段内保证 C2 连续。
     solver.setStrictCollision(true);
     solver.setDt(resolution * 0.25);
     // 仅传递外部取消给求解器；超时由 setTL 独立区分，避免将超时误判为取消。
     solver.setCancelChecker(is_cancelled);
-    // 按原始折线弧长选点，保留转角；只去掉重复位置及短共线边。
+    // 仅从当前区域 NORMAL 段提取控制点，保持转角并去除重复点与短共线边。
     std::vector<Eigen::Vector2f> points;
-    for (const auto & pose : original.full_path.poses) {
+    for (const auto & pose : active_segment.path.poses) {
       const auto & p = pose.pose.position;
       Eigen::Vector2f next(p.x, p.y);
       if (!next.allFinite()) {
@@ -690,19 +595,32 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
       }
     }
     points = std::move(controls);
-    const auto connector_ranges = extractConnectorArcRanges(original);
+    double active_arc = 0.0;
+    for (size_t i = 1; i < points.size(); ++i) {
+      active_arc += static_cast<double>((points[i] - points[i - 1]).norm());
+    }
+    std::vector<std::pair<double, double>> connector_ranges;
+    if (followed_by_connector) {
+      // 后接 CONNECTOR 时，仅在当前段末端保留入口前限速余量，使后向扫描平滑减速入通道。
+      connector_ranges.emplace_back(std::max(0.0, active_arc - 0.15), active_arc + 0.10);
+    }
+    BoundaryState effective_boundary = boundary;
+    if (has_downstream_segments) {
+      // 中间区域末端为通道入口而非最终停车点，不强行施加零终端速度约束。
+      effective_boundary.fix_end_vel = false;
+    }
     std::vector<double> base_times;
     std::vector<double> control_arcs;
     std::string time_alloc_reason;
     if (!allocateVelocityProfileTimes(
-          points, connector_ranges, config_, boundary, base_times, control_arcs, time_alloc_reason))
+          points, connector_ranges, config_, effective_boundary, base_times, control_arcs, time_alloc_reason))
     {
       fallback.failure = Failure::KINEMATIC_LIMIT_EXCEEDED;
       fallback.reason = time_alloc_reason;
       return fallback;
     }
 
-    // 若当前快照含 MOVING 动态障碍，预计算原始 FMM 路径的速度场积分风险基线。
+    // 若当前快照含 MOVING 动态障碍，仅对当前区域 FMM 段预计算速度场积分风险基线。
     const auto dyn_obs = map.dynamicObstacles();
     bool has_moving_tracks = false;
     if (dyn_obs) {
@@ -716,7 +634,7 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
     const map_server::VelocityFieldGenerator vf_gen(config_.velocity_field);
     std::pair<double, double> fmm_vf_risk{0.0, 0.0};
     if (has_moving_tracks && config_.velocity_field.enabled) {
-      fmm_vf_risk = computeVelocityFieldRisk(original.full_path, vf_gen, dyn_obs->tracks);
+      fmm_vf_risk = computeVelocityFieldRisk(active_segment.path, vf_gen, dyn_obs->tracks);
     }
 
     for (int attempt = 0; attempt < config_.topology_iterations && !interrupted(); ++attempt) {
@@ -734,16 +652,16 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
         input.setMaxAcc(static_cast<float>(config_.max_acceleration));
         input.setCollisionCheckIter(config_.collision_iterations);
         input.setMaxCorridorRange(static_cast<float>(config_.corridor_range * std::pow(0.5, attempt)));
-        if (boundary.use_init_vel) {
-          input.setInitVel(boundary.init_vel.cast<float>());
+        if (effective_boundary.use_init_vel) {
+          input.setInitVel(effective_boundary.init_vel.cast<float>());
         } else {
           input.setInitVel(Eigen::Vector2f::Zero());
         }
-        if (boundary.use_init_acc) {
-          input.setInitAcc(boundary.init_acc.cast<float>());
+        if (effective_boundary.use_init_acc) {
+          input.setInitAcc(effective_boundary.init_acc.cast<float>());
         }
-        if (boundary.fix_end_vel) {
-          input.setEndVel(boundary.end_vel.cast<float>());
+        if (effective_boundary.fix_end_vel) {
+          input.setEndVel(effective_boundary.end_vel.cast<float>());
         } else {
           input.clearEndVel();
         }
@@ -825,8 +743,8 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
         pose.pose.orientation.w = std::cos(yaw * 0.5);
         curve.poses.push_back(pose);
       }
-      curve.poses.front() = original.full_path.poses.front();
-      curve.poses.back() = original.full_path.poses.back();
+      curve.poses.front() = active_segment.path.poses.front();
+      curve.poses.back() = active_segment.path.poses.back();
       // 端点精确恢复后再完整复检；不允许采样或浮点误差绕过地图检查。
       bool clear = true;
       for (size_t j = 1; j < curve.poses.size() && clear; ++j) {
@@ -856,9 +774,9 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
               std::to_string(smooth_vf_risk.first) + " vs FMM " + std::to_string(fmm_vf_risk.first) + ")";
             continue;
           }
-          if (boundary.locked_avoidance_side != 0) {
+          if (effective_boundary.locked_avoidance_side != 0) {
             const int candidate_side = evaluateAvoidanceSide(curve, dyn_obs->tracks);
-            if (candidate_side != 0 && candidate_side != boundary.locked_avoidance_side) {
+            if (candidate_side != 0 && candidate_side != effective_boundary.locked_avoidance_side) {
               fallback.failure = Failure::VELOCITY_FIELD_REGRESSED;
               fallback.reason = "Smoothed trajectory flipped locked avoidance side";
               continue;
@@ -876,13 +794,28 @@ Result Smoother::smooth(const Plan & original, const map_server::MapView & map,
       }
 
       try {
-        auto candidate = split(original, std::move(curve), body_radius + resolution * 0.25);
+        // 仅替换当前激活区域的 NORMAL 段，原样保留后续 CONNECTOR 直线段与下游区域分段。
+        Plan candidate;
+        candidate.full_path.header = original.full_path.header;
+        candidate.segments = original.segments;
+        candidate.segments.front().path = std::move(curve);
+        candidate.segments.front().path.header = original.full_path.header;
+        for (const auto & seg : candidate.segments) {
+          candidate.full_path.poses.insert(
+            candidate.full_path.poses.end(),
+            seg.path.poses.begin(),
+            seg.path.poses.end());
+        }
         if (topology_valid(candidate) && !interrupted()) {
           Result ok;
           ok.plan = std::move(candidate);
           ok.smoothed = true;
           ok.failure = Failure::NONE;
-          if (!output.polyCoeffs.empty() && output.polyCoeffs.size() == output.segmentDurations.size()) {
+          // 仅当整条路径仅包含当前单段区域路径时输出 TimedTrajectory；
+          // 多段拓扑路径由控制器按 PathTrajectory 连续衔接后续直行 CONNECTOR 与下游区域，避免在通道入口停滞。
+          if (!has_downstream_segments && !output.polyCoeffs.empty() &&
+              output.polyCoeffs.size() == output.segmentDurations.size())
+          {
             ok.segment_durations = std::move(output.segmentDurations);
             ok.poly_coeffs = std::move(output.polyCoeffs);
             ok.total_duration_s = std::accumulate(

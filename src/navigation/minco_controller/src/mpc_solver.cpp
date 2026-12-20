@@ -435,7 +435,14 @@ bool MpcSolver::solve(const State & curr,
   if (!solveImpl(curr, ref_traj, accepted, &prediction, sample_cost, observed,
       sample_envelope, sample_motion, ref_cost_ptr, nullptr, &converged_costs))
   {
-    return false;
+    // 直接跟踪的初值可能深入障碍，局部分离平面无解。改从受加速度约束的
+    // 制动轨迹线性化，仍然优化原参考并重新验证全部硬约束。
+    if (!sample_cost || last_status_ == -1 ||
+        !solveImpl(curr, ref_traj, accepted, &prediction, sample_cost, observed,
+          sample_envelope, sample_motion, ref_cost_ptr, nullptr, &converged_costs, true))
+    {
+      return false;
+    }
   }
   const double speed = std::hypot(accepted.vx, accepted.vy);
   if (speed > 1e-10 && speed < command_model_.deadzone) {
@@ -479,7 +486,7 @@ bool MpcSolver::solveImpl(const State & curr,
   const MotionSampler & sample_motion,
   const std::vector<double> * cached_ref_cost,
   const std::vector<CostLinearization> * seed_costs,
-  std::vector<CostLinearization> * out_costs)
+  std::vector<CostLinearization> * out_costs, bool braking_seed)
 {
   out_u = Control{};
   if (out_pred) {out_pred->clear();}
@@ -496,7 +503,15 @@ bool MpcSolver::solveImpl(const State & curr,
   Control best_control;
   std::vector<State> best;
   bool seeded_with_obstacles = false;
-  if (seed_costs && !seed_costs->empty() &&
+  if (braking_seed) {
+    auto brake = ref_traj;
+    for (auto & point : brake) {
+      point.pos = {curr.x, curr.y};
+      point.vel.setZero();
+    }
+    if (!solveOnce(curr, brake, {}, best_control, &best)) {return false;}
+    seeded_with_obstacles = true;
+  } else if (seed_costs && !seed_costs->empty() &&
     solveOnce(curr, ref_traj, *seed_costs, best_control, &best))
   {
     seeded_with_obstacles = true;
@@ -619,7 +634,8 @@ bool MpcSolver::solveImpl(const State & curr,
     for (int iteration = 0; iteration < config_.obstacle_iterations; ++iteration) {
       Control candidate_control;
       std::vector<State> candidate;
-      const bool best_is_safe = safe(best, costs);
+      // 制动初值只提供线性化点，不能作为原跟踪目标的已求解结果直接返回。
+      const bool best_is_safe = !(braking_seed && iteration == 0) && safe(best, costs);
       // 基础 QP 已是跟踪/速度目标的最优解；若完整轮廓检查安全且障碍残差为零，
       // 非负障碍代价不可能再改善目标。直接保留已认证解，避免重复求解和轮廓生成。
       if (iteration == 0 && !seeded_with_obstacles && best_is_safe &&
