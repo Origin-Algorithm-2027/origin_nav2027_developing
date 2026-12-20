@@ -36,6 +36,7 @@ void LocalizationNode::uwbCallback(const geometry_msgs::msg::PoseStamped & msg)
   const rclcpp::Time raw(msg.header.stamp);
   if (raw.nanoseconds() <= 0 || raw.seconds() + params_.offset <= 0) {return;}
   const auto stamp = raw + rclcpp::Duration::from_seconds(params_.offset);
+  if (stamp.nanoseconds() < session_start_ns_) {return;}
   const double age = (now() - stamp).seconds();
   if (!uwb::validTime(params_, age, stamp.nanoseconds(), last_uwb_ns_)) {return;}
   const auto & p = msg.pose.position;

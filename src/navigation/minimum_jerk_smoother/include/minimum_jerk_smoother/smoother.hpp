@@ -79,6 +79,8 @@ struct Result
 };
 
 // 无 Node、Service 和后台线程；调用者提供同一次规划的地图快照和拓扑校验。
+// 仅对当前激活区域的 NORMAL 段（区域 FMM 路径）执行 Minimum Jerk 平滑，
+// 保持 CONNECTOR 直线段及后续区域路径原样不变。
 class Smoother
 {
 public:

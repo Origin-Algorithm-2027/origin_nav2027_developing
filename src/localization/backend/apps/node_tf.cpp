@@ -186,7 +186,7 @@ void LocalizationNode::publishTransform()
   std::array<double, 3> modify_reference{};
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    available = transform_available_;
+    available = transform_available_ && !globalSearch();
     map_T_odom = map_T_odom_;
     modify_reference_valid = modify_reference_valid_;
     modify_reference = modify_reference_;

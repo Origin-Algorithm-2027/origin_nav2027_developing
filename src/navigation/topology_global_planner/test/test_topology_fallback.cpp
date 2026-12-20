@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <unistd.h>
 
 #include "map_server/costmap_generator.hpp"
@@ -63,7 +65,7 @@ protected:
     view = map_server::MapView(statics, m);
   }
 
-  void init(YAML::Node config)
+  void init(YAML::Node config, double blocked_memory_s = 0.0, double blocked_penalty = 100.0)
   {
     auto file = std::filesystem::current_path() /
       ("topology_test_" + std::to_string(getpid()) + ".yaml");
@@ -71,6 +73,10 @@ protected:
     auto node = std::make_shared<rclcpp::Node>("topology_fallback_test");
     node->declare_parameter("TopoPlanner.topology_yaml", file.string());
     node->declare_parameter("TopoPlanner.grid.use_astar", true);
+    if (blocked_memory_s > 0.0) {
+      node->declare_parameter("TopoPlanner.connector_blocked_memory_s", blocked_memory_s);
+      node->declare_parameter("TopoPlanner.connector_blocked_penalty", blocked_penalty);
+    }
     planner.initialize(node, std::make_shared<tf2_ros::Buffer>(node->get_clock()),
       &view, "map", "base_link", "TopoPlanner", 0.15);
     std::filesystem::remove(file);
@@ -181,6 +187,114 @@ TEST_F(Fallback, ParallelConnectors)
   init(config);
   update({c4});
   EXPECT_EQ(route(plan()), "P");
+}
+
+TEST_F(Fallback, RegionDetourKeepsSelectedTunnel)
+{
+  auto config = layout(1);
+  for (int i = 1; i <= 2; ++i) {
+    auto alternative = YAML::Clone(config["connectors"][3]);
+    alternative["id"] = "P" + std::to_string(i);
+    alternative["cost"] = i + 1;
+    alternative["portal"]["end"]["y"] = 1.0 + 0.6 * i;
+    alternative["portal"]["start"]["y"] = 1.0 + 0.6 * i;
+    config["connectors"].push_back(alternative);
+  }
+  start = pose(-2.0, 1.0);
+  init(config);
+  update({c4});
+  const auto selected = plan();
+  ASSERT_EQ(route(selected), "P1");
+  // 新快照只观测到区域内障碍。全局搜索会重新选择 C4，区域绕行必须保持 P1。
+  update({{-1.2, 1.3}});
+  ASSERT_EQ(route(plan()), "C4");
+  const auto local = planner.planWithinRegion(selected, 0, start, goal);
+  EXPECT_EQ(route(local.plan), "P1");
+  EXPECT_NE(local.plan.segments.front().path.poses, selected.segments.front().path.poses);
+}
+
+TEST_F(Fallback, RetreatFromBlockedConnectorAndReplan)
+{
+  init(layout(1));
+  update({});
+  auto initial = plan();
+  ASSERT_EQ(route(initial), "C4");
+  const auto & conn = initial.segments.at(1);
+
+  // 机器人已进入 C4 中段，出口侧被堵死，退至入口外并预留停车容差。
+  update({{0.35, 1.0}});
+  const auto inside_c4 = pose(0.0, 1.0);
+  const auto retreat = planner.planConnectorRetreat(inside_c4, conn, {}, 1.02, 1.30);
+  ASSERT_EQ(retreat.segments.size(), 1u);
+  EXPECT_EQ(retreat.segments.front().type, SegmentType::CONNECTOR);
+  EXPECT_EQ(retreat.segments.front().connector_id, "C4");
+  const auto & stopped = retreat.full_path.poses.back();
+  EXPECT_NEAR(stopped.pose.position.x, conn.wait_pose.pose.position.x - 1.30, 1e-4);
+  EXPECT_NEAR(retreat.full_path.poses.back().pose.position.y, conn.wait_pose.pose.position.y, 1e-4);
+
+  // 首选落点被占，仍要保证最早停车时入口在 0.55 m 过滤半径之外。
+  update({{-1.70, 1.0}});
+  const auto shorter = planner.planConnectorRetreat(inside_c4, conn, {}, 1.02, 1.30);
+  EXPECT_GT(conn.wait_pose.pose.position.x - shorter.full_path.poses.back().pose.position.x - 0.30, 0.55);
+  update({{-1.70, 1.0}, {-1.42, 1.0}});
+  EXPECT_THROW(planner.planConnectorRetreat(inside_c4, conn, {}, 1.02, 1.30), PlanningError);
+  update({{0.35, 1.0}});
+  // 退回后，清空 active_connector 重新规划应自动绕走 C1C2C3。
+  const auto rerouted = planner.plan(stopped, goal, std::nullopt);
+  EXPECT_EQ(route(rerouted), "C1C2C3");
+
+  // 复现入口附近的障碍从快照中消失，未携带退回记录时会立即再次选择 C4。
+  update({});
+  EXPECT_EQ(route(planner.plan(stopped, goal, std::nullopt)), "C4");
+  const RetreatedConnectors excluded{{conn.connector_id, conn.from_region}};
+  EXPECT_EQ(route(planner.plan(stopped, goal, std::nullopt, {}, excluded)), "C1C2C3");
+  EXPECT_EQ(route(planner.plan(goal, start, std::nullopt, {}, excluded)), "C4");
+  EXPECT_THROW(planner.plan(start, goal, std::nullopt, {}, {{"C4", "R1"}, {"C1", "R1"}}),
+    PlanningError);
+  EXPECT_EQ(route(plan()), "C4");
+}
+
+TEST_F(Fallback, BlockedConnectorMemoryPreventsC2C3PingPongAndExpires)
+{
+  auto config = YAML::Load(R"(
+regions:
+  - {id: R1, name: R1, polygon: [{x: -3, y: -3}, {x: 0, y: -3}, {x: 0, y: 3}, {x: -3, y: 3}]}
+  - {id: R2, name: R2, polygon: [{x: 0, y: -3}, {x: 3, y: -3}, {x: 3, y: 3}, {x: 0, y: 3}]}
+connectors:
+  - {id: C1, from: R1, to: R2, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: -0.4, y: 2.0}, end: {x: 0.4, y: 2.0}}}
+  - {id: C2, from: R1, to: R2, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: -0.4, y: 0.0}, end: {x: 0.4, y: 0.0}}}
+  - {id: C3, from: R1, to: R2, mode: two_way, action: down, cost: 1,
+     portal: {start: {x: -0.4, y: -1.2}, end: {x: 0.4, y: -1.2}}}
+)");
+  start = pose(-1.5, 0.0);
+  goal = pose(1.5, 0.0);
+  init(config, 0.25, 100.0);
+
+  // 初始最近通道为 C2。
+  update({});
+  EXPECT_EQ(route(plan()), "C2");
+
+  // C2 被堵 -> 改走次近的 C3，并记录 C2 短期受阻记忆。
+  update({{-0.4, 0.0}});
+  EXPECT_EQ(route(plan()), "C3");
+
+  // 模拟离开 C2 雷达视野导致 C2 障碍从 1 s 记忆地图消失，同时在 C3 处发现 C3 被堵：
+  // 由于 C2 仍在短期受阻记忆窗内，不应来回乒乓选回 C2，而应直接绕走远路 C1。
+  update({{-0.4, -1.2}});
+  EXPECT_EQ(route(plan()), "C1");
+
+  // 若 C3 与 C1 同时被堵而 C2 实际已清空，软代价惩罚允许优雅回退到最早受阻的 C2，而非直接无解。
+  update({{-0.4, -1.2}, {-0.4, 2.0}});
+  EXPECT_EQ(route(plan()), "C2");
+
+  // 重新记录 C2 受阻并等待记忆窗口超时后，应恢复优先选择 C2。
+  update({{-0.4, 0.0}});
+  EXPECT_EQ(route(plan()), "C3");
+  update({});
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  EXPECT_EQ(route(plan()), "C2");
 }
 }  // namespace
 }  // namespace topology_global_planner

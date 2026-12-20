@@ -36,6 +36,16 @@ void LocalizationNode::rejectScan()
 {
   ++consecutive_failures_;
   candidate_valid_ = false;
+  if (globalSearch()) {
+    if (!lost_ && ++recovery_failures_ >= 3 && !session_.empty()) {
+      enterLost();
+      waiting_reset_ = true;
+      requestReset();
+    } else {
+      setPhase(lost_ ? "LOST" : "SUSPECT");
+    }
+    return;
+  }
   if (uwb_seed_) {
     setPhase("INITIALIZING_UWB");
   } else if (tracking_valid_) {
@@ -63,7 +73,7 @@ void LocalizationNode::performLocalization()
   std::size_t request_generation = 0;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (odom_fault_ || (!manual_seed_pending_ && !tracking_valid_)) {
+    if (odom_fault_ || (!manual_seed_pending_ && !tracking_valid_ && !lost_)) {
       return;
     }
     request_generation = registration_request_generation_;
@@ -123,6 +133,14 @@ void LocalizationNode::performLocalization()
     }
     initial_guess = (uwb_seed_ ? uwb_guess_ : map_T_odom_) * frames.back().odom_T_base;
   }
+  if (globalSearch()) {
+    if (frontend_suspect_) {return;}
+    if (!findGlobalSeed(*raw_source, initial_guess)) {
+      rejectScan();
+      return;
+    }
+    was_tracking = false;
+  }
   initial_guess = projectTo4DoF(initial_guess);
   if (!updateLocalMaps(initial_guess.translation())) {
     rejectScan();
@@ -143,7 +161,7 @@ void LocalizationNode::performLocalization()
   Eigen::Isometry3d stage_guess = initial_guess;
   StageResult coarse_result;
   std::size_t coarse_points = 0;
-  if (run_coarse) {
+  if (run_coarse && !globalSearch()) {
     auto coarse_source = preprocessSource(*raw_source, params_.source_coarse_leaf_size);
     if (coarse_source) {
       coarse_points = coarse_source->size();
@@ -219,12 +237,31 @@ void LocalizationNode::performLocalization()
       return;
     }
   }
+  if (globalSearch() && (!final_result.converged ||
+    (initial_guess.translation() - final_result.transform.translation()).norm() >
+    params_.max_tracking_translation_correction))
+  {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      "Unstable recovery: converged=%d rmse=%.4f inlier_ratio=%.3f",
+      final_result.converged, quality.rmse, quality.inlier_ratio);
+    rejectScan();
+    return;
+  }
   if (needs_confirmation_) {
     // Compare candidates at the same body position even while the robot moves.
     const Eigen::Isometry3d delta = (candidate_ * odom_T_base).inverse() * final_result.transform;
     if (!candidate_valid_ || delta.translation().norm() > params_.max_fitness_rmse ||
       Eigen::AngleAxisd(delta.linear()).angle() > deg2rad(5.0))
     {
+      if (globalSearch()) {
+        // Require independent frames and count contradictory confirmations
+        // as failed attempts instead of alternating between aliases forever.
+        scan_buffer_.clear();
+        if (candidate_valid_) {
+          rejectScan();
+          return;
+        }
+      }
       candidate_ = observed;
       candidate_valid_ = true;
       setPhase("RECOVERING");
@@ -274,6 +311,10 @@ void LocalizationNode::performLocalization()
     if (request_generation != registration_request_generation_) {
       stale_result = true;
     } else {
+      trusted_pose_ = map_T_base;
+      have_trusted_pose_ = true;
+      recovery_failures_ = 0;
+      lost_ = false;
       map_T_odom_ = map_T_odom;
       if (params_.enable_tf_modify && !modify_reference_valid_) {
         std::array<double, 3> accepted_modify_reference{};
@@ -302,6 +343,7 @@ void LocalizationNode::performLocalization()
     return;
   }
 
+  if (was_initial_or_recovery) {publishTransform();}
   setPhase("NORMAL");
   publishPose(map_T_base, frames.back().stamp, quality);
   publishAlignedCloud(fine_source, final_result.transform, frames.back().stamp);

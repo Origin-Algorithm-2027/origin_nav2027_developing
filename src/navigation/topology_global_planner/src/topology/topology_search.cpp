@@ -11,7 +11,7 @@ namespace topology_global_planner
 TopologySearchResult TopologyGlobalPlanner::searchTopology(
   const std::string & start_region, const std::string & goal_region,
   const geometry_msgs::msg::PoseStamped & start, const geometry_msgs::msg::PoseStamped & goal,
-  const std::set<Leg> & blocked) const
+  const std::set<Leg> & blocked, double memory_now_s) const
 {
   // 不合并同一区域的不同入口。某个出口到下一入口受阻时，可从另一出口接近。
   // 按 (拓扑总成本, 估计总距离) 排序，距离仅用于同成本选路。
@@ -70,7 +70,8 @@ TopologySearchResult TopologyGlobalPlanner::searchTopology(
       if (blocked.count({state, next}) || blocked.count({next, next})) {continue;}
       const auto & entry = forward ? c.portal_start : c.portal_end;
       const auto & exit = forward ? c.portal_end : c.portal_start;
-      const Score candidate{score.first + edge.cost,
+      const double penalty = connectorBlockedPenalty(next, memory_now_s);
+      const Score candidate{score.first + edge.cost + penalty,
         score.second + distance(position, entry) + distance(entry, exit)};
       if (candidate < best[next]) {
         best[next] = candidate;

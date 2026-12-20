@@ -26,6 +26,12 @@ enum class TrackState : uint8_t
   MOVING = 1,
   QUASI_STATIC = 2
 };
+struct PredictedMotion
+{
+  Eigen::Vector2d position{0.0, 0.0};
+  Eigen::Vector2d velocity{0.0, 0.0};
+  Eigen::Vector2d acceleration{0.0, 0.0};
+};
 struct TrackedObstacle
 {
   uint32_t id{0};
@@ -46,20 +52,73 @@ struct TrackedObstacle
     return velocity.norm();
   }
 
-  Eigen::Vector2d predictPosition(double dt) const
+  PredictedMotion predictState(double dt) const
   {
+    PredictedMotion out{position, velocity, acceleration};
     if (!std::isfinite(dt) || dt <= 0.0)
     {
-      return position;
+      return out;
     }
     const double lambda = accel_damping;
-    double a_coeff = 0.5 * dt * dt;
-    if (std::isfinite(lambda) && lambda > 1e-4)
+    const bool damped = std::isfinite(lambda) && lambda > 1e-4;
+    const auto kv = [&](double t) {
+      return damped ? (1.0 - std::exp(-lambda * t)) / lambda : t;
+    };
+    const auto kp = [&](double t) {
+      if (!damped)
+      {
+        return 0.5 * t * t;
+      }
+      const double lt = lambda * t;
+      return (lt - 1.0 + std::exp(-lt)) / (lambda * lambda);
+    };
+    const auto ka = [&](double t) {
+      return damped ? std::exp(-lambda * t) : 1.0;
+    };
+
+    const Eigen::Vector2d acc = acceleration.allFinite() ? acceleration : Eigen::Vector2d::Zero();
+    const Eigen::Vector2d vel = velocity.allFinite() ? velocity : Eigen::Vector2d::Zero();
+    const double s0 = vel.norm();
+    const double kv_dt = kv(dt);
+    const double kp_dt = kp(dt);
+    const double ka_dt = ka(dt);
+
+    if (s0 > 1e-6)
     {
-      const double lt = lambda * dt;
-      a_coeff = (lt - 1.0 + std::exp(-lt)) / (lambda * lambda);
+      const Eigen::Vector2d u = vel / s0;
+      const double a_par = acc.dot(u);
+      const Eigen::Vector2d a_perp = acc - a_par * u;
+      if (a_par < 0.0 && s0 + a_par * kv_dt <= 0.0)
+      {
+        // 缺少反向运动证据的急减速目标：切向速度降至零后冻结切向位移与切向速度，
+        // 保留横向运动，确保位置/速度/加速度外推连续且物理一致。
+        double t_stop = dt;
+        if (damped)
+        {
+          const double ratio = std::clamp(lambda * s0 / (-a_par), 0.0, 1.0 - 1e-12);
+          t_stop = std::clamp(-std::log(1.0 - ratio) / lambda, 0.0, dt);
+        }
+        else
+        {
+          t_stop = std::clamp(s0 / (-a_par), 0.0, dt);
+        }
+        const double dp_par = s0 * t_stop + a_par * kp(t_stop);
+        out.position = position + dp_par * u + a_perp * kp_dt;
+        out.velocity = a_perp * kv_dt;
+        out.acceleration = a_perp * ka_dt;
+        return out;
+      }
     }
-    return position + velocity * dt + acceleration * a_coeff;
+
+    out.position = position + vel * dt + acc * kp_dt;
+    out.velocity = vel + acc * kv_dt;
+    out.acceleration = acc * ka_dt;
+    return out;
+  }
+
+  Eigen::Vector2d predictPosition(double dt) const
+  {
+    return predictState(dt).position;
   }
 
   double predictRadius(double dt) const

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -83,7 +84,8 @@ public:
     const std::optional<Segment> & active_connector,
     std::function<bool()> cancel_checker = []() {
       return false;
-    });
+    },
+    const RetreatedConnectors & retreated = {});
 
   // L2 区域/局部窗口独立重规划：仅重算当前 NORMAL 段（支持 Region Mask ∩ 局部窗口及逐级扩窗），
   // 复用下游全部已规划的 CONNECTOR 与 Region 分段并原子重建 full_path。
@@ -97,8 +99,22 @@ public:
       return false;
     });
 
+  // 通道内连续脱困失败后，沿反向轴线退至入口外的观测位置，距离已含停车容差。
+  TopologyPlan planConnectorRetreat(
+    const geometry_msgs::msg::PoseStamped & start,
+    const Segment & connector,
+    std::function<bool()> cancel_checker = {},
+    double minimum_setback = 0.0, double preferred_setback = 0.0);
+
   // 复用当前拓扑配置复检平滑结果，不重新搜索或改变通道选择。
   bool validateSmoothedPlan(const TopologyPlan & reference, const TopologyPlan & candidate) const;
+
+  // 记录某条有向通道近期受阻（用于 3~5 s 短期拓扑边代价记忆窗口，防止离开雷达视野后立即回头重选）。
+  void markConnectorBlocked(
+    const std::string & connector_id,
+    const std::string & from_region,
+    const std::string & to_region);
+  void clearBlockedConnectorMemory();
 
 private:
   // 配置读取与区域查询
@@ -136,7 +152,13 @@ private:
     const std::string & goal_region,
     const geometry_msgs::msg::PoseStamped & start,
     const geometry_msgs::msg::PoseStamped & goal,
-    const std::set<Leg> & blocked) const;
+    const std::set<Leg> & blocked,
+    double memory_now_s) const;
+
+  double currentMemoryTimeSec();
+  void pruneBlockedConnectorMemory(double now_s);
+  void recordBlockedDirectedConnector(int directed_id, double now_s);
+  double connectorBlockedPenalty(int directed_id, double now_s) const;
 
   nav_msgs::msg::Path makeInnerPlannerPath(const geometry_msgs::msg::PoseStamped & start,
     const geometry_msgs::msg::PoseStamped & goal,
@@ -197,6 +219,8 @@ private:
   double region_constraint_tolerance_{0.15};
   double connector_path_half_width_{0.8};
   double connector_entry_clearance_{0.5};
+  double connector_blocked_memory_s_{0.0};
+  double connector_blocked_penalty_{100.0};
 
   std::unique_ptr<grid::GridPlanner> grid_planner_;
   std::function<bool()> cancel_checker_{[]() {
@@ -206,6 +230,8 @@ private:
   std::vector<Region> regions_;
   std::vector<Connector> connectors_;
   std::unordered_map<std::string, std::vector<DirectedEdge>> graph_;
+  std::unordered_map<int, double> blocked_connectors_;
+  bool memory_using_ros_clock_{false};
   mutable std::optional<map_server::GridGeometry> mask_cache_geometry_;
   mutable std::unordered_map<std::string, CachedRegionMask> region_masks_;
 };

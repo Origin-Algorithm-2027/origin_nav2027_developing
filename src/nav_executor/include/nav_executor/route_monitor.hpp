@@ -7,7 +7,6 @@
 #include "nav_executor/task_manager.hpp"
 #include "map_server/map_view.hpp"
 #include "map_server/footprint.hpp"
-#include "map_server/velocity_field.hpp"
 #include "minco_controller/timed_trajectory.hpp"
 #include "minco_controller/trajectory_safety.hpp"
 
@@ -29,10 +28,27 @@ struct RouteMonitorConfig
   double blocked_maximum_sample_gap{1.0};
   bool dynamic_avoidance_enabled{true};
   double dynamic_lookahead_distance{5.5};
-  double dynamic_trigger_phi{0.30};
+  double dynamic_soft_margin_m{0.20};
   double ca_prediction_horizon_s{1.5};
-  map_server::VelocityFieldOptions velocity_field{};
 };
+
+// 根据事件风险分级与制动可行性决定：尝试滚动重规划，或允许无解时停车保护。
+struct ReplanRouteDecision
+{
+  bool try_rolling{false};
+  bool allow_stop_if_replan_unavailable{true};
+  bool soft_margin_only{false};
+  double anchor_reach_distance{0.0};
+  double safe_rolling_distance{0.0};
+};
+
+ReplanRouteDecision decideReplanRoute(
+  const ReplanEvent & event,
+  double measured_speed_mps,
+  double braking_decel_mps2,
+  double control_delay_s,
+  double anchor_budget_s,
+  double min_rolling_distance_m);
 
 // 使用已确认路径坐标系下的有效反馈检测路线状态，任务管理器负责有效性与调度
 class RouteMonitor
@@ -86,7 +102,6 @@ private:
   std::vector<double> path_arcs_;
   std::optional<size_t> observe_segment_hint_;
   std::optional<size_t> blocked_segment_hint_;
-  map_server::VelocityFieldGenerator velocity_field_;
   minco_controller::TrajectorySafetyCache safety_cache_;
 };
 } // 命名空间 nav_executor

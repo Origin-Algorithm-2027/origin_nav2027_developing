@@ -1,4 +1,5 @@
 """Run after sourcing install/setup.bash. Uses a separate localhost ROS domain."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -19,7 +20,7 @@ from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 PKG = 'backend'
 
 
-def exercise(directory, enabled, moving=False, mode='gtsam'):
+def exercise(directory, enabled, moving=False, mode='gtsam', automatic=False):
     # Non-symmetric three-plane scene. True map->odom translation is +1 m.
     rng = np.random.default_rng(123)
     points = rng.uniform([-3, -3, -1, 1], [4, 5, 2, 2], (6000, 4)).astype('float32')
@@ -60,6 +61,17 @@ def exercise(directory, enabled, moving=False, mode='gtsam'):
             '-p', 'pcd_file:='+str(pcd), '-p', 'enable_tf_modify:=false', '-p', 'backend.type:='+mode,
             '-p', 'backend.keyframe.max_interval:=0.15',
             '-p', 'num_threads:=2', '-p', 'min_target_points:=100', '-p', 'accumulation_frames:=1']
+    resets = []
+    if automatic:
+        args.extend(['-p', 'automatic_recovery:=true'])
+        n.create_subscription(String, '/localization/reset_frontend',
+                              lambda m: resets.append(m.data), 10)
+
+    def report(session, phase):
+        health.publish(String(data=json.dumps(dict(
+            session=session, phase=phase, stamp=clock.now().nanoseconds / 1e9))))
+        drain(.15)
+
     if enabled:
         args.extend(['-p', 'uwb.enabled:=true', '-p', 'uwb.effective_rate_hz:=0.0', '-p', 'uwb.antenna_position_body.x:=0.2',
                      '-p', 'uwb.zero_pose.yaw_deg:=90.0'])
@@ -102,6 +114,8 @@ def exercise(directory, enabled, moving=False, mode='gtsam'):
         wait(lambda: phases and seed.get_subscription_count() and laser.get_subscription_count()
              and (not enabled or uwb.get_subscription_count()))
         assert bool(uwb.get_subscription_count()) == enabled
+        if automatic:
+            report("1", "NORMAL")
         scan()
         position(1.4, 3.)
         drain(.35)
@@ -164,6 +178,38 @@ def exercise(directory, enabled, moving=False, mode='gtsam'):
             drain(.32)
         wait(lambda: phases[-1] == 'SUSPECT')
         assert len(poses) == 2
+        if automatic:
+            # A different position and heading, beyond the tracking gate.
+            points[:, 0] += 3.
+            points[:, :2] = points[:, [1, 0]] * [1., -1.]
+            scan()
+            wait(lambda: phases[-1] == 'RECOVERING')
+            scan()
+            wait(lambda: phases[-1] == 'NORMAL' and len(poses) == 3)
+            assert abs(poses[-1].pose.pose.position.x + 2.) < .1
+            assert not resets
+            for _ in range(6):
+                stale = scan(24)
+                drain(.35)
+            wait(lambda: phases[-1] == 'LOST' and resets)
+            assert set(resets) == {'1'}
+            report('1', 'NORMAL')
+            scan()
+            drain(.3)
+            assert phases[-1] == 'LOST' and len(poses) == 3
+            report('2', 'NORMAL')
+            report('1', 'FAULT')  # late status from the retired process
+            laser.publish(stale)
+            drain(.35)
+            assert phases[-1] == 'LOST'
+            scan()
+            wait(lambda: phases[-1] == 'RECOVERING')
+            scan()
+            wait(lambda: phases[-1] == 'NORMAL' and len(poses) == 4)
+            report('2', 'FAULT')
+            wait(lambda: phases[-1] == 'LOST')
+            print('PASS automatic recovery', phases)
+            return
         if enabled:
             position(1.)
             wait(lambda: phases[-1] == 'INITIALIZING_UWB')
@@ -195,6 +241,7 @@ if __name__ == '__main__':
     rclpy.init()
     try:
         with tempfile.TemporaryDirectory() as tmp:
+            exercise(Path(tmp), False, automatic=True)
             for state in [False, True]:
                 exercise(Path(tmp), state)
             exercise(Path(tmp), True, moving=True)

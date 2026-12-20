@@ -139,9 +139,9 @@ nav_executor:
         safety_margin: 0.02      # m，路线阻塞检查在已有车体尺寸之外增加的余量
         confirmations: 1         # 连续多个新地图快照均判为阻塞，才触发重规划
         maximum_sample_gap: 1.0  # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
-        dynamic_avoidance_enabled: true     # 启用动态目标前瞻交会与速度场核心区提前绕行触发
+        dynamic_avoidance_enabled: true     # 启用基于统一时空安全余量 d(t) 的动态前瞻监控
         dynamic_lookahead_distance: 5.5     # m，动态提前绕行的前向扫描弧长（3.0 m/s 候选值）
-        dynamic_trigger_phi: 0.30           # 路径进入速度扩散场 phi >= 此值时触发不停顿绕行重规划
+        dynamic_soft_margin_m: 0.20         # m，时空安全余量落入 (0, 此值] 时触发不强停的提前滚动绕行
         ca_prediction_horizon_s: 1.5        # s，CA-KF 动态时空交会置信预测视野
         rolling_replan_min_distance: 0.45   # m，基础热重规划最小距离下限（叠加随速制动余量）
     rolling_replan:
@@ -153,7 +153,7 @@ nav_executor:
       local_window_lookahead_m: 8.0         # m，局部动态窗口前向接回弧长
       local_window_margin_m: 3.0            # m，局部动态窗口侧向裕量
     path_smoother:
-      enabled: true             # L3 连续时空 Minimum Jerk 平滑（输出 TimedTrajectory，失败安全回退）
+      enabled: true             # L3 当前区域 FMM 路径 Minimum Jerk 平滑（不平滑 CONNECTOR 直线段与下游区域，失败安全回退）
       timeout: 0.12             # s，受局部锚点/全局规划总超时共同限制
       control_spacing: 0.4      # m，短共线控制点合并间距
       corridor_range: 0.4       # m，方形安全走廊最大范围
@@ -237,6 +237,8 @@ topology_planner:
       region_boundary_tolerance: 0.03       # m，识别点是否位于 Region 边界时的容差
       region_constraint_tolerance: 0.15     # m，路径区域归属复检的边界容差；不放宽障碍碰撞限制
       transform_tolerance: 0.1              # s，拓扑规划查询 TF 的等待时限
+      connector_blocked_memory_s: 4.5       # s，通道受阻短期记忆窗口（3~5s），防止离开雷达点云视野后立即回头重选刚受阻通道
+      connector_blocked_penalty: 100.0      # 通道受阻记忆窗内的拓扑边软代价惩罚（随时间衰减，全通道受阻时仍可回退最久记录）
       grid:
         tolerance: 0.2                        # m，精确目标不可达时允许选取附近可达目标的最大距离
         use_astar: true                      # 仅选择目标可达性搜索 A*/Dijkstra；路径均由 FMM 连续势场梯度提取

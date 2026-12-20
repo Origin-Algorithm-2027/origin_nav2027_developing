@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <vector>
 
 #include <Eigen/Core>
@@ -17,6 +19,34 @@ struct State
   double vy{0.0};
   double omega{0.0};
 };
+
+// 与求解器的离散积分一致。第 0 点已补偿执行延迟，延迟段沿实测速度运动。
+inline bool samplePrediction(
+  const std::vector<State> & states, double dt, double delay, double elapsed,
+  Eigen::Vector2d & position, Eigen::Vector2d & velocity, Eigen::Vector2d & acceleration)
+{
+  if (states.size() < 2 || !(dt > 0) || !(elapsed >= 0) || !(delay >= 0) ||
+      !std::isfinite(dt + delay + elapsed) || elapsed > delay + dt * (states.size() - 1))
+  {
+    return false;
+  }
+  const double t = elapsed - delay;
+  if (t <= 0) {
+    const auto & s = states.front();
+    velocity = {s.vx, s.vy};
+    position = Eigen::Vector2d(s.x, s.y) + t * velocity;
+    acceleration.setZero();
+  } else {
+    const size_t i = std::min(static_cast<size_t>(t / dt), states.size() - 2);
+    const auto & a = states[i];
+    const auto & b = states[i + 1];
+    const double u = std::clamp(t / dt - i, 0.0, 1.0);
+    position = {a.x + u * (b.x - a.x), a.y + u * (b.y - a.y)};
+    acceleration = Eigen::Vector2d(b.vx - a.vx, b.vy - a.vy) / dt;
+    velocity = Eigen::Vector2d(a.vx, a.vy) + u * dt * acceleration;
+  }
+  return position.allFinite() && velocity.allFinite() && acceleration.allFinite();
+}
 
 // 控制量：速度命令 (vx, vy, omega)
 // 约定：对外输出为全局系 (map) 下速度；插件层再转换到 base_link。

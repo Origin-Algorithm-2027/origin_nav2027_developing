@@ -25,7 +25,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 void LocalizationNode::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg)
 {
-  if ((!tracking_valid_ && !manual_seed_pending_) || odom_fault_ || !map_ready_.load()) {
+  if ((!tracking_valid_ && !manual_seed_pending_ && !lost_) || odom_fault_ || !map_ready_.load()) {
     return;
   }
   const rclcpp::Time stamp(msg->header.stamp);
@@ -118,6 +118,10 @@ void LocalizationNode::initialPoseCallback(
     if (graph_) {graph_->clear();}
     pairs_.clear();
     uwb_seed_ = false;
+    have_trusted_pose_ = false;
+    lost_ = false;
+    recovery_failures_ = 0;
+    last_scan_ns_ = session_start_ns_;
     manual_map_T_base_ = map_T_base;
     seed_has_odom_ = have_odom;
     if (have_odom) {map_T_odom_ = map_T_base * odom_T_base.inverse();}

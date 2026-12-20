@@ -101,6 +101,7 @@ public:
   void clearStagedCandidate(const std::string & reason = "");
 
   std::shared_ptr<const minco_controller::TimedTrajectory> activeTimedTrajectory() const;
+  bool recoveryBraking() const;
   double measuredSpeed() const;
   double normalBrakingDeceleration() const;
   double controlDelay() const;

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <set>
 #include <stdexcept>
+#include <utility>
 #include <string>
 #include <vector>
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -56,6 +58,9 @@ struct RegionalReplanOptions
   double local_window_lookahead_m{8.0};
   double local_window_margin_m{3.0};
 };
+
+// 同一目标内已退回的有向通道，键为 (connector_id, from_region)。
+using RetreatedConnectors = std::set<std::pair<std::string, std::string>>;
 
 struct TopologyPlan
 {
