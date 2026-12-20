@@ -102,7 +102,7 @@ public:
     odom_timeout_ = node->declare_parameter("odom_timeout", 0.5);
     tf_timeout_ = node->declare_parameter("tf_timeout", 0.5);
     control_timeout_ = node->declare_parameter("control_timeout", 0.2);
-    tolerances_.xy = node->declare_parameter("xy_goal_tolerance", 0.3);
+    tolerances_.xy = node->get_parameter("xy_goal_tolerance").as_double();
     tolerances_.yaw = node->declare_parameter("yaw_goal_tolerance", 3.14);
     tolerances_.stopped_speed = node->get_parameter("stopped_velocity_tolerance").as_double();
     const auto odom_topic = node->declare_parameter("odom_topic", std::string("/Odometry"));

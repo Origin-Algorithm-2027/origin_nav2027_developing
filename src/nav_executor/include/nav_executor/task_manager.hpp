@@ -148,6 +148,7 @@ struct PlanningRequest
   size_t base_segment_index{0};
   int locked_avoidance_side{0};
   topology_global_planner::RegionalReplanOptions regional_options{};
+  topology_global_planner::RetreatedConnectors retreated_connectors;
 };
 
 struct PlanningResult
@@ -346,6 +347,7 @@ private:
   // 记录进入过的通道及退回状态，供连续脱困失败后先退回通道入口再重新规划
   std::optional<topology_global_planner::Segment> entered_connector_;
   std::optional<topology_global_planner::Segment> retreating_connector_;
+  topology_global_planner::RetreatedConnectors retreated_connectors_;
   std::string error_;
 };
 

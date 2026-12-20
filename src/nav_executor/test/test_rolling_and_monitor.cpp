@@ -354,6 +354,12 @@ TEST(RollingAndMonitorTest, TaskManagerRetreatsToConnectorEntryAfterThreeFailedR
   EXPECT_DOUBLE_EQ(retreat_req->goal.pose.position.x, 2.0);
   EXPECT_DOUBLE_EQ(retreat_req->goal.pose.position.y, 2.0);
 
+  // 决策树请求同目标重试时，不能从通道中段直接恢复向前规划。
+  ASSERT_TRUE(tm.replan(true));
+  retreat_req = tm.nextRequest(true, t, makePose(2.8, 2.0), 0.5);
+  ASSERT_TRUE(retreat_req);
+  ASSERT_EQ(retreat_req->scope, PlanningScope::CONNECTOR_RETREAT);
+
   // 接收并执行退回路径
   PlanningResult retreat_res;
   retreat_res.identity = retreat_req->identity;
@@ -385,6 +391,24 @@ TEST(RollingAndMonitorTest, TaskManagerRetreatsToConnectorEntryAfterThreeFailedR
   EXPECT_EQ(replan_req->scope, PlanningScope::GLOBAL_L1);
   EXPECT_FALSE(replan_req->active_connector.has_value());
   EXPECT_DOUBLE_EQ(replan_req->goal.pose.position.x, 6.0);
+  EXPECT_EQ(replan_req->retreated_connectors.count({"C2", "R1"}), 1u);
+  EXPECT_EQ(replan_req->retreated_connectors.count({"C2", "R2"}), 0u);
+  ASSERT_TRUE(tm.replan(true));
+  replan_req = tm.nextRequest(true, t, makePose(2.0, 2.0), 0.5);
+  ASSERT_TRUE(replan_req);
+  EXPECT_EQ(replan_req->retreated_connectors.count({"C2", "R1"}), 1u);
+
+  PlanningResult alternate;
+  alternate.identity = replan_req->identity;
+  alternate.plan = makeNormalPlan(2.0, 6.0, 2.0);
+  ASSERT_TRUE(tm.accept(alternate, t));
+  auto rolling = tm.beginRollingReplan({tm.identity(), ReplanReason::PATH_BLOCKED}, t);
+  ASSERT_TRUE(rolling);
+  EXPECT_EQ(rolling->retreated_connectors.count({"C2", "R1"}), 1u);
+  ASSERT_TRUE(tm.setGoal(makePose(8.0, 2.0)));
+  auto next = tm.nextRequest(true, t, makePose(2.0, 2.0), 0.5);
+  ASSERT_TRUE(next);
+  EXPECT_TRUE(next->retreated_connectors.empty());
 }
 
 }  // namespace

@@ -221,19 +221,37 @@ TEST_F(Fallback, RetreatFromBlockedConnectorAndReplan)
   ASSERT_EQ(route(initial), "C4");
   const auto & conn = initial.segments.at(1);
 
-  // 机器人已进入 C4 中段，C4 出口侧被堵死：应能规划退回 C4 入口 wait_pose。
+  // 机器人已进入 C4 中段，出口侧被堵死，退至入口外并预留停车容差。
   update({{0.35, 1.0}});
   const auto inside_c4 = pose(0.0, 1.0);
-  const auto retreat = planner.planConnectorRetreat(inside_c4, conn);
+  const auto retreat = planner.planConnectorRetreat(inside_c4, conn, {}, 1.02, 1.30);
   ASSERT_EQ(retreat.segments.size(), 1u);
   EXPECT_EQ(retreat.segments.front().type, SegmentType::CONNECTOR);
   EXPECT_EQ(retreat.segments.front().connector_id, "C4");
-  EXPECT_NEAR(retreat.full_path.poses.back().pose.position.x, conn.wait_pose.pose.position.x, 1e-4);
+  const auto & stopped = retreat.full_path.poses.back();
+  EXPECT_NEAR(stopped.pose.position.x, conn.wait_pose.pose.position.x - 1.30, 1e-4);
   EXPECT_NEAR(retreat.full_path.poses.back().pose.position.y, conn.wait_pose.pose.position.y, 1e-4);
 
-  // 退回到入口 wait_pose 后，清空 active_connector 重新规划应自动绕走 C1C2C3。
-  const auto rerouted = planner.plan(conn.wait_pose, goal, std::nullopt);
+  // 首选落点被占，仍要保证最早停车时入口在 0.55 m 过滤半径之外。
+  update({{-1.70, 1.0}});
+  const auto shorter = planner.planConnectorRetreat(inside_c4, conn, {}, 1.02, 1.30);
+  EXPECT_GT(conn.wait_pose.pose.position.x - shorter.full_path.poses.back().pose.position.x - 0.30, 0.55);
+  update({{-1.70, 1.0}, {-1.42, 1.0}});
+  EXPECT_THROW(planner.planConnectorRetreat(inside_c4, conn, {}, 1.02, 1.30), PlanningError);
+  update({{0.35, 1.0}});
+  // 退回后，清空 active_connector 重新规划应自动绕走 C1C2C3。
+  const auto rerouted = planner.plan(stopped, goal, std::nullopt);
   EXPECT_EQ(route(rerouted), "C1C2C3");
+
+  // 复现入口附近的障碍从快照中消失，未携带退回记录时会立即再次选择 C4。
+  update({});
+  EXPECT_EQ(route(planner.plan(stopped, goal, std::nullopt)), "C4");
+  const RetreatedConnectors excluded{{conn.connector_id, conn.from_region}};
+  EXPECT_EQ(route(planner.plan(stopped, goal, std::nullopt, {}, excluded)), "C1C2C3");
+  EXPECT_EQ(route(planner.plan(goal, start, std::nullopt, {}, excluded)), "C4");
+  EXPECT_THROW(planner.plan(start, goal, std::nullopt, {}, {{"C4", "R1"}, {"C1", "R1"}}),
+    PlanningError);
+  EXPECT_EQ(route(plan()), "C4");
 }
 
 TEST_F(Fallback, BlockedConnectorMemoryPreventsC2C3PingPongAndExpires)

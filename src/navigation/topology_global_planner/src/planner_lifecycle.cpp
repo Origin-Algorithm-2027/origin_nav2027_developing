@@ -293,7 +293,8 @@ void TopologyGlobalPlanner::publishCurrentRegion()
 TopologyPlan TopologyGlobalPlanner::plan(const geometry_msgs::msg::PoseStamped & start,
   const geometry_msgs::msg::PoseStamped & goal,
   const std::optional<Segment> & active_connector,
-  std::function<bool()> cancel_checker)
+  std::function<bool()> cancel_checker,
+  const RetreatedConnectors & retreated)
 {
   if (!grid_planner_) {
     throw std::runtime_error("栅格规划器尚未初始化");
@@ -368,10 +369,18 @@ TopologyPlan TopologyGlobalPlanner::plan(const geometry_msgs::msg::PoseStamped &
   }
 
   // 所有候选共用 beginRequest 冻结的地图和调用方的总时限。
-  // 单次请求内的硬排除集 blocked 仅作用于本次请求；近期受阻通道则通过时间窗软代价惩罚跨请求记忆。
+  // 单次请求内的硬排除集 blocked 仅作用于本次请求；退回记录随目标保留；近期受阻通道则通过时间窗软代价惩罚跨请求记忆。
   const double memory_now_s = currentMemoryTimeSec();
   pruneBlockedConnectorMemory(memory_now_s);
   std::set<Leg> blocked;
+  for (const auto & [id, from] : retreated) {
+    const auto it = std::find_if(connectors_.begin(), connectors_.end(),
+      [&](const Connector & c) {return c.id == id;});
+    if (it == connectors_.end() || (from != it->from && from != it->to)) {continue;}
+    const int state = directedId(static_cast<int>(it - connectors_.begin()), from == it->from);
+    blocked.emplace(state, state);
+  }
+  const size_t excluded = blocked.size();
   std::string last_error;
   TopologyPlan suffix;
   const auto label = [&](int state) -> std::string {
@@ -383,8 +392,8 @@ TopologyPlan TopologyGlobalPlanner::plan(const geometry_msgs::msg::PoseStamped &
     const auto topology = searchTopology(
       start_region, goal_region, route_start, goal_global, blocked, memory_now_s);
     if (!topology.success) {
-      if (blocked.empty()) {
-        throw PlanningError(PlanningErrorKind::NO_TOPOLOGY_ROUTE, "按允许的通行方向找不到拓扑路线");
+      if (blocked.size() == excluded) {
+        throw PlanningError(PlanningErrorKind::NO_TOPOLOGY_ROUTE, "按当前允许的通道及方向找不到拓扑路线");
       }
       throw PlanningError(
         PlanningErrorKind::NO_TOPOLOGY_ROUTE, "可选拓扑路线已耗尽，最后失败分段：" + last_error);
@@ -394,7 +403,7 @@ TopologyPlan TopologyGlobalPlanner::plan(const geometry_msgs::msg::PoseStamped &
       route += " -> " + connectors_.at(topology.connector_indices[i]).id +
         " -> " + topology.region_path[i + 1];
     }
-    RCLCPP_INFO(logger_, "拓扑候选 #%zu：%s", blocked.size() + 1, route.c_str());
+    RCLCPP_INFO(logger_, "拓扑候选 #%zu：%s", blocked.size() - excluded + 1, route.c_str());
     Leg leg{START, GOAL};
     try {
       suffix = makePortalOptimizedTopologyPath(route_start, goal_global, topology, leg);
@@ -671,7 +680,8 @@ RegionalPlanResult TopologyGlobalPlanner::planWithinRegion(
 TopologyPlan TopologyGlobalPlanner::planConnectorRetreat(
   const geometry_msgs::msg::PoseStamped & start,
   const Segment & connector,
-  std::function<bool()> cancel_checker)
+  std::function<bool()> cancel_checker,
+  double minimum_setback, double preferred_setback)
 {
   if (!grid_planner_) {
     throw std::runtime_error("栅格规划器尚未初始化");
@@ -708,18 +718,16 @@ TopologyPlan TopologyGlobalPlanner::planConnectorRetreat(
     (start_global.pose.position.x - wait.x) * ux +
     (start_global.pose.position.y - wait.y) * uy;
 
-  // 退回朝向指向通道入口方向；优先回到通道起点 wait_pose，若入口正上方被占则退到入口外侧安全处。
-  const double retreat_yaw = std::atan2(-uy, -ux);
-  std::vector<geometry_msgs::msg::PoseStamped> candidates;
-  auto primary = wait_global;
-  setYaw(primary, retreat_yaw);
-  candidates.push_back(primary);
-
-  auto outer = wait_global;
-  outer.pose.position.x = wait.x - ux * connector_entry_clearance_;
-  outer.pose.position.y = wait.y - uy * connector_entry_clearance_;
-  setYaw(outer, retreat_yaw);
-  candidates.push_back(outer);
+  // 以原入口为基准，重试时不累加退回距离。短退也必须离开近场过滤区。
+  if (!std::isfinite(minimum_setback) || !std::isfinite(preferred_setback) ||
+      minimum_setback < 0.0 || preferred_setback < 0.0)
+  {
+    throw std::invalid_argument("通道退回距离无效");
+  }
+  const double minimum = std::max(connector_entry_clearance_, minimum_setback);
+  const double preferred = std::max(minimum, preferred_setback);
+  std::vector<double> setbacks{preferred};
+  if (preferred > minimum) {setbacks.push_back(minimum);}
 
   const bool inside_connector = progress > 0.05;
   const double half_width = std::max(connector.corridor_half_width, connector_path_half_width_);
@@ -727,7 +735,15 @@ TopologyPlan TopologyGlobalPlanner::planConnectorRetreat(
   const double forward_margin = std::max(connector_entry_clearance_, progress - length + 0.2);
 
   std::string last_error;
-  for (const auto & target : candidates) {
+  for (const double setback : setbacks) {
+    auto target = wait_global;
+    target.pose.position.x -= ux * setback;
+    target.pose.position.y -= uy * setback;
+    setYaw(target, std::atan2(-uy, -ux));
+    if (use_topology_ && findRegion(target.pose.position.x, target.pose.position.y) != connector.from_region) {
+      last_error = "退回观测点不在入口所属区域";
+      continue;
+    }
     if (cancel_checker_()) {
       throw PlanningError(PlanningErrorKind::CANCELLED, "规划任务已撤销");
     }
@@ -800,6 +816,6 @@ TopologyPlan TopologyGlobalPlanner::planConnectorRetreat(
 
   throw PlanningError(
     PlanningErrorKind::GOAL_UNREACHABLE,
-    last_error.empty() ? "无法规划退回通道起点" : last_error);
+    last_error.empty() ? "无法规划退回通道入口外的观测点" : last_error);
 }
 }

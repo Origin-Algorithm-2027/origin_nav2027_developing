@@ -84,7 +84,8 @@ public:
     const std::optional<Segment> & active_connector,
     std::function<bool()> cancel_checker = []() {
       return false;
-    });
+    },
+    const RetreatedConnectors & retreated = {});
 
   // L2 区域/局部窗口独立重规划：仅重算当前 NORMAL 段（支持 Region Mask ∩ 局部窗口及逐级扩窗），
   // 复用下游全部已规划的 CONNECTOR 与 Region 分段并原子重建 full_path。
@@ -98,13 +99,12 @@ public:
       return false;
     });
 
-  // 通道内连续脱困失败后，沿通道或入口区域规划返回进入通道的起点 wait_pose。
+  // 通道内连续脱困失败后，沿反向轴线退至入口外的观测位置，距离已含停车容差。
   TopologyPlan planConnectorRetreat(
     const geometry_msgs::msg::PoseStamped & start,
     const Segment & connector,
-    std::function<bool()> cancel_checker = []() {
-      return false;
-    });
+    std::function<bool()> cancel_checker = {},
+    double minimum_setback = 0.0, double preferred_setback = 0.0);
 
   // 复用当前拓扑配置复检平滑结果，不重新搜索或改变通道选择。
   bool validateSmoothedPlan(const TopologyPlan & reference, const TopologyPlan & candidate) const;

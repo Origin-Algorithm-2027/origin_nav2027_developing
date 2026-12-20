@@ -180,7 +180,7 @@ class NavExecutor : public rclcpp::Node
 public:
   NavExecutor(std::shared_ptr<map_server::MapClient> costmap,
     const std::shared_ptr<map_server::MapClient> & local_costmap,
-    map_server::VelocityFieldOptions velocity_field_options = {})
+    map_server::VelocityFieldOptions velocity_field_options, double roi_min_radius)
       : Node("nav_executor"), costmap_(std::move(costmap)),
         velocity_field_options_(velocity_field_options),
         tasks_(declare_parameter("goal_tolerance", 0.02),
@@ -313,6 +313,15 @@ public:
     }
     // 恢复已承诺的通道接近过程并保留配置中的入口和出口
     connector_entry_clearance_ = body_radius + 0.25;
+    if (!std::isfinite(roi_min_radius) || roi_min_radius < 0.0) {
+      throw std::invalid_argument("map_server.roi.min_radius 无效");
+    }
+    // 点云按车心过滤。最早停车时，入口前仍留出一个车体净空半径的可观测范围。
+    const double xy_tolerance = declare_parameter("xy_goal_tolerance", 0.3);
+    minimum_setback_ = roi_min_radius + path_clearance_ + xy_tolerance;
+    preferred_setback_ = std::max(minimum_setback_, connector_config.entry_extension + xy_tolerance);
+    RCLCPP_INFO(get_logger(), "通道退回：近场过滤半径=%.2fm，入口外首选=%.2fm，最短=%.2fm",
+      roi_min_radius, preferred_setback_, minimum_setback_);
     smoothing_body_radius_ = std::max(body_radius, path_clearance_);
 
     // 规划器区域反馈仅在规划线程中处理
@@ -414,7 +423,8 @@ public:
         bool used_regional_l2 = false;
         bool used_local_window = false;
         if (request.scope == PlanningScope::CONNECTOR_RETREAT && request.retreat_connector) {
-          path = planner_->planConnectorRetreat(start, *request.retreat_connector, timed_cancel);
+          path = planner_->planConnectorRetreat(
+            start, *request.retreat_connector, timed_cancel, minimum_setback_, preferred_setback_);
         } else if (request.scope == PlanningScope::REGIONAL_L2 && request.base_plan) {
           const auto & base = *request.base_plan;
           if (nextConnectorBlocked(base, request.base_segment_index, snapshot_, path_clearance_)) {
@@ -423,7 +433,8 @@ public:
               blocked_conn.connector_id.c_str());
             planner_->markConnectorBlocked(
               blocked_conn.connector_id, blocked_conn.from_region, blocked_conn.to_region);
-            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
+            path = planner_->plan(start, request.goal, request.active_connector, timed_cancel,
+              request.retreated_connectors);
           } else {
             auto regional = planner_->planWithinRegion(
               *request.base_plan, request.base_segment_index, start, request.goal,
@@ -433,7 +444,8 @@ public:
             used_local_window = regional.used_local_window;
           }
         } else {
-          path = planner_->plan(start, request.goal, request.active_connector, timed_cancel);
+          path = planner_->plan(start, request.goal, request.active_connector, timed_cancel,
+            request.retreated_connectors);
         }
         if (timed_cancel()) {
           throw PlanningException(PlanningFailure::CANCELLED, "规划任务已撤销");
@@ -451,6 +463,8 @@ public:
         output.original_path = path.full_path;
         output.avoidance_side = detectAvoidanceSide(path.full_path, snapshot_);
 
+        const auto & target = request.scope == PlanningScope::CONNECTOR_RETREAT ?
+          path.full_path.poses.back().pose.position : request.goal.pose.position;
         const double frontend_ms =
           std::chrono::duration<double, std::milli>(TaskManager::Clock::now() - began).count();
         RCLCPP_INFO(get_logger(),
@@ -458,7 +472,7 @@ public:
           request.scope == PlanningScope::CONNECTOR_RETREAT ? "通道退回" :
           (used_regional_l2 ? (used_local_window ? "L2局部窗口" : "L2区域") : "L1全局拓扑"),
           request.identity.plan_generation, start.pose.position.x, start.pose.position.y,
-          request.goal.pose.position.x, request.goal.pose.position.y, output.map_version,
+          target.x, target.y, output.map_version,
           frontend_ms);
 
         // 仅在当前激活段为区域 NORMAL 段时执行 Minimum Jerk 平滑；
@@ -677,6 +691,25 @@ public:
           response->message = "Emergency stop cleared; task cancelled, submit a new goal";
         });
 
+    localization_sub_ = create_subscription<std_msgs::msg::String>(
+      "/localization/status", rclcpp::QoS(1).reliable().transient_local(),
+      [this](const std_msgs::msg::String & msg) {
+        const bool hold = msg.data != "NORMAL" && msg.data != "OBS_DEGRADED";
+        if (hold == localization_hold_) {return;}
+        localization_hold_ = hold;
+        if (!hold) {return;}
+        // Invalidate trajectories in the old coordinate frame, keeping the goal.
+        const auto state = tasks_.state();
+        if (state == TaskState::PATH_READY || state == TaskState::PLANNING ||
+          state == TaskState::RECOVERING || state == TaskState::RECOVERY_PENDING)
+        {
+          if (executor_) {executor_->stop("Localization unavailable");}
+          tasks_.replan(false);
+          worker_->invalidate(tasks_.generation());
+          publishTask();
+        }
+      });
+
     tick_ = create_wall_timer(std::chrono::duration<double>(1.0 / tick_frequency), [this, local_costmap]() 
     {
       publishFootprint();
@@ -686,6 +719,7 @@ public:
       if (emergency_stop_requested_.exchange(false)) {
         cancelForEmergency();
       }
+      if (localization_hold_) {return;}
       
       geometry_msgs::msg::PoseStamped pose;
       const bool pose_available = costmap_->getRobotPose(pose);
@@ -940,7 +974,7 @@ public:
           monitor_->reset();
           if (tasks_.state() == TaskState::WAITING_FOR_MAP) {
             worker_->invalidate(tasks_.generation());
-            RCLCPP_INFO(get_logger(), "已退回通道起点，重新规划前往原目标");
+            RCLCPP_INFO(get_logger(), "已退至通道入口外，本目标排除原通行方向后重新规划");
           }
           publishTask();
         }
@@ -979,9 +1013,9 @@ public:
             // 机构区域退出只影响低头指令，任务仍继续同一目标，等待新路径接管。
             RCLCPP_INFO(get_logger(), "Recovery 已停稳，保留目标编号=%lu，重新规划并继续导航",
               static_cast<unsigned long>(tasks_.identity().goal_id));
-          } else if (tasks_.isRetreatingConnector()) {
+          } else if (tasks_.isRetreatingConnector() && tasks_.state() == TaskState::WAITING_FOR_MAP) {
             RCLCPP_WARN(get_logger(),
-              "通道内 Recovery 连续 3 次失败，开始规划退回进入通道的起点：%s",
+              "通道内 Recovery 尝试次数耗尽，开始退至通道入口外：%s",
               tasks_.retreatingConnector()->connector_id.c_str());
           }
           publishTask();
@@ -1266,11 +1300,11 @@ private:
     if (!tasks_.beginRecovery(identity, TaskManager::Clock::now(),
       static_cast<int>(get_parameter("recovery.max_attempts").as_int())))
     {
-      if (tasks_.isRetreatingConnector()) {
+      if (tasks_.isRetreatingConnector() && tasks_.state() == TaskState::WAITING_FOR_MAP) {
         executor_->stop("通道内 Recovery 连续失败，退回通道起点");
         worker_->invalidate(tasks_.generation());
         RCLCPP_WARN(get_logger(),
-          "通道内 Recovery 连续 3 次失败，开始规划退回进入通道的起点：%s",
+          "通道内 Recovery 尝试次数耗尽，开始退至通道入口外：%s",
           tasks_.retreatingConnector()->connector_id.c_str());
       } else {
         executor_->stop("Recovery 连续尝试次数耗尽");
@@ -1550,6 +1584,7 @@ private:
   double planning_timeout_;
   double path_clearance_{0.0};
   double connector_entry_clearance_{0.0};
+  double minimum_setback_{0.0}, preferred_setback_{0.0};
   std::atomic<bool> ready_{false};
   map_server::MapView snapshot_;
   rclcpp::Node::SharedPtr planner_node_;
@@ -1563,6 +1598,8 @@ private:
 
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr original_path_pub_, smoothed_path_pub_;
+  bool localization_hold_{false};
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr localization_sub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr segment_pub_, state_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt64>::SharedPtr goal_id_pub_;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr footprint_pub_;
@@ -1595,7 +1632,14 @@ int main(int argc, char ** argv)
     auto global = std::make_shared<map_server::MapClient>("navigation_map_client", nav_executor::mapClientOptions(params_file, "map_client", use_sim_time));
     auto local = global;  // 所有消费者共享一个不可变地图接收器，不分别订阅不同时间的地图
     const auto velocity_field_options = nav_executor::loadVelocityFieldOptions(params_file);
-    auto node = std::make_shared<nav_executor::NavExecutor>(global, local, velocity_field_options);
+    double roi_min_radius = 0.4;  // 与 MapServer 的 roi.min_radius 默认值一致
+    if (!params_file.empty()) {
+      const auto root = YAML::LoadFile(params_file);
+      const auto roi = root["map_server"]["ros__parameters"]["roi"];
+      if (roi) {roi_min_radius = roi["min_radius"].as<double>(roi_min_radius);}
+    }
+    auto node = std::make_shared<nav_executor::NavExecutor>(
+      global, local, velocity_field_options, roi_min_radius);
     
     node->initializeExecutor(local);
     // 控制计算期间独立接收里程计与快照，默认回调组串行处理任务和控制接口

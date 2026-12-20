@@ -53,6 +53,7 @@ bool TaskManager::setGoal(const geometry_msgs::msg::PoseStamped & goal)
   recovery_route_ = nav_msgs::msg::Path{};
   recovery_retry_at_ = Clock::time_point{};
   retreating_connector_.reset();
+  retreated_connectors_.clear();
   goal_ = goal;
   ++identity_.goal_id;
   next_route_plan_at_ = Clock::time_point{};
@@ -95,7 +96,7 @@ bool TaskManager::resetForReplan(bool reset_attempts)
     transient_planning_failures_ = 0;
     recovery_route_ = nav_msgs::msg::Path{};
     recovery_retry_at_ = Clock::time_point{};
-    retreating_connector_.reset();
+    // 同一目标重试只重置预算，未完成的退回仍应优先执行。
     entered_connector_.reset();
   }
   identity_.plan_generation = nextGeneration();
@@ -118,6 +119,7 @@ void TaskManager::cancel()
   resetAvoidanceSide();
   regional_plan_.reset();
   goal_.reset();
+  retreated_connectors_.clear();
   recovery_attempts_ = 0;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
@@ -241,6 +243,7 @@ std::optional<PlanningRequest> TaskManager::nextRequest(
   req.scope = PlanningScope::GLOBAL_L1;
   req.goal = *goal_;
   req.active_connector = active_connector_;
+  req.retreated_connectors = retreated_connectors_;
   if (regional_plan_ && !active_connector_) {
     req.scope = PlanningScope::REGIONAL_L2;
     req.base_plan = regional_plan_;
@@ -595,6 +598,9 @@ bool TaskManager::executionSucceeded(PlanIdentity identity)
     return false;
   }
   if (retreating_connector_) {
+    // 记录原通行方向，退回路径本身的 from/to 与之相反。
+    retreated_connectors_.emplace(
+      retreating_connector_->connector_id, retreating_connector_->from_region);
     retreating_connector_.reset();
     active_connector_.reset();
     entered_connector_.reset();
@@ -886,6 +892,7 @@ std::optional<PlanningRequest> TaskManager::beginRollingReplan(
   req.parent_identity = identity_;
   req.goal = *goal_;
   req.active_connector = active_connector_;
+  req.retreated_connectors = retreated_connectors_;
   req.anchor = std::move(anchor);
   req.regional_options = regional_options;
   req.locked_avoidance_side = lockedAvoidanceSide(now);
