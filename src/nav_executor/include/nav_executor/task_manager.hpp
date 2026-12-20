@@ -105,6 +105,16 @@ struct SegmentIdentity : PlanIdentity
   }
 };
 
+// 重规划风险分级：用于表达统一的时空安全余量与阻断判定结果。
+enum class ReplanRisk : uint8_t
+{
+  NONE = 0,
+  SOFT_MARGIN,        // 时空安全余量落入软缓冲带 (0 < d(t) <= dynamic_soft_margin_m)，仅尝试提前滚动绕行
+  PREDICTED_CONFLICT, // 预测时空安全余量耗尽 (d(t) <= 0)，受制动可行性门槛保护
+  IMMINENT_COLLISION, // 控制器预测碰撞或无安全可行解，立即停车重规划
+  BLOCKED             // 静态或当前占据阻断前进路径，受制动可行性门槛保护
+};
+
 struct ReplanEvent
 {
   PlanIdentity identity;
@@ -113,6 +123,9 @@ struct ReplanEvent
   double progress{0.0};
   double duration{0.0};
   unsigned int blocked_checks{0};
+  ReplanRisk risk{ReplanRisk::NONE};
+  double clearance_m{std::numeric_limits<double>::infinity()};
+  double ttc_s{-1.0};
 };
 
 enum class PlanningScope

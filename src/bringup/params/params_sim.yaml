@@ -139,9 +139,9 @@ nav_executor:
         safety_margin: 0.02      # m，路线阻塞检查在已有车体尺寸之外增加的余量
         confirmations: 1         # 连续多个新地图快照均判为阻塞，才触发重规划
         maximum_sample_gap: 1.0  # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
-        dynamic_avoidance_enabled: true     # 启用动态目标前瞻交会与速度场核心区提前绕行触发
+        dynamic_avoidance_enabled: true     # 启用基于统一时空安全余量 d(t) 的动态前瞻监控
         dynamic_lookahead_distance: 5.5     # m，动态提前绕行的前向扫描弧长（3.0 m/s 候选值）
-        dynamic_trigger_phi: 0.30           # 路径进入速度扩散场 phi >= 此值时触发不停顿绕行重规划
+        dynamic_soft_margin_m: 0.20         # m，时空安全余量落入 (0, 此值] 时触发不强停的提前滚动绕行
         ca_prediction_horizon_s: 1.5        # s，CA-KF 动态时空交会置信预测视野
         rolling_replan_min_distance: 0.45   # m，基础热重规划最小距离下限（叠加随速制动余量）
     rolling_replan:

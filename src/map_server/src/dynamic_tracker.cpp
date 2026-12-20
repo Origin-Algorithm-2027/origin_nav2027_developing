@@ -353,18 +353,10 @@ TrackedObstacle DynamicTracker::toPublic(const InternalTrack &track, double eval
   const double dt = std::clamp(eval_stamp_s - track.last_predict_s, 0.0, options_.max_coast_s);
   if (dt > 1e-4 && track.state == TrackState::MOVING)
   {
-    out.position = out.predictPosition(dt);
-    const double lambda = options_.predict_accel_damping;
-    if (std::isfinite(lambda) && lambda > 1e-4)
-    {
-      const double exp_l = std::exp(-lambda * dt);
-      out.velocity += out.acceleration * ((1.0 - exp_l) / lambda);
-      out.acceleration *= exp_l;
-    }
-    else
-    {
-      out.velocity += out.acceleration * dt;
-    }
+    const auto pred = out.predictState(dt);
+    out.position = pred.position;
+    out.velocity = pred.velocity;
+    out.acceleration = pred.acceleration;
     const double v_norm = out.velocity.norm();
     if (v_norm > options_.max_speed_mps)
     {
