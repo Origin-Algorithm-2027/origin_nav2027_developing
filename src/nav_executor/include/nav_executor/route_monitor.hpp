@@ -34,6 +34,23 @@ struct RouteMonitorConfig
   map_server::VelocityFieldOptions velocity_field{};
 };
 
+// 根据事件风险等级与当前运动状态决定：尝试滚动重规划，还是允许无解时停车。
+struct ReplanRouteDecision
+{
+  bool try_rolling{false};
+  bool allow_stop_if_replan_unavailable{true};
+  bool soft_risk_only{false};
+  double safe_rolling_distance{0.0};
+};
+
+ReplanRouteDecision decideReplanRoute(
+  const ReplanEvent & event,
+  double measured_speed_mps,
+  double braking_decel_mps2,
+  double control_delay_s,
+  double anchor_budget_s,
+  double min_rolling_distance_m);
+
 // 使用已确认路径坐标系下的有效反馈检测路线状态，任务管理器负责有效性与调度
 class RouteMonitor
 {

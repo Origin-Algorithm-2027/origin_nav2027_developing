@@ -411,5 +411,169 @@ TEST(RollingAndMonitorTest, TaskManagerRetreatsToConnectorEntryAfterThreeFailedR
   EXPECT_TRUE(next->retreated_connectors.empty());
 }
 
+map_server::Footprint makeCircleFootprintLocal(double radius, int count = 32)
+{
+  map_server::Footprint fp;
+  for (int i = 0; i < count; ++i) {
+    const double angle = 2.0 * M_PI * static_cast<double>(i) / static_cast<double>(count);
+    geometry_msgs::msg::Point p;
+    p.x = radius * std::cos(angle);
+    p.y = radius * std::sin(angle);
+    fp.push_back(p);
+  }
+  return fp;
+}
+
+map_server::MapView makeCrossingMap(map_server::TrackedObstacle &track,
+                                    Eigen::Vector2d pos, Eigen::Vector2d vel)
+{
+  map_server::GridGeometry g{240, 120, 0.05, 0.0, 0.0};
+  auto statics = std::make_shared<map_server::StaticMap>();
+  statics->geometry = g;
+  statics->occupancy = {g, std::vector<uint8_t>(g.size(), 0)};
+  statics->region_id = {g, std::vector<map_server::RegionId>(g.size(), map_server::INVALID_REGION)};
+  track.id = 9;
+  track.state = map_server::TrackState::MOVING;
+  track.position = pos;
+  track.velocity = vel;
+  track.radius_m = 0.25;
+  auto dyn = std::make_shared<map_server::DynamicObstacleView>();
+  dyn->version = 1;
+  dyn->stamp_s = 1.0;
+  dyn->tracks.push_back(track);
+  auto derived = std::make_shared<map_server::DerivedMaps>();
+  derived->version = 1;
+  derived->dynamic_version = 1;
+  derived->geometry = g;
+  derived->dynamic_obstacles = dyn;
+  derived->fused_obstacles = statics->occupancy;
+  derived->distance_field = map_server::preciseEdt(derived->fused_obstacles);
+  map_server::CostmapOptions cost_opts;
+  cost_opts.robot_radius = 0.15;
+  cost_opts.inflation_radius = 0.55;
+  cost_opts.cost_scaling_factor = 5.0;
+  map_server::generateCosts(*derived, cost_opts);
+  return map_server::MapView(statics, derived);
+}
+
+RouteMonitorConfig simMonitorConfig()
+{
+  RouteMonitorConfig cfg;
+  cfg.blocked_safety_margin = 0.05;
+  cfg.dynamic_avoidance_enabled = true;
+  cfg.dynamic_lookahead_distance = 5.5;
+  cfg.dynamic_trigger_phi = 0.30;
+  cfg.ca_prediction_horizon_s = 1.5;
+  cfg.velocity_field.enabled = true;
+  cfg.velocity_field.min_speed_mps = 0.20;
+  cfg.velocity_field.forward_horizon_s = 1.25;
+  cfg.velocity_field.max_forward_length_m = 2.5;
+  cfg.velocity_field.core_margin_m = 0.12;
+  cfg.velocity_field.back_margin_m = 0.12;
+  cfg.velocity_field.lateral_margin_m = 0.22;
+  cfg.velocity_field.lateral_speed_gain_s = 0.10;
+  cfg.velocity_field.cost_weight = 10.0;
+  return cfg;
+}
+
+TEST(RollingAndMonitorTest, CrossingScenarioSoftRiskDoesNotForceStop)
+{
+  // 复现：机器人 (1.0,3.0) v=(3,0) r=0.15；障碍物 (1.32,2.10) v=(0,1) r=0.25。
+  // 机器人约 0.107 s 通过交叉点，障碍物约 0.900 s 到达，真实最近中心距约 0.75 m，
+  // 静态轮廓检查与时空交会检查均通过，仅速度场 phi 超阈值。
+  map_server::TrackedObstacle track;
+  const auto map = makeCrossingMap(track, Eigen::Vector2d(1.32, 2.10), Eigen::Vector2d(0.0, 1.0));
+  const auto fp = makeCircleFootprintLocal(0.15, 32);
+  minco_controller::TimedTrajectory::PolyCoeff c =
+    minco_controller::TimedTrajectory::PolyCoeff::Zero();
+  c(0, 0) = 1.0; c(1, 0) = 3.0;
+  c(0, 1) = 3.0;
+  const int64_t t_now_ns = 1000000000LL;
+  auto timed = std::make_shared<minco_controller::TimedTrajectory>(
+    "map", t_now_ns, std::vector<double>{1.5},
+    std::vector<minco_controller::TimedTrajectory::PolyCoeff>{c});
+  const auto path = makeNormalPlan(1.0, 10.0, 3.0, "R1").full_path;
+
+  const minco_controller::TrajectorySafety safety(map, fp, 0.02, 0.15);
+  minco_controller::State a{1.0, 3.0, 0.0, 3.0, 0.0, 0.0};
+  minco_controller::State b{1.32, 3.0, 0.0, 3.0, 0.0, 0.0};
+  ASSERT_NO_THROW(safety.checkMotion(a, b, "交叉测试静态检查"));
+  ASSERT_NO_THROW(safety.checkDynamicMotion(a, b, 0.0, 0.1067, "交叉测试时空检查"));
+
+  const auto cfg = simMonitorConfig();
+  const map_server::VelocityFieldGenerator gen(cfg.velocity_field);
+  const auto vf = gen.evaluatePoint(Eigen::Vector2d(1.20, 3.0), {track});
+  EXPECT_NEAR(vf.phi, 0.3543, 1e-3);
+
+  RouteMonitor monitor(cfg);
+  const auto event = monitor.observeBlocked(
+    path, PlanIdentity{1, 1}, makePose(1.0, 3.0), map,
+    1000000000LL, fp, TaskManager::Clock::now(), timed, t_now_ns, 3.0);
+  ASSERT_TRUE(event.has_value());
+  EXPECT_EQ(event->reason, ReplanReason::DYNAMIC_AVOIDANCE);
+  EXPECT_EQ(event->risk, DynamicRiskLevel::SOFT_RISK);
+  EXPECT_GT(event->risk_phi, cfg.dynamic_trigger_phi);
+  EXPECT_NEAR(event->path_distance, 0.20, 1e-6);
+
+  // 旧逻辑以 path_distance(0.20) <= safe_rolling_dist(1.24) 拒绝滚动重规划并触发停车。
+  const auto decision = decideReplanRoute(*event, 3.0, 4.5, 0.01, 0.07, 0.45);
+  EXPECT_NEAR(decision.safe_rolling_distance, 1.24, 1e-6);
+  EXPECT_TRUE(decision.soft_risk_only);
+  EXPECT_TRUE(decision.try_rolling);  // 软风险允许提前尝试滚动绕行
+  EXPECT_FALSE(decision.allow_stop_if_replan_unavailable);  // 锚点/冷却失败时绝不停车
+
+  // 关闭速度场后不存在时空冲突，不应产生动态避让事件（与现有纯时空测试一致）。
+  auto no_vf = cfg;
+  no_vf.velocity_field.enabled = false;
+  RouteMonitor monitor_no_vf(no_vf);
+  const auto event_no_vf = monitor_no_vf.observeBlocked(
+    path, PlanIdentity{1, 1}, makePose(1.0, 3.0), map,
+    1000000000LL, fp, TaskManager::Clock::now(), timed, t_now_ns, 3.0);
+  EXPECT_FALSE(event_no_vf.has_value());
+}
+
+TEST(RollingAndMonitorTest, RealCollisionControlStaysPredictedConflictAndRequiresSafeGate)
+{
+  // 真实碰撞对照：障碍物 (1.9,2.8) 以 1 m/s 沿 +Y 横穿，t=0.30 s 时与自车中心距仅约 0.10 m。
+  map_server::TrackedObstacle track;
+  const auto map = makeCrossingMap(track, Eigen::Vector2d(1.9, 2.8), Eigen::Vector2d(0.0, 1.0));
+  const auto fp = makeCircleFootprintLocal(0.15, 32);
+  minco_controller::TimedTrajectory::PolyCoeff c =
+    minco_controller::TimedTrajectory::PolyCoeff::Zero();
+  c(0, 0) = 1.0; c(1, 0) = 3.0;
+  c(0, 1) = 3.0;
+  const int64_t t_now_ns = 1000000000LL;
+  auto timed = std::make_shared<minco_controller::TimedTrajectory>(
+    "map", t_now_ns, std::vector<double>{1.5},
+    std::vector<minco_controller::TimedTrajectory::PolyCoeff>{c});
+  const auto path = makeNormalPlan(1.0, 10.0, 3.0, "R1").full_path;
+
+  const minco_controller::TrajectorySafety safety(map, fp, 0.02, 0.15);
+  minco_controller::State a{1.0, 3.0, 0.0, 3.0, 0.0, 0.0};
+  minco_controller::State b{1.9, 3.0, 0.0, 3.0, 0.0, 0.0};
+  EXPECT_THROW(
+    safety.checkDynamicMotion(a, b, 0.0, 0.30, "真实碰撞时空检查"),
+    minco_controller::FootprintObstacleViolation);
+
+  RouteMonitor monitor(simMonitorConfig());
+  const auto event = monitor.observeBlocked(
+    path, PlanIdentity{1, 1}, makePose(1.0, 3.0), map,
+    1000000000LL, fp, TaskManager::Clock::now(), timed, t_now_ns, 3.0);
+  ASSERT_TRUE(event.has_value());
+  EXPECT_EQ(event->reason, ReplanReason::DYNAMIC_AVOIDANCE);
+  EXPECT_EQ(event->risk, DynamicRiskLevel::PREDICTED_CONFLICT);
+  EXPECT_GT(event->ttc_s, 0.0);
+  EXPECT_LT(event->ttc_s, 0.6);
+  EXPECT_GE(event->path_distance, 0.30);
+  EXPECT_LT(event->path_distance, 1.2);
+
+  // 真实预测冲突仍受制动余量门槛保护：前方距离不足安全阈值时不得热切，必须走停车保护分支。
+  const auto decision = decideReplanRoute(*event, 3.0, 4.5, 0.05, 0.07, 0.45);
+  EXPECT_FALSE(decision.soft_risk_only);
+  EXPECT_GT(decision.safe_rolling_distance, event->path_distance);
+  EXPECT_FALSE(decision.try_rolling);
+  EXPECT_TRUE(decision.allow_stop_if_replan_unavailable);
+}
+
 }  // namespace
 }  // namespace nav_executor

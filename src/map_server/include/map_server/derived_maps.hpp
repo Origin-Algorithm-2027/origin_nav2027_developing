@@ -59,7 +59,24 @@ struct TrackedObstacle
       const double lt = lambda * dt;
       a_coeff = (lt - 1.0 + std::exp(-lt)) / (lambda * lambda);
     }
-    return position + velocity * dt + acceleration * a_coeff;
+    // 阻尼 CA 外推在急减速/反向机动时若继续沿用上一帧加速度，会产生反向过冲。
+    // 限制与当前速度反向的加速度贡献，使预测位移最多减速到零而不凭空倒退。
+    Eigen::Vector2d effective_acc = acceleration;
+    const double speed = velocity.norm();
+    if (effective_acc.allFinite() && std::isfinite(a_coeff) && a_coeff > 1e-9 && speed > 1e-6)
+    {
+      const Eigen::Vector2d u = velocity / speed;
+      const double parallel = effective_acc.dot(u);
+      if (parallel < 0.0)
+      {
+        const double limit = speed * dt / a_coeff;
+        if (-parallel > limit)
+        {
+          effective_acc *= limit / -parallel;
+        }
+      }
+    }
+    return position + velocity * dt + effective_acc * a_coeff;
   }
 
   double predictRadius(double dt) const

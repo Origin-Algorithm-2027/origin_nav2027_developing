@@ -307,5 +307,25 @@ TEST(LocalEdtTest, MatchesFullEdtInsideExactPadAndConservativeOutside)
   }
 }
 
+TEST(DynamicTrackerTest, PredictionClampsReversalAccelerationOvershoot)
+{
+  // 急减速/反向机动时 CA 外推不得凭上一帧反向加速度凭空倒退过冲。
+  TrackedObstacle tr;
+  tr.id = 42;
+  tr.state = TrackState::MOVING;
+  tr.position = Eigen::Vector2d(1.0, 0.0);
+  tr.velocity = Eigen::Vector2d(0.5, 0.0);
+  tr.acceleration = Eigen::Vector2d(-4.5, 0.0);
+  tr.radius_m = 0.25;
+  const auto p = tr.predictPosition(0.5);
+  EXPECT_GE(p.x(), 1.0 - 1e-9);
+  EXPECT_NEAR(p.y(), 0.0, 1e-9);
+
+  // 同向加速度不受钳制，仍按阻尼 CA 前推。
+  tr.acceleration = Eigen::Vector2d(2.0, 0.0);
+  const auto q = tr.predictPosition(0.5);
+  EXPECT_GT(q.x(), 1.0 + 0.5 * 0.5);
+}
+
 } // namespace
 } // namespace map_server

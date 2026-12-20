@@ -803,7 +803,11 @@ public:
             }
             if (failure_kind == PlanningFailure::START_BLOCKED) {
               // 未来锚点受阻只说明旧轨不可继续，实际起点由停车重规划重新观测。
-              handleReplanEvent({tasks_.identity(), ReplanReason::PATH_BLOCKED}, now);
+              ReplanEvent event;
+              event.identity = tasks_.identity();
+              event.reason = ReplanReason::PATH_BLOCKED;
+              event.risk = DynamicRiskLevel::BLOCKED;
+              handleReplanEvent(event, now);
             }
           }
         } else {
@@ -947,6 +951,7 @@ public:
           ReplanEvent event;
           event.identity = identity;
           event.reason = ReplanReason::MPC_PREDICTED_COLLISION;
+          event.risk = DynamicRiskLevel::IMMINENT_COLLISION;
 
           handleReplanEvent(event, TaskManager::Clock::now());
           return;
@@ -1333,28 +1338,27 @@ private:
     if (event.reason == ReplanReason::EXECUTION_STALLED &&
       requestRecovery(event.identity)) {return;}
 
-    // 取消 DYNAMIC_AVOIDANCE 对距离阈值的豁免：静态与动态统一检查“旧轨能否安全运行至 t_anchor 且保留制动余量”。
+    // 风险分级调度：仅速度场软风险允许提前滚动绕行且不得升级为停车；
+    // 明确的预测时空冲突/阻断仍以“旧轨可安全运行至锚点并保留制动余量”为门槛。
     const double v_cur = executor_ ? executor_->measuredSpeed() : 0.0;
     const double decel = executor_ ? std::max(0.5, executor_->normalBrakingDeceleration()) : 4.5;
     const double delay = executor_ ? executor_->controlDelay() : 0.05;
-    const double safe_rolling_dist = std::max(
-      rolling_replan_min_distance_,
-      v_cur * (anchor_budget_s_ + delay) + 0.5 * v_cur * v_cur / decel);
+    const auto decision = decideReplanRoute(
+      event, v_cur, decel, delay, anchor_budget_s_, rolling_replan_min_distance_);
+    const double safe_rolling_dist = decision.safe_rolling_distance;
 
-    const bool can_try_rolling =
-      (event.reason == ReplanReason::DYNAMIC_AVOIDANCE ||
-       event.reason == ReplanReason::PATH_BLOCKED) &&
-      event.path_distance > safe_rolling_dist;
-
-    if (can_try_rolling && executor_) {
+    if (decision.try_rolling && executor_) {
       auto anchor = executor_->computeReplanAnchor(
         event.identity, anchor_budget_s_, max_anchor_pos_error_m_, max_anchor_vel_error_mps_);
       if (anchor) {
         if (auto request = tasks_.beginRollingReplan(event, now, anchor, regional_options_)) {
           RCLCPP_INFO(get_logger(),
-            "触发%s锚点热重规划：原因=%s，前方距离=%.2f米(安全阈%.2f)，目标=%lu，新版本=%lu",
+            "触发%s锚点热重规划：原因=%s，风险=%d，phi=%.3f，TTC=%.2f，前方距离=%.2f米(安全阈%.2f)，目标=%lu，新版本=%lu",
             request->scope == PlanningScope::REGIONAL_L2 ? "L2区域" : "L1全局",
             TaskManager::reasonName(event.reason),
+            static_cast<int>(event.risk),
+            event.risk_phi,
+            event.ttc_s,
             event.path_distance,
             safe_rolling_dist,
             static_cast<unsigned long>(request->identity.goal_id),
@@ -1364,10 +1368,25 @@ private:
         return;
       }
     }
+    if (!decision.allow_stop_if_replan_unavailable) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+        "速度场软风险（phi=%.3f，前方=%.2f米）未建立安全锚点或处于冷却，维持当前轨迹由动态层避让，不撤销路径",
+        event.risk_phi, event.path_distance);
+      return;
+    }
 
     if (!tasks_.routeInvalid(event, now)) {
       return;
     }
+    RCLCPP_WARN(get_logger(),
+      "撤销路径并停车：原因=%s，风险=%d，phi=%.3f，TTC=%.2f，前方距离=%.2f米，安全阈=%.2f米，速度=%.2f米/秒",
+      TaskManager::reasonName(event.reason),
+      static_cast<int>(event.risk),
+      event.risk_phi,
+      event.ttc_s,
+      event.path_distance,
+      safe_rolling_dist,
+      v_cur);
     executor_->stop(TaskManager::reasonName(event.reason));
     worker_->invalidate(tasks_.generation());
     publishTask();

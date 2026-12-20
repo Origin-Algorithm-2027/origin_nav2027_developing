@@ -105,6 +105,16 @@ struct SegmentIdentity : PlanIdentity
   }
 };
 
+// 动态风险等级：区分仅速度场软风险与真实预测冲突，避免软风险直接升级为停车。
+enum class DynamicRiskLevel : uint8_t
+{
+  NONE = 0,
+  SOFT_RISK,          // 仅速度场软风险，无时空碰撞
+  PREDICTED_CONFLICT, // 预测轨迹与移动目标存在时空交会
+  IMMINENT_COLLISION, // 冲突极近或控制器安全检查失败
+  BLOCKED             // 静态/当前占据阻断前进路径
+};
+
 struct ReplanEvent
 {
   PlanIdentity identity;
@@ -113,6 +123,9 @@ struct ReplanEvent
   double progress{0.0};
   double duration{0.0};
   unsigned int blocked_checks{0};
+  DynamicRiskLevel risk{DynamicRiskLevel::NONE};
+  double risk_phi{0.0};
+  double ttc_s{-1.0};
 };
 
 enum class PlanningScope

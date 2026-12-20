@@ -37,6 +37,44 @@ RouteMonitor::RouteMonitor(RouteMonitorConfig config)
   }
 }
 
+ReplanRouteDecision decideReplanRoute(
+  const ReplanEvent & event,
+  double measured_speed_mps,
+  double braking_decel_mps2,
+  double control_delay_s,
+  double anchor_budget_s,
+  double min_rolling_distance_m)
+{
+  ReplanRouteDecision decision;
+  const double speed = (std::isfinite(measured_speed_mps) && measured_speed_mps > 0.0)
+    ? measured_speed_mps : 0.0;
+  const double decel = (std::isfinite(braking_decel_mps2) && braking_decel_mps2 > 0.0)
+    ? std::max(0.5, braking_decel_mps2) : 4.5;
+  const double delay = (std::isfinite(control_delay_s) && control_delay_s > 0.0)
+    ? control_delay_s : 0.0;
+  const double budget = (std::isfinite(anchor_budget_s) && anchor_budget_s > 0.0)
+    ? anchor_budget_s : 0.0;
+  const double min_distance = (std::isfinite(min_rolling_distance_m) && min_rolling_distance_m > 0.0)
+    ? min_rolling_distance_m : 0.0;
+  decision.safe_rolling_distance = std::max(
+    min_distance, speed * (budget + delay) + 0.5 * speed * speed / decel);
+  decision.soft_risk_only = event.reason == ReplanReason::DYNAMIC_AVOIDANCE &&
+    event.risk == DynamicRiskLevel::SOFT_RISK;
+  if (event.reason == ReplanReason::DYNAMIC_AVOIDANCE ||
+      event.reason == ReplanReason::PATH_BLOCKED)
+  {
+    if (decision.soft_risk_only) {
+      // 速度场仅代表空间软风险，不存在已预测的时空碰撞：只尝试提前滚动绕行，
+      // 锚点不可用或规划冷却中时维持当前轨迹，由动态代价层与 MPC 继续避让，绝不强制停车。
+      decision.try_rolling = event.path_distance > 0.0;
+      decision.allow_stop_if_replan_unavailable = false;
+    } else {
+      decision.try_rolling = event.path_distance > decision.safe_rolling_distance;
+    }
+  }
+  return decision;
+}
+
 void RouteMonitor::reset()
 {
   identity_.reset();
@@ -300,7 +338,10 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
                       arc_ahead,
                       progress,
                       0.0,
-                      1u};
+                      1u,
+                      DynamicRiskLevel::PREDICTED_CONFLICT,
+                      0.0,
+                      dt_ahead};
                   }
                 }
               }
@@ -337,8 +378,9 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
                   previous.y + ratio * (point.y - previous.y));
                 const double s_ahead = next_sample_arc - progress;
                 const auto vf = velocity_field_.evaluatePoint(sample_pt, dyn->tracks);
-                bool conflict = (vf.phi >= config_.dynamic_trigger_phi);
-                if (!conflict && check_fallback_ca) {
+                bool predicted_conflict = false;
+                double ttc_s = -1.0;
+                if (check_fallback_ca) {
                   const double t_est = s_ahead / est_speed;
                   if (t_est <= config_.ca_prediction_horizon_s) {
                     for (const auto & tr : dyn->tracks) {
@@ -347,19 +389,36 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
                       }
                       const double req = body_r + tr.predictRadius(t_est) + 0.05;
                       if ((sample_pt - tr.predictPosition(t_est)).squaredNorm() <= req * req) {
-                        conflict = true;
+                        predicted_conflict = true;
+                        ttc_s = t_est;
                         break;
                       }
                     }
                   }
                 }
-                if (conflict) {
+                if (predicted_conflict) {
                   return ReplanEvent{identity,
                     ReplanReason::DYNAMIC_AVOIDANCE,
                     s_ahead,
                     progress,
                     0.0,
-                    1u};
+                    1u,
+                    DynamicRiskLevel::PREDICTED_CONFLICT,
+                    vf.phi,
+                    ttc_s};
+                }
+                if (vf.phi >= config_.dynamic_trigger_phi) {
+                  // 空间速度场风险不代表同一时刻会碰撞（交会可能错时），
+                  // 标记为 SOFT_RISK，仅用于提前滚动绕行，不得直接触发停车。
+                  return ReplanEvent{identity,
+                    ReplanReason::DYNAMIC_AVOIDANCE,
+                    s_ahead,
+                    progress,
+                    0.0,
+                    1u,
+                    DynamicRiskLevel::SOFT_RISK,
+                    vf.phi,
+                    -1.0};
                 }
                 next_sample_arc += kSampleStep;
               }
@@ -382,7 +441,10 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
     blocked_ahead,
     progress,
     std::chrono::duration<double>(now - *blocked_since_).count(),
-    blocked_count_};
+    blocked_count_,
+    DynamicRiskLevel::BLOCKED,
+    0.0,
+    -1.0};
 }
 
 std::optional<ReplanEvent> RouteMonitor::observe(const nav_msgs::msg::Path & path,
