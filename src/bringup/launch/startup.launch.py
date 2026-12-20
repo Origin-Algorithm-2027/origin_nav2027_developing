@@ -113,16 +113,22 @@ def generate_launch_description():
     )
 
 
+    v2_sentry_dir = os.environ.get("ORIGINSIM_V2_SENTRY_DIR")
+    lio_cfg_path = (
+        os.path.join(v2_sentry_dir, "mapping_v2_sentry.yaml")
+        if v2_sentry_dir
+        else os.path.join(
+            get_package_share_directory('adaptive_lio'),
+            'config',
+            'mapping_m_sim.yaml' if is_sim else 'mapping_m.yaml',
+        )
+    )
     ada_lio = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             get_package_share_directory('adaptive_lio')+"/launch/run.launch.py"
         ),
         launch_arguments={
-            'adaptive_lio_cfg_dir': os.path.join(
-                get_package_share_directory('adaptive_lio'),
-                'config',
-                'mapping_m_sim.yaml' if is_sim else 'mapping_m.yaml',
-            ),
+            'adaptive_lio_cfg_dir': lio_cfg_path,
         }.items()
     )
 
