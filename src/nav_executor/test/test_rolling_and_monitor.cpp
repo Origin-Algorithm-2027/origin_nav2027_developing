@@ -602,5 +602,103 @@ TEST(RollingAndMonitorTest, RealPredictedConflictOverridesEarlierSoftMarginAndKe
   }
 }
 
+TEST(RollingAndMonitorTest, MapLossDuringRecoveryPreservesGoalAndLastAttempt)
+{
+  TaskManager tm;
+  auto now = TaskManager::Clock::now();
+  const auto start = makePose(1.0, 2.0);
+  ASSERT_TRUE(tm.setGoal(makePose(6.0, 2.0)));
+  const auto goal_id = tm.identity().goal_id;
+  // 首次规划起点受阻时还没有已确认路径。反复断图不能耗尽最后一次脱困。
+  for (int i = 0; i < 3; ++i) {
+    auto req = tm.nextRequest(true, now, start, 0.5);
+    ASSERT_TRUE(req);
+    ASSERT_EQ(req->identity.goal_id, goal_id);
+    PlanningResult failure;
+    failure.identity = req->identity;
+    failure.failure = PlanningFailure::START_BLOCKED;
+    failure.error = "blocked";
+    failure.recovery_start = start;
+    ASSERT_TRUE(tm.accept(failure, now));
+    const auto id = tm.identity();
+    ASSERT_TRUE(tm.beginRecovery(id, now, 1));
+    EXPECT_EQ(tm.recoveryAttempts(), 1u);
+    if (i == 2) {
+      ASSERT_TRUE(tm.finishRecovery(id, false, "real failure", now));
+      EXPECT_EQ(tm.state(), TaskState::TERMINAL_FAILED);
+      break;
+    }
+    ASSERT_TRUE(tm.mapUnavailable(id, "stale", now));
+    EXPECT_EQ(tm.state(), TaskState::WAITING_FOR_MAP);
+    EXPECT_FALSE(tm.finishRecovery(id, false, "late failure", now));
+    now += std::chrono::seconds(1);
+    EXPECT_FALSE(tm.nextRequest(false, now, start, 0.5));
+  }
+}
+
+TEST(RollingAndMonitorTest, TaskManagerMapUnavailableWaitsAndAutoRecoversWithoutTerminalFailure)
+{
+  TaskManager tm(0.05, 1.0, 0.5, 3, 0.05, 0.10);
+  const auto t0 = TaskManager::Clock::now();
+  ASSERT_TRUE(tm.setGoal(makePose(8.0, 2.0)));
+
+  auto req1 = tm.nextRequest(true, t0, makePose(1.0, 2.0), 0.5);
+  ASSERT_TRUE(req1.has_value());
+  PlanningResult res1;
+  res1.identity = req1->identity;
+  res1.parent_identity = req1->identity;
+  res1.plan = makeNormalPlan(1.0, 8.0, 2.0, "R1");
+  ASSERT_TRUE(tm.accept(res1, t0));
+  ASSERT_EQ(tm.state(), TaskState::PATH_READY);
+  const auto active_id = tm.identity();
+
+  // 执行期间遇到 map_server 瞬态 STALE：安全停车，进入 WAITING_FOR_MAP，不得打成 TERMINAL_FAILED。
+  const auto t1 = t0 + std::chrono::seconds(2);
+  ASSERT_TRUE(tm.mapUnavailable(active_id, "全局或局部地图不可用，或地图数据已过期", t1));
+  EXPECT_EQ(tm.state(), TaskState::WAITING_FOR_MAP);
+  EXPECT_EQ(tm.lastPlanningFailure(), PlanningFailure::MAP_UNAVAILABLE);
+  EXPECT_FALSE(tm.isPlanConfirmed(active_id));
+
+  // 过期代次的重复回调应被安全忽略。
+  EXPECT_FALSE(tm.mapUnavailable(active_id, "duplicate stale callback", t1));
+
+  // 地图仍不可用时保持 WAITING_FOR_MAP，不触发规划。
+  EXPECT_FALSE(tm.nextRequest(false, t1 + std::chrono::milliseconds(300), makePose(3.0, 2.0), 0.5).has_value());
+  EXPECT_EQ(tm.state(), TaskState::WAITING_FOR_MAP);
+
+  // 短暂退避窗内（200ms）防抖不触发规划风暴。
+  EXPECT_FALSE(tm.nextRequest(true, t1 + std::chrono::milliseconds(50), makePose(3.0, 2.0), 0.5).has_value());
+
+  // 地图恢复 VALID 且退避窗过后，自动重规划并保留原 goal_id。
+  auto req2 = tm.nextRequest(true, t1 + std::chrono::milliseconds(250), makePose(3.0, 2.0), 0.5);
+  ASSERT_TRUE(req2.has_value());
+  EXPECT_EQ(req2->identity.goal_id, active_id.goal_id);
+  EXPECT_GT(req2->identity.plan_generation, active_id.plan_generation);
+  EXPECT_EQ(req2->scope, PlanningScope::REGIONAL_L2);
+
+  PlanningResult res2;
+  res2.identity = req2->identity;
+  res2.parent_identity = req2->identity;
+  res2.plan = makeNormalPlan(3.0, 8.0, 2.0, "R1");
+  ASSERT_TRUE(tm.accept(res2, t1 + std::chrono::milliseconds(260)));
+  EXPECT_EQ(tm.state(), TaskState::PATH_READY);
+
+  // 连续多次瞬态地图中断也不会误消耗 max_planning_failures 导致 TERMINAL_FAILED。
+  auto cur_t = t1 + std::chrono::seconds(1);
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(tm.mapUnavailable(tm.identity(), "transient stale", cur_t));
+    EXPECT_EQ(tm.state(), TaskState::WAITING_FOR_MAP);
+    auto r = tm.nextRequest(true, cur_t + std::chrono::milliseconds(250), makePose(4.0, 2.0), 0.5);
+    ASSERT_TRUE(r.has_value());
+    PlanningResult pr;
+    pr.identity = r->identity;
+    pr.parent_identity = r->identity;
+    pr.plan = makeNormalPlan(4.0, 8.0, 2.0, "R1");
+    ASSERT_TRUE(tm.accept(pr, cur_t + std::chrono::milliseconds(260)));
+    EXPECT_EQ(tm.state(), TaskState::PATH_READY);
+    cur_t += std::chrono::seconds(1);
+  }
+}
+
 }  // namespace
 }  // namespace nav_executor

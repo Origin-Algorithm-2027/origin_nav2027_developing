@@ -47,6 +47,7 @@ bool TaskManager::setGoal(const geometry_msgs::msg::PoseStamped & goal)
   }
 
   recovery_attempts_ = 0;
+  recovery_interrupted_ = false;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
   last_planning_failure_ = PlanningFailure::NONE;
@@ -92,6 +93,7 @@ bool TaskManager::resetForReplan(bool reset_attempts)
   }
   if (reset_attempts) {
     recovery_attempts_ = 0;
+    recovery_interrupted_ = false;
     planning_failures_ = 0;
     transient_planning_failures_ = 0;
     recovery_route_ = nav_msgs::msg::Path{};
@@ -121,6 +123,7 @@ void TaskManager::cancel()
   goal_.reset();
   retreated_connectors_.clear();
   recovery_attempts_ = 0;
+  recovery_interrupted_ = false;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
   last_planning_failure_ = PlanningFailure::NONE;
@@ -461,13 +464,39 @@ bool TaskManager::executionFailed(
 }
 
 
+bool TaskManager::mapUnavailable(
+  PlanIdentity identity, const std::string & error, Clock::time_point now)
+{
+  const bool recovering = recoveryConfirmed(identity);
+  if (!recovering && !isPlanConfirmed(identity)) {
+    return false;
+  }
+  if (recovering) {recovery_interrupted_ = true;}
+  identity_.plan_generation = nextGeneration();
+  cancelRollingReplan();
+  resetAvoidanceSide();
+  saveRegionalPlan();
+  plan_ = {};
+  resetProgress();
+  error_ = error;
+  last_planning_failure_ = PlanningFailure::MAP_UNAVAILABLE;
+  const auto short_backoff = std::chrono::duration_cast<Clock::duration>(
+    std::chrono::milliseconds(200));
+  retry_at_ = now + std::min(retry_delay_, short_backoff);
+  state_ = TaskState::WAITING_FOR_MAP;
+  return true;
+}
+
+
 // Recovery 保留目标和通道机构区域；旧导航路径在此状态不能输出控制。
 bool TaskManager::beginRecovery(PlanIdentity identity, Clock::time_point now, int max_attempts)
 {
   if (identity != identity_ || !goal_ ||
     (!isPlanConfirmed(identity) && state_ != TaskState::RECOVERY_PENDING)) {return false;}
   max_recovery_attempts_ = std::max(1, max_attempts);
-  if (max_attempts < 1 || recovery_attempts_ >= static_cast<unsigned int>(max_recovery_attempts_)) {
+  if (max_attempts < 1 ||
+    (!recovery_interrupted_ && recovery_attempts_ >= static_cast<unsigned int>(max_recovery_attempts_)))
+  {
     if (startConnectorRetreat(now)) {
       return false;
     }
@@ -479,7 +508,9 @@ bool TaskManager::beginRecovery(PlanIdentity identity, Clock::time_point now, in
     terminalFailure(identity, "Recovery 缺少原路径参考");
     return false;
   }
-  ++recovery_attempts_;
+  // 断图后从实测位姿重新规划，仍受困时继续原尝试，不重复扣减预算。
+  if (!recovery_interrupted_) {++recovery_attempts_;}
+  recovery_interrupted_ = false;
   cancelRollingReplan();
   resetAvoidanceSide();
   recovery_progress_at_ = now;
@@ -526,6 +557,7 @@ bool TaskManager::startConnectorRetreat(Clock::time_point now)
   active_connector_.reset();
   entered_connector_.reset();
   recovery_attempts_ = 0;
+  recovery_interrupted_ = false;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
   recovery_route_ = nav_msgs::msg::Path{};
@@ -585,6 +617,7 @@ bool TaskManager::confirmRecoveryProgress(Clock::time_point now,
     std::chrono::duration<double>(now - recovery_progress_at_).count() > stable_time * 0.5)
   {return false;}
   recovery_attempts_ = 0;
+  recovery_interrupted_ = false;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
   last_planning_failure_ = PlanningFailure::NONE;
@@ -605,6 +638,7 @@ bool TaskManager::executionSucceeded(PlanIdentity identity)
     active_connector_.reset();
     entered_connector_.reset();
     recovery_attempts_ = 0;
+    recovery_interrupted_ = false;
     planning_failures_ = 0;
     transient_planning_failures_ = 0;
     recovery_route_ = nav_msgs::msg::Path{};
@@ -617,6 +651,7 @@ bool TaskManager::executionSucceeded(PlanIdentity identity)
   cancelRollingReplan();
   resetAvoidanceSide();
   recovery_attempts_ = 0;
+  recovery_interrupted_ = false;
   planning_failures_ = 0;
   transient_planning_failures_ = 0;
   last_planning_failure_ = PlanningFailure::NONE;

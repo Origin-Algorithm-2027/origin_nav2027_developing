@@ -209,6 +209,7 @@ public:
 
   bool accept(PlanningResult result, Clock::time_point now);
   bool executionFailed(PlanIdentity identity, const std::string & error, Clock::time_point now);
+  bool mapUnavailable(PlanIdentity identity, const std::string & error, Clock::time_point now);
   bool beginRecovery(PlanIdentity identity, Clock::time_point now, int max_attempts);
   bool finishRecovery(PlanIdentity identity, bool success, const std::string & error, Clock::time_point now);
   bool canRetryRecovery(Clock::time_point now) const;
@@ -335,6 +336,7 @@ private:
   Clock::time_point avoidance_side_locked_at_{};
   uint64_t replan_count_{0};
   unsigned int recovery_attempts_{0};
+  bool recovery_interrupted_{false};
   int max_recovery_attempts_{3};
   unsigned int planning_failures_{0};
   unsigned int max_planning_failures_{3};

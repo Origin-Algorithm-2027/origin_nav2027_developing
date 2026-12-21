@@ -964,6 +964,18 @@ public:
           return;
         }
 
+        if (kind == ExecutionFailure::MAP_UNAVAILABLE) {
+          if (tasks_.mapUnavailable(identity, error, TaskManager::Clock::now())) {
+            RCLCPP_WARN(get_logger(),
+              "执行期间地图或点云暂时不可用，已安全停车并保留目标等待恢复：%s",
+              error.c_str());
+            monitor_->reset();
+            worker_->invalidate(tasks_.generation());
+            publishTask();
+          }
+          return;
+        }
+
         if (kind == ExecutionFailure::CONNECTOR_TRAVERSAL_INTERRUPTED && requestRecovery(identity)) {
           return;
         }
@@ -1301,6 +1313,7 @@ private:
     if (!executor_ ||
       (!tasks_.isPlanConfirmed(identity) && tasks_.state() != TaskState::RECOVERY_PENDING) ||
       !get_parameter("recovery.enabled").as_bool()) {return false;}
+    const bool new_episode = tasks_.recoveryAttempts() == 0;
     if (!tasks_.beginRecovery(identity, TaskManager::Clock::now(),
       static_cast<int>(get_parameter("recovery.max_attempts").as_int())))
     {
@@ -1318,7 +1331,7 @@ private:
     }
     worker_->invalidate(tasks_.generation());
     monitor_->reset();
-    if (!executor_->startRecovery(tasks_.recoveryRoute(), identity, tasks_.recoveryAttempts() == 1)) {
+    if (!executor_->startRecovery(tasks_.recoveryRoute(), identity, new_episode)) {
       tasks_.finishRecovery(identity, false, "Recovery 无法启动或总距离耗尽",
         TaskManager::Clock::now());
       publishTask();

@@ -312,7 +312,15 @@ public:
   {
     clearStagedCandidate("execution_failed");
     if (minco_controller::active_recovery_profile) {minco_controller::active_recovery_profile->failed = true;}
-    if (recovery_phase_ != RecoveryPhase::NONE) {completeRecovery(false, reason); return;}
+    if (recovery_phase_ != RecoveryPhase::NONE) {
+      if (kind != ExecutionFailure::MAP_UNAVAILABLE) {
+        completeRecovery(false, reason);
+        return;
+      }
+      // 断图撤销当前动作，交给任务管理器等待新图；保留本轮累计脱困距离。
+      recovery_phase_ = RecoveryPhase::NONE;
+      recovery_contacts_ = {};
+    }
     const bool had_path = path_.has_value();
     path_.reset();
     publishZero();
@@ -826,7 +834,7 @@ public:
     const auto captured = costmap_->view();
     if (!costmap_->isCurrent(*captured)) {
       if (costmap_->isUpdating()) {throw minco_controller::MapChanged("Recovery 等待地图版本配对");}
-      throw std::runtime_error("Recovery 地图失效");
+      throw minco_controller::MapUnavailable("Recovery 地图失效");
     }
     // isCurrent 已按 MapClient 的模式校验健康：动态模式必须有有效点云，
     // 静态模式允许没有点云，后续仍使用同一真实轮廓连续扫掠及制动安全检查。
@@ -955,7 +963,7 @@ public:
     }
 
     if (captured->status().producer_id != recovery_plan_.producer) {
-      throw std::runtime_error("Recovery 地图生产端重启");
+      throw minco_controller::MapUnavailable("Recovery 地图生产端重启");
     }
     recovery_contacts_.update(*captured, safety, observed);
     const auto check_motion = [&](const State & a, const State & b, const std::string & stage) {
@@ -1086,9 +1094,10 @@ public:
        latest->dynamicVersion() != captured->dynamicVersion()))
     {throw minco_controller::MapChanged("Recovery 计算期间地图更新，本周期停车并等待复检");}
     if (!global_ready_() || !costmap_->isCurrent(*latest) ||
-      latest->status().producer_id != captured->status().producer_id ||
-      std::chrono::duration<double>(TaskManager::Clock::now() - began).count() > control_timeout_)
-    {throw std::runtime_error("Recovery 输入失效、地图生产端重启或控制超时");}
+      latest->status().producer_id != captured->status().producer_id)
+    {throw minco_controller::MapUnavailable("Recovery 发布前地图失效或地图生产端重启");}
+    if (std::chrono::duration<double>(TaskManager::Clock::now() - began).count() > control_timeout_)
+    {throw std::runtime_error("Recovery 控制超时");}
 
     recovery_command_speed_ = output_speed;
     publishCommand(output, publish_prediction ? &predicted_path : nullptr);
@@ -1173,7 +1182,7 @@ public:
     try {
       if (!global_ready_() || !costmap_->isCurrent()) {
         if (costmap_->isUpdating()) {throw minco_controller::MapChanged("等待地图新版本完成配对");}
-        throw std::runtime_error("全局或局部地图不可用，或地图数据已过期");
+        throw minco_controller::MapUnavailable("全局或局部地图不可用，或地图数据已过期");
       }
       geometry_msgs::msg::PoseStamped pose;
       geometry_msgs::msg::Twist speed;
@@ -1253,8 +1262,12 @@ public:
       }
 
       const auto grid = costmap_->view();
-      if (!costmap_->isCurrent(*grid) || !grid->cell({pose.pose.position.x, pose.pose.position.y})) {
-        throw std::runtime_error("机器人位置超出可用地图或地图已过期");
+      if (!costmap_->isCurrent(*grid)) {
+        if (costmap_->isUpdating()) {throw minco_controller::MapChanged("等待地图新版本完成配对");}
+        throw minco_controller::MapUnavailable("地图数据已过期或不可用");
+      }
+      if (!grid->cell({pose.pose.position.x, pose.pose.position.y})) {
+        throw std::runtime_error("机器人位置超出可用地图范围");
       }
 
       // 更新最新全局实测速度，并检查 ROS 时钟回跳与待生效锚点候选。
@@ -1302,7 +1315,7 @@ public:
       if (costmap_->isUpdating()) {throw minco_controller::MapChanged("发布前等待地图版本配对");}
       if (!global_ready_() || !costmap_->isCurrent() ||
         costmap_->view()->status().producer_id != grid->status().producer_id)
-      {throw std::runtime_error("控制计算期间地图已失效，拒绝发布速度");}
+      {throw minco_controller::MapUnavailable("控制计算期间地图已失效，拒绝发布速度");}
       // 在已确认的全局路径坐标系中上报有效反馈，监控回调可同步撤销路径
       observation_(identity_, route_pose, command.twist);
       if (!path_ || recovery_phase_ != RecoveryPhase::NONE || !confirmation_(identity_) ||
@@ -1350,6 +1363,8 @@ public:
           RCLCPP_WARN_THROTTLE(logger_, *clock_, 2000, "%s", exception.what());
         }
       }
+    } catch (const minco_controller::MapUnavailable & exception) {
+      fail(exception.what(), ExecutionFailure::MAP_UNAVAILABLE);
     } catch (const ConnectorTraversalInterrupted & exception) {
       fail(exception.what(), ExecutionFailure::CONNECTOR_TRAVERSAL_INTERRUPTED);
     } catch (const minco_controller::PredictedCollision & exception) {

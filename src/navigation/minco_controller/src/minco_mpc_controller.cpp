@@ -632,7 +632,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   const auto captured = costmap_->view();
   if (!costmap_->isCurrent(*captured)) {
     if (costmap_->isUpdating()) {throw MapChanged("地图新版本尚在配对，当前周期停车等待");}
-    throw std::runtime_error("局部地图快照无效或过期");
+    throw MapUnavailable("局部地图快照无效或过期");
   }
   const auto & snapshot = *captured;
   const TrajectorySafety & field =
@@ -823,7 +823,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   if (!costmap_->isCurrent() ||
     costmap_->view()->status().producer_id != snapshot.status().producer_id)
   {
-    throw std::runtime_error("求解期间地图或传感器状态已失效，拒绝输出速度");
+    if (costmap_->isUpdating()) {throw MapChanged("求解期间地图版本更新，当前周期停车等待");}
+    throw MapUnavailable("求解期间地图或传感器状态已失效，拒绝输出速度");
   }
   geometry_msgs::msg::TwistStamped command;
   command.header.stamp = node->now();
